@@ -137,18 +137,20 @@ pub fn dark_title(h: HWND) {
     }
 }
 
-/// Dark context menus / scrollbars for the whole process (uxtheme's unnamed exports 135 and 136). Missing = stays light.
+/// Context menus / scrollbars follow the shell style (uxtheme's unnamed exports 135 and 136). Missing = stays light.
 pub fn dark_mode() {
     unsafe {
         let m = LoadLibraryW(w("uxtheme.dll").as_ptr());
         if m.is_null() { return; }
-        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(2); } // SetPreferredAppMode(ForceDark)
+        let mode = if winrust_common::style::style().light() { 3 } else { 2 }; // ForceLight / ForceDark
+        if let Some(f) = GetProcAddress(m, 135usize as *const u8) { std::mem::transmute::<_, extern "system" fn(i32) -> i32>(f)(mode); } // SetPreferredAppMode
         if let Some(f) = GetProcAddress(m, 136usize as *const u8) { std::mem::transmute::<_, extern "system" fn()>(f)(); } // FlushMenuThemes
     }
 }
 
 /// The WinRust style changed (the topbar's broadcast): the lists take the new colours and font, everything repaints.
 pub unsafe fn restyle(h: HWND) {
+    dark_mode();
     unsafe extern "system" fn each(c: HWND, _: LPARAM) -> i32 {
         let mut cls = [0u16; 32];
         let n = GetClassNameW(c, cls.as_mut_ptr(), 32).max(0) as usize;
@@ -170,12 +172,17 @@ pub unsafe fn restyle(h: HWND) {
     RedrawWindow(h, ptr::null(), ptr::null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
-/// Dark list: themed scrollbars and header, own colours and font, taller rows.
+/// Themed scrollbars and header for the current style, own colours and font, taller rows.
 pub fn style_list(list: HWND) {
     unsafe {
-        SetWindowTheme(list, w("DarkMode_Explorer").as_ptr(), ptr::null());
+        let light = winrust_common::style::style().light();
+        SetWindowTheme(list, w(if light { "Explorer" } else { "DarkMode_Explorer" }).as_ptr(), ptr::null());
         let hdr = SendMessageW(list, LVM_GETHEADER, 0, 0) as HWND;
-        SetWindowTheme(hdr, w("DarkMode_ItemsView").as_ptr(), ptr::null());
+        if light {
+            SetWindowTheme(hdr, ptr::null(), ptr::null());
+        } else {
+            SetWindowTheme(hdr, w("DarkMode_ItemsView").as_ptr(), ptr::null());
+        }
         for (m, c) in [(LVM_SETBKCOLOR, listbg()), (LVM_SETTEXTBKCOLOR, listbg()), (LVM_SETTEXTCOLOR, pal().text)] { SendMessageW(list, m, 0, c as isize); }
         SendMessageW(list, WM_SETFONT, font(14, 400, ui_face()) as usize, 1);
         row_height(list, true);

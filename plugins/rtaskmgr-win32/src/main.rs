@@ -136,7 +136,19 @@ fn main() {
     nwg::Font::set_global_default(Some(font));
 
     store::trim_history(10_080);
-    let cfg = store::load();
+    let mut cfg = store::load();
+    // the saved/default rectangle must fit the work area (a 1000x740 default at 150,60 overflows small screens)
+    unsafe {
+        let mut wa: winapi::shared::windef::RECT = std::mem::zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut _ as *mut _, 0) != 0 {
+            let (aw, ah) = ((wa.right - wa.left).max(320), (wa.bottom - wa.top).max(240));
+            cfg.size = (cfg.size.0.min(aw as u32), cfg.size.1.min(ah as u32));
+            cfg.pos = (
+                cfg.pos.0.clamp(wa.left, (wa.right - cfg.size.0 as i32).max(wa.left)),
+                cfg.pos.1.clamp(wa.top, (wa.bottom - cfg.size.1 as i32).max(wa.top)),
+            );
+        }
+    }
     // `taskmgr /0 /startup` (так «Параметры» открывают автозагрузку) — сразу на эту страницу
     let startup_asked = ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup"));
     let page = if startup_asked { Page::Startup } else { NAV.get(cfg.view).map_or(Page::Processes, |n| n.0) };

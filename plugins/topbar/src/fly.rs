@@ -1564,7 +1564,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let onoff = |b: Option<bool>| match b {
                 Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开").to_string(),
                 Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").to_string(),
-                None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无").to_string(),
+                None => t!("Недоступно", "Unavailable", ja: "利用不可", pt: "Indisponível", zh: "不可用").to_string(),
             };
             let states = [q >= 0, bt == Some(true), acc];
             let tiles = [
@@ -2002,7 +2002,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             DrawIconEx(dc, (rc.left + rc.right - icon_px()) / 2, rc.top + sc(8), ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
                         }
                         SelectObject(dc, f_small);
-                        text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                        text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
                         SelectObject(dc, f_txt);
                     }
                     Act::App(i) => {
@@ -2032,9 +2032,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                         }
                         let apath = wstr(&app.1);
-                        text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        // the kind label only earns its place in search results; the all-apps list is all apps
+                        text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(if q.is_empty() { 14 } else { 110 }), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
-                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if apath.starts_with("micpe-settings:") { t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置") } else if apath.starts_with("shell:") { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else if std::path::Path::new(&apath).is_file() { t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件") } else { "" };
+                        let kind = if q.is_empty() { "" } else if sel { "Enter ↵" } else if apath.starts_with("micpe-settings:") { t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置") } else if apath.starts_with("shell:") { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else if std::path::Path::new(&apath).is_file() { t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
