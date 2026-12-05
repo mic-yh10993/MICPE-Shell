@@ -9,7 +9,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::{CreateFileW, GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING},
     System::IO::DeviceIoControl,
     System::LibraryLoader::GetModuleHandleW,
-    System::Time::{FileTimeToLocalFileTime, FileTimeToSystemTime, SYSTEMTIME},
+    Graphics::Gdi::{CreateFontW, GetSysColorBrush, HFONT},
+    System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
     UI::Shell::ShellExecuteW,
     UI::WindowsAndMessaging::*,
 };
@@ -40,7 +41,7 @@ fn child(parent: HWND, class: &str, text: &str, style: u32, x: i32, y: i32, cw: 
 fn dialog(parent: HWND, class: &str, title: &str, cw: i32, ch: i32, proc: WNDPROC) -> HWND {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: inst, lpszClassName: w(class).as_ptr(), hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW), hbrBackground: (COLOR_WINDOW + 1) as HBRUSH, ..std::mem::zeroed() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: inst, lpszClassName: w(class).as_ptr(), hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW), hbrBackground: GetSysColorBrush(5), ..std::mem::zeroed() });
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let win = CreateWindowExW(WS_EX_DLGMODALFRAME, w(class).as_ptr(), w(title).as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, (sw - cw) / 2, (sh - ch) / 2, cw, ch, parent, std::ptr::null_mut(), inst, std::ptr::null());
         winrust_common::style::win11_chrome(win as isize);
@@ -54,9 +55,9 @@ fn fmt_time(st: Option<std::time::SystemTime>) -> String {
     let Ok(d) = st.duration_since(std::time::UNIX_EPOCH) else { return "—".into() };
     let ft = d.as_secs() * 10_000_000 + d.subsec_nanos() as u64 / 100 + 116_444_736_000_000_000;
     unsafe {
-        let (mut local, mut sys): (FILETIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
+        let (mut utc, mut sys): (SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed());
         let f = FILETIME { dwLowDateTime: ft as u32, dwHighDateTime: (ft >> 32) as u32 };
-        if FileTimeToLocalFileTime(&f, &mut local) == 0 || FileTimeToSystemTime(&local, &mut sys) == 0 { return "—".into(); }
+        if FileTimeToSystemTime(&f, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut sys) == 0 { return "—".into(); }
         format!("{:04}-{:02}-{:02} {:02}:{:02}", sys.wYear, sys.wMonth, sys.wDay, sys.wHour, sys.wMinute)
     }
 }
