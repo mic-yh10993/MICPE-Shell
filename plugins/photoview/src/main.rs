@@ -500,7 +500,14 @@ fn main() {
         let (inst, class) = (GetModuleHandleW(null()), wide("MicpePhoto"));
         let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Фото", "Photos", ja: "フォト", pt: "Fotos", zh: "照片")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 800, null_mut(), null_mut(), inst, null());
+        let mut wa: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut _ as *mut _, 0) == 0 {
+            wa = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+        }
+        let (aw, ah) = ((wa.right - wa.left).max(320), (wa.bottom - wa.top).max(240));
+        let (ww, wh) = (1280.min(aw * 94 / 100).max(320), 800.min(ah * 94 / 100).max(240));
+        let (wx, wy) = (wa.left + (aw - ww) / 2, wa.top + (ah - wh) / 2);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Фото", "Photos", ja: "フォト", pt: "Fotos", zh: "照片")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, wx, wy, ww, wh, null_mut(), null_mut(), inst, null());
         winrust_common::style::win11_chrome(hwnd as isize);
         if let Some(p) = std::env::args_os().nth(1) {
             open(hwnd, Path::new(&p));

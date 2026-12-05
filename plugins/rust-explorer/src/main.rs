@@ -1209,6 +1209,7 @@ fn set_bin_columns(list: HWND, bin: bool) {
         col_text(list, 1, t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期"));
         col_text(list, 2, t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型"));
     }
+    unsafe { ui::fit_columns(list) };
 }
 
 /// Opens a new tab on the current folder.

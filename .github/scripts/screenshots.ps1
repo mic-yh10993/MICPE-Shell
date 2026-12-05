@@ -4,12 +4,42 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  private delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+  public static IntPtr FindByClass(string cls) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(256);
+      GetClassName(h, sb, sb.Capacity);
+      if (sb.ToString() == cls) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static void SaveStream(object stream, string path) {
+    var s = (IStream)stream;
+    using (var fs = File.Create(path)) {
+      byte[] buf = new byte[81920];
+      while (true) {
+        IntPtr read = Marshal.AllocHGlobal(sizeof(int));
+        try {
+          s.Read(buf, buf.Length, read);
+          int n = Marshal.ReadInt32(read);
+          if (n <= 0) break;
+          fs.Write(buf, 0, n);
+        } finally { Marshal.FreeHGlobal(read); }
+      }
+    }
+  }
 }
 '@
 [U32]::SetProcessDPIAware() | Out-Null
@@ -44,7 +74,7 @@ function Capture([string]$name) {
 function Wait-Window([string]$class, [int]$timeoutSec = 25) {
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
-    $h = [U32]::FindWindow($class, $null)
+    $h = [U32]::FindByClass($class)
     if ($h -ne [IntPtr]::Zero) { return $h }
     Start-Sleep -Milliseconds 300
   }
@@ -115,12 +145,7 @@ $fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
 $fsi.FileSystemsToCreate = 3
 $fsi.Root.AddTree($isoDir, $false)
 $result = $fsi.CreateResultImage()
-$stream = New-Object -ComObject ADODB.Stream
-$stream.Type = 1
-$stream.Open()
-$stream.Write($result.ImageStream)
-$stream.SaveToFile($isoPath, 2)
-$stream.Close()
+[U32]::SaveStream($result.ImageStream, $isoPath)
 $p = Start-Process -FilePath (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList @('--open-iso', $isoPath) -PassThru
 try {
   Start-Sleep -Seconds 6
