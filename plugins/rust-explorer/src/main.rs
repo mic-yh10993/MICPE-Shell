@@ -258,6 +258,17 @@ unsafe fn bin_bg_menu(h: HWND) {
 const THISPC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 fn is_thispc(p: &std::path::Path) -> bool { p.as_os_str().to_string_lossy().eq_ignore_ascii_case(THISPC) }
 fn thispc_name() -> &'static str { t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑") }
+fn is_drive_root(name: &str) -> bool { let b = name.as_bytes(); b.len() == 3 && b[1] == b':' && b[2] == b'\\' }
+/// The Type-column text of a drive root in This PC, like Explorer's ("Local Disk", "CD Drive", ...).
+fn drive_kind_text(root: &str) -> String {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    match unsafe { GetDriveTypeW(w(root).as_ptr()) } {
+        2 => t!("Съёмный диск", "Removable Disk", ja: "リムーバブル ディスク", pt: "Disco Removível", zh: "可移动磁盘").into(),
+        4 => t!("Сетевой диск", "Network Drive", ja: "ネットワーク ドライブ", pt: "Unidade de Rede", zh: "网络驱动器").into(),
+        5 => t!("CD-дисковод", "CD Drive", ja: "CD ドライブ", pt: "Unidade de CD", zh: "CD 驱动器").into(),
+        _ => t!("Локальный диск", "Local Disk", ja: "ローカル ディスク", pt: "Disco Local", zh: "本地磁盘").into(),
+    }
+}
 /// "Local Disk (X:)" with the volume label when the drive has one. Pure: never borrows ST.
 fn drive_name(root: &str) -> String {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;

@@ -50,6 +50,9 @@ fn crumb_at(x: i32, y: i32) -> Option<usize> { CRUMBS.with_borrow(|c| c.iter().p
 
 /// Path parts with the folder each one opens: C:\Users\me -> [("C:", C:\), ("Users", C:\Users), ("me", C:\Users\me)].
 fn crumbs_of(dir: &Path) -> Vec<(String, PathBuf)> {
+    // shell namespace folders show their name, never the raw CLSID address
+    if crate::is_thispc(dir) { return vec![(crate::thispc_name().to_string(), dir.to_path_buf())]; }
+    if crate::is_bin(dir) { return vec![(crate::bin_name().to_string(), dir.to_path_buf())]; }
     let mut acc = PathBuf::new();
     dir.components().filter_map(|c| {
         acc.push(c.as_os_str());
@@ -293,9 +296,12 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             };
             if bg != listbg() { fill(dc, pill, bg, sc(10)); }
             if sel { fill(dc, rc(pill.left, pill.top + sc(8), pill.left + sc(3), pill.bottom - sc(8)), if focus { pal().accent } else { pal().dim }, sc(3)); }
-            // columns from the header widths (left of the row = minus the horizontal scroll)
-            let cw: Vec<i32> = (0..4).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
-            let x: Vec<i32> = (0..4).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
+            // columns from the header widths (left of the row = minus the horizontal scroll);
+            // the Recycle Bin view carries a fifth column (Type) after Size
+            let in_bin = ST.with(|c| c.try_borrow().map_or(false, |s| crate::is_bin(&s.dir)));
+            let ncols = if in_bin { 5 } else { 4 };
+            let cw: Vec<i32> = (0..ncols).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
+            let x: Vec<i32> = (0..ncols).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
             let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
             let (mut iw, mut ih) = (0, 0);
             ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
@@ -305,15 +311,30 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             SetBkMode(dc, TRANSPARENT as i32);
             let of = SelectObject(dc, f_name as HFONT);
             let p = Path::new(&name);
-            let hit_of_search = p.is_absolute(); // search hits are absolute paths: show the name, and where it lies in the type column
-            let shown = if hit_of_search { p.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned()) } else { name.clone() };
+            // search hits are absolute paths: show the name, and where it lies in the type column.
+            // This PC rows are absolute too (standard folders, drive roots) but are no search hits:
+            // they take their shown name (folder label / "Windows (C:)") and a real type.
+            let hit_of_search = SEARCHING.with_borrow(|s| s.is_some());
+            let shown = if hit_of_search { p.file_name().map_or(name.clone(), |n| n.to_string_lossy().into_owned()) } else { crate::shown_name(&name, crate::desk()) };
             text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), r.top, x[1] - sc(8), r.bottom), pal().text, DT_LEFT);
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
             text(dc, &friendly_date(time), rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
-            let kind = if hit_of_search { p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned()) } else { type_text(&name, is_dir) };
+            let kind = if in_bin {
+                crate::bin_item_of(&name).and_then(|b| b.orig.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default()
+            } else if hit_of_search {
+                p.parent().map_or(String::new(), |d| d.to_string_lossy().into_owned())
+            } else if crate::is_drive_root(&name) {
+                crate::drive_kind_text(&name)
+            } else {
+                type_text(&name, is_dir)
+            };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if !is_dir { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
+            if !is_dir || in_bin { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
+            if in_bin {
+                let ty = crate::bin_item_of(&name).map(|b| type_text(&b.orig.to_string_lossy(), is_dir)).unwrap_or_default();
+                text(dc, &ty, rc(x[4] + sc(10), r.top, x[4] + cw[4] - sc(8), r.bottom), dim, DT_LEFT);
+            }
             SelectObject(dc, of);
             CDRF_SKIPDEFAULT as isize
         }
@@ -997,7 +1018,7 @@ unsafe fn paint_nav(hwnd: HWND) {
                 fill(dc, rc(bar.left, bar.top, bar.left + fw.max(sc(4)), bar.bottom), if used > 0.9 { winrust_common::style::BAD } else { pal().accent }, sc(4));
                 SelectObject(dc, f_small);
                 let gb = |b: u64| b as f64 / 1_073_741_824.0;
-                text(dc, &format!("{:.0} GB free of {:.0} GB", gb(free), gb(total)), rc(bar.left, bar.bottom + sc(1), r.right - sc(8), y + hgt - sc(2)), pal().dim, DT_LEFT);
+                text(dc, &tf!("{:.0} ГБ свободно из {:.0} ГБ", "{:.0} GB free of {:.0} GB", ja: "{:.0} GB 空き / {:.0} GB", pt: "{:.0} GB livres de {:.0} GB", zh: "{:.0} GB 可用，共 {:.0} GB", gb(free), gb(total)), rc(bar.left, bar.bottom + sc(1), r.right - sc(8), y + hgt - sc(2)), pal().dim, DT_LEFT);
             }
             y += hgt;
         }

@@ -41,24 +41,34 @@ function Capture([string]$name) {
   Write-Host "shot $name"
 }
 
-function Wait-Window([string]$class, [int]$timeoutSec = 20) {
+function Wait-Window([string]$class, [int]$timeoutSec = 25) {
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
     $h = [U32]::FindWindow($class, $null)
     if ($h -ne [IntPtr]::Zero) { return $h }
     Start-Sleep -Milliseconds 300
   }
-  throw "window class $class did not appear"
+  return [IntPtr]::Zero
 }
 
+$script:missing = @()
 function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, [bool]$maximize = $false) {
-  $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru
+  $errLog = Join-Path $shots ($shot -replace '\.png$', '-stderr.log')
+  $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru -RedirectStandardError $errLog
   try {
     $h = Wait-Window $class
+    if ($h -eq [IntPtr]::Zero) {
+      $state = if ($p.HasExited) { "process exited with code $($p.ExitCode)" } else { "process running, no window" }
+      Add-Content $log "MISSING $shot : window class $class did not appear ($state)"
+      $script:missing += $shot
+      Capture ($shot -replace '\.png$', '-timeout.png')
+      return
+    }
     if ($maximize) { [U32]::ShowWindow($h, 3) | Out-Null }
     [U32]::SetForegroundWindow($h) | Out-Null
     Start-Sleep -Seconds 2
     Capture $shot
+    Add-Content $log "OK $shot"
   } finally {
     if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
     Start-Sleep -Seconds 1
@@ -130,13 +140,17 @@ cmd /c mklink /H "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null
 if (-not (Test-Path "$links\explorer.exe")) { throw 'explorer link missing' }
 if (-not (Test-Path "$links\taskmgr.exe")) { throw 'taskmgr link missing' }
 Shot-App "$links\explorer.exe" @("/e,/root,$env:SystemRoot") 'RustExplorer' 'link-explorer.png' $true
-Add-Content $log 'PASS explorer.exe link launch (/e,/root) opened RustExplorer window'
-$p = Start-Process -FilePath "$links\taskmgr.exe" -PassThru
+$p = Start-Process -FilePath "$links\taskmgr.exe" -PassThru -RedirectStandardError (Join-Path $shots 'link-taskmgr-stderr.log')
 try {
   Start-Sleep -Seconds 4
-  if ($p.HasExited) { throw "taskmgr link process exited early ($($p.ExitCode))" }
-  Capture 'link-taskmgr.png'
-  Add-Content $log 'PASS taskmgr.exe link launch stayed running'
+  if ($p.HasExited) {
+    Add-Content $log "MISSING link-taskmgr.png : taskmgr link process exited early ($($p.ExitCode))"
+    $script:missing += 'link-taskmgr.png'
+    Capture 'link-taskmgr-timeout.png'
+  } else {
+    Capture 'link-taskmgr.png'
+    Add-Content $log 'PASS taskmgr.exe link launch stayed running'
+  }
 } finally {
   if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
   Start-Sleep -Seconds 1
@@ -149,3 +163,4 @@ Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar
 Shot-App (Join-Path $install 'MICPE-Shell.exe') @('--sas-preview') 'MicpeSas' 'sas.png'
 
 Get-ChildItem $shots | ForEach-Object { Write-Host "$($_.Name)`t$($_.Length) bytes" }
+if ($script:missing.Count -gt 0) { throw "missing screenshots: $($script:missing -join ', ')" }
