@@ -16,7 +16,7 @@ const TICK: Duration = Duration::from_secs(5);
 /// Never touched: what keeps sound, the screen, voice chat and streaming smooth, and the shell itself.
 const KEEP: &[&str] = &[
     "system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "dwm.exe",
-    "audiodg.exe", "fontdrvhost.exe", "svchost.exe", "msmpeng.exe", "MICPE-Taskbar.exe", "MICPE-Hotkeys.exe", "MICPE-Shell.exe", "task manager.exe",
+    "audiodg.exe", "fontdrvhost.exe", "svchost.exe", "msmpeng.exe", "micpe-taskbar.exe", "micpe-hotkeys.exe", "micpe-shell.exe", "micpe-explorer.exe", "micpe-settings.exe", "micpe-taskmgr.exe", "task manager.exe",
     "discord.exe", "obs64.exe", "obs32.exe", "streamlabs obs.exe", "teamspeak.exe", "ts3client_win64.exe", "mumble.exe",
 ];
 

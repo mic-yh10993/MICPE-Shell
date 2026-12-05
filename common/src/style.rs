@@ -613,8 +613,8 @@ mod tests {
             assert_eq!(Style::parse(s.name()), s);
         }
         assert_eq!(Style::parse(" Tiling\r\n"), Style::Tiling);
-        assert_eq!(Style::parse(""), Style::Normal);
-        assert_eq!(Style::parse("neon"), Style::Normal);
+        assert_eq!(Style::parse(""), Style::Road); // light is the default
+        assert_eq!(Style::parse("neon"), Style::Road);
         assert_eq!(PALS.len(), ALL.len());
     }
 
