@@ -1942,9 +1942,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if page == BT_PAGE {
                     bt::refresh(ping);
                 }
-                if page != APPS_PAGE {
-                    refresh_page(hwnd); // the pages whose values change by themselves
-                }
+                refresh_page(hwnd); // the pages whose values change by themselves
                 SetTimer(hwnd, 2, 4000, None);
                 0
             }

@@ -21,11 +21,15 @@ thread_local! {
 
 /// The marker's presence turns the preview off.
 pub fn off_marker() -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"rust-explorer\no-hover-preview")
+    winrust_common::data_dir().join("explorer").join("no-hover-preview")
+}
+
+fn is_pic(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "ico"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 fn is_media(p: &Path) -> bool {
-    super::is_pic(p) || p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "ts"].contains(&e.to_ascii_lowercase().as_str()))
+    is_pic(p) || p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "ts"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
 /// Only a file that is really here: reading a cloud-only one would download it (#134).
