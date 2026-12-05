@@ -3257,7 +3257,7 @@ unsafe fn start_menu() {
                 open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
             }
             "!run" => run_box(),
-            "!taskmgr" => { let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).unwrap_or_default(); open(&wide(if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".into() })); }
+            "!taskmgr" => { let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).unwrap_or_default(); let p = if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".to_string() }; open(&wide(&p)); }
             "!sas" => { let msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr()); PostMessageW(HWND_BROADCAST, msg, 0, 0); }
             "!thispc" => { let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Explorer.exe"))).unwrap_or_default(); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
             "!desktop" => winrust_common::desktop::toggle(),
