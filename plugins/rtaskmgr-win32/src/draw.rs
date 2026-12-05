@@ -1,4 +1,4 @@
-//! Отрисовка страниц: боковая панель, шапка, таблицы, «Производительность», «Что тормозит», «Параметры».
+﻿//! Отрисовка страниц: боковая панель, шапка, таблицы, «Производительность», «Что тормозит», «Параметры».
 use crate::{app::*, data::*, model::*, ui::*};
 use std::collections::{HashMap, VecDeque};
 use winapi::shared::windef::POINT;
@@ -239,20 +239,6 @@ impl App {
     }
 
     // ---------------- «Что тормозит» ----------------
-    pub fn draw_insights(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {
-        let th = g.th;
-        let mut y = lay.body.t + g.px(16.0) - ui.scroll as i32;
-        let w = (lay.body.w() - g.px(48.0)).min(g.px(900.0));
-        g.clip(lay.body);
-        for h in d.hints() {
-            let th_h = g.wrap_h(&h, Font::Ui, w - g.px(32.0)) + g.px(24.0);
-            let r = R::new(lay.body.l + g.px(24.0), y, lay.body.l + g.px(24.0) + w, y + th_h);
-            g.round(r, g.px(6.0), Some(th.panel), Some(th.border));
-            g.text_wrapped(R::new(r.l + g.px(16.0), r.t + g.px(12.0), r.r - g.px(16.0), r.b - g.px(12.0)), &h, Font::Ui, th.text);
-            y += th_h + g.px(10.0);
-        }
-        g.unclip();
-    }
 
     // ---------------- «Параметры» ----------------
     pub fn draw_settings(&self, g: &G, ui: &Ui, d: &Data, lay: &Lay) {

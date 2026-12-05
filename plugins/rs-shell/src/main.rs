@@ -12,7 +12,7 @@
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
 use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
-use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
+use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus}, WindowsAndMessaging::*}}};
 use winrust_common::reg;
 
 const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
@@ -272,7 +272,7 @@ fn sas_hook_thread() {
         }
     }
     thread::spawn(|| unsafe {
-        SetWindowsHookExW(13, Some(hook), GetModuleHandleW(ptr::null()), 0); // WH_KEYBOARD_LL
+        SetWindowsHookExW(13, Some(hook), windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null()), 0); // WH_KEYBOARD_LL
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
     });
@@ -313,8 +313,8 @@ fn sas_action(i: usize) {
             }
             log("sas: shell restart requested");
         }
-        2 => winrust_common::power::Action::Restart.run(),
-        3 => winrust_common::power::Action::ShutDown.run(),
+        2 => { let _ = winrust_common::power::Action::Restart.run(); }
+        3 => { let _ = winrust_common::power::Action::ShutDown.run(); }
         _ => {}
     }
 }
@@ -392,7 +392,7 @@ fn show_sas() {
     let existing = SAS_HWND.load(std::sync::atomic::Ordering::Relaxed);
     if existing != 0 { unsafe { SetForegroundWindow(existing as HWND); } return; }
     unsafe {
-        let inst = GetModuleHandleW(ptr::null());
+        let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
         let cls = wide("MicpeSas");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sas_proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..std::mem::zeroed() });
         let (w, h) = (GetSystemMetrics(0), GetSystemMetrics(1)); // SM_CXSCREEN / SM_CYSCREEN

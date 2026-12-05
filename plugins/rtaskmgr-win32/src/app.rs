@@ -1,4 +1,4 @@
-//! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
+﻿//! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
 use crate::{data::*, draw::*, model::*, startup, store, sys, ui::*};
 use native_windows_gui as nwg;
 use std::{
@@ -20,9 +20,6 @@ pub enum Btn {
     SvcStop,
     StartEnable,
     StartDisable,
-    RuleDelete,
-    BoostOn,
-    BoostOff,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -85,10 +82,10 @@ impl Ui {
         self.sorts.get(&p).copied().unwrap_or_else(|| default_sort(p))
     }
     pub fn page_has_search(&self) -> bool {
-        matches!(self.page, Page::Processes | Page::Users | Page::Details | Page::Services | Page::Startup | Page::History | Page::Rules)
+        matches!(self.page, Page::Processes | Page::Users | Page::Details | Page::Services | Page::Startup | Page::History)
     }
     pub fn has_table(&self) -> bool {
-        self.page_has_search() || self.page == Page::Boost
+        self.page_has_search()
     }
 }
 
@@ -103,9 +100,6 @@ pub enum Act {
     Affinity(bool),
     OpenDir,
     CopyCmd,
-    RuleLower,
-    RuleNotify,
-    RuleDelete,
     SvcStart,
     SvcStop,
     StartEnable,
@@ -167,9 +161,7 @@ fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {
         Page::Details => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Services => vec![(Btn::SvcStart, t!("Запустить", "Start", ja: "開始", pt: "Iniciar", zh: "启动"), '\u{E768}'), (Btn::SvcStop, t!("Остановить", "Stop", ja: "停止", pt: "Parar", zh: "停止"), '\u{E71A}'), (Btn::More, "", '\u{E712}')],
         Page::Startup => vec![(Btn::StartEnable, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), '\u{E73E}'), (Btn::StartDisable, t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
-        Page::Rules => vec![(Btn::RuleDelete, t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), '\u{E74D}'), (Btn::More, "", '\u{E712}')],
         Page::History => vec![(Btn::More, "", '\u{E712}')],
-        Page::Boost => vec![(Btn::BoostOn, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), '\u{E73E}'), (Btn::BoostOff, t!("Выключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), '\u{E711}')],
         _ => vec![],
     }
 }
@@ -255,10 +247,6 @@ impl App {
 
     fn content_height(&self, g: &G, ui: &Ui, lay: &Lay, d: &Data) -> f64 {
         match ui.page {
-            Page::Insights => {
-                let w = (lay.body.w() - g.px(48.0)).min(g.px(900.0));
-                d.hints().iter().map(|h| (g.wrap_h(h, Font::Ui, w - g.px(32.0)) + g.px(34.0)) as f64).sum::<f64>() + g.px(32.0) as f64
-            }
             _ => ui.rows.len() as f64 * g.px(ROW_H) as f64,
         }
     }
@@ -288,7 +276,6 @@ impl App {
                 g.fill(lay.client, ui.th.bg);
                 match ui.page {
                     Page::Performance => self.draw_performance(&g, &ui, &d, &lay),
-                    Page::Insights => self.draw_insights(&g, &ui, &d, &lay),
                     Page::Settings => self.draw_settings(&g, &ui, &d, &lay),
                     _ => self.draw_table(&g, &ui, &d, &lay),
                 }
@@ -387,7 +374,7 @@ impl App {
         let has_sel = ui.sel.is_some();
         match b {
             Btn::RunTask | Btn::More => true,
-            Btn::EndTask | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable | Btn::RuleDelete | Btn::BoostOn | Btn::BoostOff => {
+            Btn::EndTask | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable => {
                 let _ = d;
                 has_sel
             }
@@ -714,8 +701,7 @@ impl App {
             self.data.borrow_mut().want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
         }
         let mut notes = self.data.borrow_mut().refresh();
-        notes.extend(crate::boost::take_done()); // фоновые действия страницы «Ускорение»
-        if !notes.is_empty() {
+                if !notes.is_empty() {
             let msg = notes.join("; ");
             self.toast(&msg);
             self.tray.show(&msg, Some(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")), None, None);
@@ -769,9 +755,6 @@ impl App {
             Btn::SvcStop => self.do_act(Act::SvcStop),
             Btn::StartEnable => self.do_act(Act::StartEnable),
             Btn::StartDisable => self.do_act(Act::StartDisable),
-            Btn::RuleDelete => self.do_act(Act::RuleDelete),
-            Btn::BoostOn => self.do_act(Act::BoostOn),
-            Btn::BoostOff => self.do_act(Act::BoostOff),
             Btn::More => {
                 let items = self.more_menu();
                 let r = self.ui.borrow().lay.as_ref().and_then(|l| l.buttons.iter().find(|x| x.1 == Btn::More).map(|x| x.0));
@@ -830,15 +813,11 @@ impl App {
                     MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::OpenDir),
                     MI::Item(t!("Копировать командную строку", "Copy command line", ja: "コマンド ラインをコピー", pt: "Copiar linha de comando", zh: "复制命令行"), Act::CopyCmd),
                     MI::Sep,
-                    MI::Item(t!("Правило: понижать приоритет при ЦП > 25% дольше 60 с", "Rule: lower priority when CPU > 25% for over 60 s", ja: "ルール: CPU が 60 秒を超えて 25% を超えたら優先度を下げる", pt: "Regra: reduzir a prioridade quando a CPU > 25% por mais de 60 s", zh: "规则：CPU 超过 25% 持续 60 秒以上时降低优先级"), Act::RuleLower),
-                    MI::Item(t!("Правило: уведомлять при ЦП > 25% дольше 60 с", "Rule: notify when CPU > 25% for over 60 s", ja: "ルール: CPU が 60 秒を超えて 25% を超えたら通知する", pt: "Regra: avisar quando a CPU > 25% por mais de 60 s", zh: "规则：CPU 超过 25% 持续 60 秒以上时通知"), Act::RuleNotify),
                 ]);
                 v
             }
             Page::Services => vec![MI::Item(t!("Запустить службу", "Start service", ja: "サービスを開始", pt: "Iniciar serviço", zh: "启动服务"), Act::SvcStart), MI::Item(t!("Остановить службу", "Stop service", ja: "サービスを停止", pt: "Parar serviço", zh: "停止服务"), Act::SvcStop)],
             Page::Startup => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), Act::StartEnable), MI::Item(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), Act::StartDisable), MI::Sep, MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::OpenDir)],
-            Page::Rules => vec![MI::Item(t!("Удалить правило", "Delete rule", ja: "ルールを削除", pt: "Excluir regra", zh: "删除规则"), Act::RuleDelete)],
-            Page::Boost => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), Act::BoostOn), MI::Item(t!("Выключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), Act::BoostOff)],
             _ => vec![],
         }
     }
@@ -978,21 +957,6 @@ impl App {
         match page {
             Page::Services => return self.act_service(&row, act),
             Page::Startup => return self.act_startup(&row, act),
-            Page::Boost => return self.act_boost(&row, act),
-            Page::Rules => {
-                if act == Act::RuleDelete {
-                    if let Ok(i) = row.key.parse::<usize>() {
-                        let mut d = self.data.borrow_mut();
-                        if i < d.rules.len() {
-                            d.rules.remove(i);
-                        }
-                    }
-                    self.save_settings();
-                    self.toast(t!("Правило удалено", "Rule deleted", ja: "ルールを削除しました", pt: "Regra excluída", zh: "已删除规则"));
-                    self.rebuild();
-                }
-                return;
-            }
             _ => {}
         }
         self.act_process(&row, act);
@@ -1079,25 +1043,6 @@ impl App {
                     self.toast(t!("Командная строка скопирована", "Command line copied", ja: "コマンド ラインをコピーしました", pt: "Linha de comando copiada", zh: "已复制命令行"));
                 }
             }
-            Act::RuleLower | Act::RuleNotify => {
-                let name = {
-                    let d = self.data.borrow();
-                    d.procs.iter().find(|p| p.pid == pids[0]).map(|p| p.name.to_lowercase())
-                };
-                let Some(name) = name else { return };
-                let act = if act == Act::RuleLower { store::RuleAct::Lower } else { store::RuleAct::Notify };
-                let msg = {
-                    let mut d = self.data.borrow_mut();
-                    if d.rules.iter().any(|r| r.proc == name && r.act == act) {
-                        t!("Такое правило уже есть (страница «Правила»)", "This rule already exists ('Rules' page)", ja: "このルールはすでに存在します (「ルール」ページ)", pt: "Esta regra já existe (página 'Regras')", zh: "该规则已存在（「规则」页面）").to_string()
-                    } else {
-                        d.rules.push(store::Rule { proc: name.clone(), cpu: 25.0, secs: 60, act, hits: 0 });
-                        tf!("Правило добавлено: «{name}» — ЦП > 25% дольше 60 с", "Rule added: '{name}' - CPU > 25% for over 60 s", ja: "ルールを追加しました: '{name}' - CPU が 60 秒を超えて 25% 超", pt: "Regra adicionada: '{name}' - CPU > 25% por mais de 60 s", zh: "已添加规则：「{name}」——CPU 超过 25% 持续 60 秒以上")
-                    }
-                };
-                self.save_settings();
-                self.toast(&msg);
-            }
             _ => {}
         }
     }
@@ -1140,28 +1085,6 @@ impl App {
         self.data.borrow_mut().load_startup();
         self.rebuild();
         self.toast(&msg);
-    }
-
-    fn act_boost(&self, row: &Row, act: Act) {
-        let on = match act {
-            Act::BoostOn => true,
-            Act::BoostOff => false,
-            _ => return,
-        };
-        let Some(id) = crate::boost::Id::from_key(&row.key) else { return };
-        if on && id == crate::boost::Id::Defender && !self.confirm(t!("Defender перестанет проверять кэши сборки и библиотеки игр (cargo, npm, pip, Steam, Epic…). Вредоносный файл в этих папках не будет найден при открытии. Включить?", "Defender will stop scanning build caches and game libraries (cargo, npm, pip, Steam, Epic…). A malicious file in those folders will not be caught when opened. Enable?", ja: "Defender はビルド キャッシュとゲーム ライブラリ (cargo、npm、pip、Steam、Epic…) のスキャンを停止します。これらのフォルダー内の悪意のあるファイルは、開いても検出されません。有効にしますか?", pt: "O Defender vai deixar de verificar caches de compilação e bibliotecas de jogos (cargo, npm, pip, Steam, Epic…). Um arquivo malicioso nessas pastas não será detectado ao ser aberto. Ativar?", zh: "Defender 将不再扫描编译缓存和游戏库（cargo、npm、pip、Steam、Epic…）。这些文件夹中的恶意文件在被打开时不会被拦截。要启用吗？")) {
-            return;
-        }
-        if on && id == crate::boost::Id::Vbs && !self.confirm(t!("Безопасность на основе виртуализации и целостность памяти выключатся после перезагрузки: вредоносному драйверу будет проще попасть в ядро. Включить?", "Virtualization-based security and memory integrity turn off after a reboot: a malicious driver gets into the kernel more easily. Turn on?", ja: "再起動後に仮想化ベースのセキュリティとメモリ整合性がオフになり、悪意のあるドライバーがカーネルに入り込みやすくなります。有効にしますか?", pt: "A segurança baseada em virtualização e a integridade de memória serão desligadas após reiniciar: um driver malicioso entra no kernel com mais facilidade. Ativar?", zh: "重启后将关闭基于虚拟化的安全性和内存完整性：恶意驱动更容易进入内核。要开启吗？")) {
-            return;
-        }
-        // донор токена для программ, которые профиль запустит обратно: sihost.exe работает в каждом сеансе без повышения
-        let donors: Vec<u32> = self.data.borrow().procs.iter().filter(|p| p.name.eq_ignore_ascii_case("sihost.exe")).map(|p| p.pid).collect();
-        match crate::boost::start(id, on, donors) {
-            Ok(()) => self.toast(&tf!("{}: выполняется…", "{}: running…", ja: "{}: 実行中…", pt: "{}: executando…", zh: "{}：正在运行…", id.title())),
-            Err(e) => self.toast(&format!("{}: {e}", id.title())),
-        }
-        self.rebuild();
     }
 
     fn confirm(&self, text: &str) -> bool {

@@ -1458,8 +1458,8 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 ]
             };
             menu(wr.right - sc(38), None, items, move |i| match (pe, i) {
-                (true, 0) | (false, 2) => winrust_common::power::Action::Restart.run(),
-                (true, _) | (false, 3) => winrust_common::power::Action::ShutDown.run(),
+                (true, 0) | (false, 2) => { let _ = winrust_common::power::Action::Restart.run(); }
+                (true, _) | (false, 3) => { let _ = winrust_common::power::Action::ShutDown.run(); }
                 (false, 0) => {
                     let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
                 }

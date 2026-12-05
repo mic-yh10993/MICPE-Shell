@@ -1,20 +1,5 @@
-//! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
+﻿//! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
 use std::{fs, io::Write, path::PathBuf};
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum RuleAct {
-    Lower,  // понизить приоритет
-    Notify, // только уведомить
-}
-
-#[derive(Clone, PartialEq, Debug)]
-pub struct Rule {
-    pub proc: String, // имя процесса в нижнем регистре
-    pub cpu: f32,     // порог, % от всех ядер
-    pub secs: u32,    // сколько секунд подряд выше порога
-    pub act: RuleAct,
-    pub hits: u32,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -28,18 +13,16 @@ pub struct Settings {
     pub theme: u8, // 0 светлая, 1 тёмная, 2 как в системе
     pub etw: bool, // сеть по процессам (нужен администратор), по умолчанию выключено
     pub gpu_temp_always: bool, // читать температуру GPU и вне страницы GPU (может будить видеокарту ноутбука)
-    pub rules: Vec<Rule>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false, rules: vec![] }
+        Self { view: 0, sort: 2, desc: true, pos: (150, 60), size: (1000, 740), to_tray: false, tray_asked: false, theme: 2, etw: false, gpu_temp_always: false }
     }
 }
 
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("rtaskmgr")
+    winrust_common::config_dir().join("taskmgr")
 }
 
 pub fn render(s: &Settings) -> String {
@@ -47,9 +30,6 @@ pub fn render(s: &Settings) -> String {
         "view={}\npsort={}\ndesc={}\nx={}\ny={}\nw={}\nh={}\nto_tray={}\ntray_asked={}\ntheme={}\netw={}\ngputemp={}\n",
         s.view, s.sort, s.desc as u8, s.pos.0, s.pos.1, s.size.0, s.size.1, s.to_tray as u8, s.tray_asked as u8, s.theme, s.etw as u8, s.gpu_temp_always as u8
     );
-    for r in &s.rules {
-        t += &format!("rule={}|{}|{}|{}|{}\n", r.proc, r.cpu, r.secs, if r.act == RuleAct::Lower { "lower" } else { "notify" }, r.hits);
-    }
     t
 }
 
@@ -70,19 +50,6 @@ pub fn parse(text: &str) -> Settings {
             "theme" => s.theme = v.parse().unwrap_or(2).min(2),
             "etw" => s.etw = v == "1",
             "gputemp" => s.gpu_temp_always = v == "1",
-            "rule" => {
-                let p: Vec<&str> = v.split('|').collect();
-                if let [name, cpu, secs, act, hits] = p[..]
-                    && let (Ok(cpu), Ok(secs)) = (cpu.parse(), secs.parse()) {
-                        s.rules.push(Rule {
-                            proc: name.to_string(),
-                            cpu,
-                            secs,
-                            act: if act == "lower" { RuleAct::Lower } else { RuleAct::Notify },
-                            hits: hits.parse().unwrap_or(0),
-                        });
-                    }
-            }
             _ => {}
         }
     }
@@ -143,7 +110,6 @@ mod tests {
         s.desc = false;
         s.to_tray = true;
         s.tray_asked = true;
-        s.rules.push(Rule { proc: "chrome.exe".into(), cpu: 50.0, secs: 60, act: RuleAct::Lower, hits: 2 });
         assert_eq!(parse(&render(&s)), s);
     }
 
@@ -152,7 +118,6 @@ mod tests {
         let s = parse("w=1\nh=99999\nx=-99999\nrule=bad\nnonsense\nview=abc");
         assert_eq!(s.size, (640, 3000));
         assert_eq!(s.pos.0, -200);
-        assert!(s.rules.is_empty());
         assert_eq!(s.view, 0);
     }
 }

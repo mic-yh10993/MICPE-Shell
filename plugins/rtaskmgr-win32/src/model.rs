@@ -1,4 +1,4 @@
-//! Модель интерфейса: страницы, колонки, строки таблиц и их построение из данных.
+﻿//! Модель интерфейса: страницы, колонки, строки таблиц и их построение из данных.
 use crate::{data::*, suspect, ui::*};
 use std::collections::{HashMap, HashSet};
 
@@ -11,14 +11,11 @@ pub enum Page {
     Users,
     Details,
     Services,
-    Insights,
-    Rules,
     Settings,
-    Boost,
 }
 
 /// Пункты боковой панели: страница, символ значка, подпись.
-pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 11]> = std::sync::LazyLock::new(|| [
+pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 8]> = std::sync::LazyLock::new(|| [
     (Page::Processes, '\u{E9D9}', t!("Процессы", "Processes", ja: "プロセス", pt: "Processos", zh: "进程")),
     (Page::Performance, '\u{E9D2}', t!("Производительность", "Performance", ja: "パフォーマンス", pt: "Desempenho", zh: "性能")),
     (Page::History, '\u{E81C}', t!("Журнал приложений", "App history", ja: "アプリの履歴", pt: "Histórico de apps", zh: "应用历史记录")),
@@ -26,11 +23,7 @@ pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 11]> = std::syn
     (Page::Users, '\u{E77B}', t!("Пользователи", "Users", ja: "ユーザー", pt: "Usuários", zh: "用户")),
     (Page::Details, '\u{EA37}', t!("Подробности", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息")),
     (Page::Services, '\u{E9F5}', t!("Службы", "Services", ja: "サービス", pt: "Serviços", zh: "服务")),
-    (Page::Insights, '\u{E946}', t!("Что тормозит", "What's slow", ja: "遅い原因", pt: "O que está lento", zh: "什么在变慢")),
-    (Page::Rules, '\u{E7BA}', t!("Правила", "Rules", ja: "ルール", pt: "Regras", zh: "规则")),
     (Page::Settings, '\u{E713}', t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置")),
-    // последней: настройки хранят номер открытой страницы, вставка в середину сдвинула бы его
-    (Page::Boost, '\u{E945}', t!("Ускорение", "Speed", ja: "速度", pt: "Velocidade", zh: "速度")),
 ]);
 
 pub fn page_title(p: Page) -> &'static str {
@@ -94,8 +87,6 @@ pub fn columns(p: Page) -> Vec<Col> {
         Page::Services => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"), 200.0, Left), col("PID", 70.0, Right), col(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述"), 360.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 110.0, Left)],
         Page::Startup => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"), 240.0, Left), col(t!("Издатель", "Publisher", ja: "発行元", pt: "Editor", zh: "发布者"), 180.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 100.0, Left), col(t!("Замедляет загрузку", "Slows boot by", ja: "起動を遅らせる時間", pt: "Atrasa a inicialização em", zh: "拖慢启动"), 150.0, Right), col(t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令"), 0.0, Left)],
         Page::History => vec![col(t!("Время", "Time", ja: "時刻", pt: "Hora", zh: "时间"), 150.0, Left), col(t!("ЦП %", "CPU %", ja: "CPU %", pt: "CPU %", zh: "CPU %"), 80.0, Right), col(t!("Память %", "Memory %", ja: "メモリ %", pt: "Memória %", zh: "内存 %"), 90.0, Right), col(t!("Ввод-вывод КБ/с", "I/O KB/s", ja: "I/O KB/秒", pt: "E/S KB/s", zh: "I/O KB/s"), 130.0, Right), col(t!("Сеть КБ/с", "Network KB/s", ja: "ネットワーク KB/秒", pt: "Rede KB/s", zh: "网络 KB/s"), 110.0, Right), col(t!("Основной потребитель", "Top consumer", ja: "最大の使用元", pt: "Maior consumidor", zh: "占用最多"), 0.0, Left)],
-        Page::Boost => vec![col(t!("Что", "What", ja: "対象", pt: "O quê", zh: "项目"), 320.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 220.0, Left), col(t!("Что делает", "What it does", ja: "動作", pt: "O que faz", zh: "作用"), 0.0, Left)],
-        Page::Rules => vec![col(t!("Процесс", "Process", ja: "プロセス", pt: "Processo", zh: "进程"), 220.0, Left), col(t!("Условие", "Condition", ja: "条件", pt: "Condição", zh: "条件"), 280.0, Left), col(t!("Действие", "Action", ja: "操作", pt: "Ação", zh: "操作"), 200.0, Left), col(t!("Сработало, раз", "Times triggered", ja: "発動回数", pt: "Vezes acionada", zh: "触发次数"), 130.0, Right)],
         _ => vec![],
     }
 }
@@ -356,28 +347,6 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 }
             })
             .collect(),
-        Page::Boost => crate::boost::ALL
-            .iter()
-            .map(|&id| {
-                use crate::boost::State;
-                let st = crate::boost::state(id, d.is_admin);
-                let text = match &st {
-                    State::On => t!("Включено", "On", ja: "オン", pt: "Ligado", zh: "开").to_string(),
-                    State::Off => t!("Выключено", "Off", ja: "オフ", pt: "Desligado", zh: "关").to_string(),
-                    State::Busy => t!("Выполняется…", "Running…", ja: "実行中…", pt: "Executando…", zh: "正在运行…").to_string(),
-                    State::Info(s) => s.clone(),
-                    State::Unavailable(s) => tf!("Недоступно: {s}", "Unavailable: {s}", ja: "利用できません: {s}", pt: "Indisponível: {s}", zh: "不可用：{s}"),
-                };
-                Row {
-                    key: id.key().into(),
-                    cells: vec![id.title().into(), text, id.desc().into()],
-                    sortv: vec![f64::NAN; 3],
-                    heat: vec![None; 3],
-                    tip: id.desc().into(),
-                    ..Default::default()
-                }
-            })
-            .collect(),
         Page::History => d
             .hist
             .iter()
@@ -390,26 +359,9 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 ..Default::default()
             })
             .collect(),
-        Page::Rules => d
-            .rules
-            .iter()
-            .enumerate()
-            .map(|(i, r)| Row {
-                key: i.to_string(),
-                cells: vec![
-                    if r.proc == "*" { t!("любой", "any", ja: "任意", pt: "qualquer", zh: "任意").into() } else { r.proc.clone() },
-                    tf!("ЦП > {:.0}% дольше {} с", "CPU > {:.0}% for over {} s", ja: "CPU {:.0}% 超が {} 秒を超えて継続", pt: "CPU > {:.0}% por mais de {} s", zh: "CPU 超过 {:.0}% 持续 {} 秒以上", r.cpu, r.secs),
-                    (if r.act == crate::store::RuleAct::Lower { t!("Понизить приоритет", "Lower priority", ja: "優先度を下げる", pt: "Reduzir a prioridade", zh: "降低优先级") } else { t!("Уведомить", "Notify", ja: "通知", pt: "Avisar", zh: "通知") }).into(),
-                    r.hits.to_string(),
-                ],
-                sortv: vec![f64::NAN, f64::NAN, f64::NAN, r.hits as f64],
-                heat: vec![None; 4],
-                ..Default::default()
-            })
-            .collect(),
         _ => vec![],
     };
-    if !matches!(c.page, Page::Processes | Page::Users | Page::Boost) {
+    if !matches!(c.page, Page::Processes | Page::Users) {
         let (ci, desc) = c.sort;
         rows.sort_by(|a, b| {
             let o = cmp_cells(a, b, ci);
@@ -477,7 +429,7 @@ mod tests {
 
     #[test]
     fn every_page_with_table_has_valid_default_sort() {
-        for p in [Page::Processes, Page::Users, Page::Details, Page::Services, Page::Startup, Page::History, Page::Rules] {
+        for p in [Page::Processes, Page::Users, Page::Details, Page::Services, Page::Startup, Page::History] {
             assert!(default_sort(p).0 < columns(p).len(), "{p:?}");
         }
     }
