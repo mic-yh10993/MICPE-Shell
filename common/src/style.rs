@@ -1,4 +1,4 @@
-﻿//! The UI style shared by the WinRust programs: %ProgramData%\WinRust\style.txt holds its name (the topbar gear menu writes it).
+﻿//! The UI style shared by the WinRust programs: %ProgramData%\MICPE-Shell\style.txt holds its name (the topbar gear menu writes it).
 //! Programs re-read it at most once a second and repaint at once on the broadcast `set_style` sends (`msg()`).
 use std::{
     path::PathBuf,
@@ -216,7 +216,7 @@ fn side_code(s: Side) -> u8 {
     }
 }
 
-/// The bar's edge (bottom unless %ProgramData%\WinRust\side.txt names another edge). Re-read once a second.
+/// The bar's edge (bottom unless %ProgramData%\MICPE-Shell\side.txt names another edge). Re-read once a second.
 pub fn side() -> Side {
     if now_ms().saturating_sub(SIDE_AT.load(Relaxed)) > 1000 {
         let s = side_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Side::Bottom, |s| Side::parse(&s));
@@ -421,7 +421,7 @@ pub fn set_bar_opacity(v: u8) {
 }
 
 /// A saved look (a "template"): the style, the user's colours and the bar's opacity. One per line of
-/// %ProgramData%\WinRust\themes.txt: `name<TAB>style<TAB>opacity<TAB>bg=RRGGBB;text=RRGGBB;`.
+/// %ProgramData%\MICPE-Shell\themes.txt: `name<TAB>style<TAB>opacity<TAB>bg=RRGGBB;text=RRGGBB;`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Theme {
     pub name: String,
@@ -751,8 +751,8 @@ pub fn win11_chrome(hwnd: isize) {
     use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE};
     unsafe {
         let round: u32 = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+        DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
         let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW
-        DwmSetWindowAttribute(hwnd as _, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
+        DwmSetWindowAttribute(hwnd as _, DWMWA_SYSTEMBACKDROP_TYPE as u32, &backdrop as *const _ as _, 4);
     }
 }

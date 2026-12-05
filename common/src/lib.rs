@@ -1,7 +1,7 @@
-//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
+﻿//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
-//! The language of %ProgramData%\WinRust\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
+//! The language of %ProgramData%\MICPE-Shell\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
 //! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
@@ -36,14 +36,14 @@ pub fn utf8_console() {
     }
 }
 
-/// Where the shared config files live: %ProgramData%\WinRust when it can be written (the normal case, also in
+/// Where the shared config files live: %ProgramData%\MICPE-Shell when it can be written (the normal case, also in
 /// WinPE where the shell runs as SYSTEM), else a `config` folder next to the exe, so a read-only or missing
 /// %ProgramData% never loses the settings. Decided once per process.
 pub fn config_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         if let Some(pd) = std::env::var_os("ProgramData") {
-            let d = PathBuf::from(pd).join("WinRust");
+            let d = PathBuf::from(pd).join("MICPE-Shell");
             if std::fs::create_dir_all(&d).is_ok() {
                 let probe = d.join(".write-probe");
                 if std::fs::write(&probe, b"1").is_ok() {
@@ -60,10 +60,10 @@ pub fn config_dir() -> PathBuf {
     .clone()
 }
 
-/// Per-user small files (pins, tiles): %APPDATA%\WinRust when there is a user profile, else the config folder
+/// Per-user small files (pins, tiles): %APPDATA%\MICPE-Shell when there is a user profile, else the config folder
 /// (WinPE's SYSTEM session may have no usable APPDATA).
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("WinRust")).unwrap_or_else(config_dir)
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("MICPE-Shell")).unwrap_or_else(config_dir)
 }
 
 /// Running in WinPE (the MiniNT key exists only there): no user profiles to speak of, no Windows Update, no
@@ -75,8 +75,8 @@ pub fn is_pe() -> bool {
 /// The installed rust-explorer: the copy next to the running exe first (the MICPE layout keeps every exe in
 /// one folder), then the Program Files install.
 pub fn file_manager() -> Option<PathBuf> {
-    let next = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("rust-explorer.exe"))).filter(|p| p.is_file());
-    next.or_else(|| std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe")).filter(|p| p.is_file()))
+    let next = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("MICPE-Explorer.exe"))).filter(|p| p.is_file());
+    next.or_else(|| std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\MICPE-Explorer.exe")).filter(|p| p.is_file()))
 }
 
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
@@ -88,7 +88,7 @@ pub fn reveal(path: &str) {
     };
 }
 
-/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\WinRust\lang.txt.
+/// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\MICPE-Shell\lang.txt.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     En,

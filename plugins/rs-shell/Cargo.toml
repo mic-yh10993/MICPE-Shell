@@ -1,8 +1,12 @@
 [package]
-name = "rs-shell"
+name = "micpe-shell"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "MICPE-Shell"
+path = "src/main.rs"
 
 [dependencies]
 winrust-common = { path = "../../common" }

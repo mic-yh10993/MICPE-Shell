@@ -1,41 +1,11 @@
-//! topbar: settings (split out of main.rs; shares its items through `super::*`).
+﻿//! topbar: settings (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
 /// The gear's menu: one short page in plain words, each row showing its current value on the right. A row with "›" opens
 /// a small page of choices; picking there keeps the page open, so choices can be tried in a row.
 pub(crate) unsafe fn style_menu() {
-    use i18n::style as st;
-    let items = vec![
-        fly::MItem::head(t!("Внешний вид", "Look", ja: "外観", pt: "Aparência", zh: "外观")),
-        fly::MItem::new(t!("Тема", "Theme", ja: "テーマ", pt: "Tema", zh: "主题")).hint(style_name(style())).swatch(i18n::style::pal().accent),
-        fly::MItem::new(t!("Цвета и прозрачность", "Colors and transparency", ja: "色と透明度", pt: "Cores e transparência", zh: "颜色与透明度")).hint("›"),
-        fly::MItem::new(t!("Сохранённые виды", "Saved looks", ja: "保存した外観", pt: "Aparências salvas", zh: "已保存的外观")).hint("›"),
-        fly::MItem::new(t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言")).hint(i18n::lang().name()),
-        fly::MItem::head(t!("Панель", "Bar", ja: "バー", pt: "Barra", zh: "任务栏")).sep(),
-        fly::MItem::new(t!("Где панель", "Where the bar is", ja: "バーの位置", pt: "Onde fica a barra", zh: "任务栏位置")).hint(side_name(st::side())),
-        fly::MItem::new(t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小")).hint(format!("{} · {} %", size_name(st::bar_size()), st::icon_size())),
-        fly::MItem::new(t!("Кнопки на панели", "Buttons on the bar", ja: "バーのボタン", pt: "Botões na barra", zh: "任务栏按钮")).hint(if st::align_left() { t!("слева", "left", ja: "左", pt: "à esquerda", zh: "靠左") } else { t!("по центру", "centered", ja: "中央", pt: "no centro", zh: "居中") }),
-        fly::MItem::new(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏")).on(st::autohide()),
-        fly::MItem::new(t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器")).hint("›"),
-        fly::MItem::new(t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger().sep(),
-    ];
-    gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ WinRust", "Look of the bar and the WinRust programs", ja: "バーと WinRust プログラムの外観", pt: "Aparência da barra e dos programas da WinRust", zh: "任务栏与 WinRust 程序的外观"), items, |i| match i {
-        1 => theme_page(),
-        2 => colors_page(),
-        3 => templates_page(),
-        4 => language_page(),
-        6 => side_page(),
-        7 => size_page(),
-        8 => buttons_page(),
-        9 => {
-            st::set_autohide(!st::autohide()); // the reserved strip comes or goes with it
-            relook(true);
-            style_menu();
-        }
-        10 => windows_page(),
-        11 => reset_page(),
-        _ => {}
-    });
+    // all settings live in the one settings app now
+    winrust_common::settings::open("ms-settings:personalization");
 }
 
 /// One page of the gear's menu, opened at the gear.

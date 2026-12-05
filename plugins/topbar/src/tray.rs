@@ -1,4 +1,4 @@
-//! topbar: tray (split out of main.rs; shares its items through `super::*`).
+﻿//! topbar: tray (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
 /// First top-level window of the class that is not our own tray host (explorer's real taskbar).
@@ -64,7 +64,7 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     None => {
                         let exe = exe_of(h);
                         let n = exe.rsplit('\\').next().unwrap_or("");
-                        if (n == "explorer.exe" && own_icon(&guid)) || n == "topbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
+                        if (n == "explorer.exe" && own_icon(&guid)) || n == "MICPE-Taskbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
                             return; // the system's own icons are drawn by the bar itself
                         }
                         t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });

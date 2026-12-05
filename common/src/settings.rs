@@ -1,4 +1,4 @@
-//! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
+﻿//! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
 //! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rust-explorer in place of Explorer:
 //! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
@@ -186,7 +186,7 @@ fn run(uri: &str) {
     if !explorer_shell() {
         lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
         // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        proc::pids("rust-explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
+        proc::pids("MICPE-Explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
         // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
         // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
         proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
@@ -233,8 +233,8 @@ fn run(uri: &str) {
         }
         kill_stale();
         proc::kill_shell_explorers();
-        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\rust-explorer.exe");
-        if rx.is_file() && !proc::pids("rust-explorer.exe").into_iter().any(has_desktop) {
+        let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\MICPE-Explorer.exe");
+        if rx.is_file() && !proc::pids("MICPE-Explorer.exe").into_iter().any(has_desktop) {
             let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
     }
@@ -250,20 +250,21 @@ fn own_page(uri: &str) -> Option<&'static str> {
         "ms-settings:" | "ms-settings:display" | "ms-settings:nightlight" => Some("display"),
         "ms-settings:sound" => Some("sound"),
         "ms-settings:personalization" | "ms-settings:colors" | "ms-settings:personalization-colors" | "ms-settings:themes" => Some("personalization"),
-        "ms-settings:powersleep" | "ms-settings:storagesense" | "ms-settings:batterysaver" => Some("power"),
+        "ms-settings:taskbar" => Some("taskbar"),
         "ms-settings:network-status" | "ms-settings:network-wifi" | "ms-settings:network-wifisettings" | "ms-settings:network-vpn" | "ms-settings:network-proxy" | "ms-settings:network-mobilehotspot" => Some("network"),
         "ms-settings:bluetooth" | "ms-settings:network-airplanemode" => Some("bluetooth"),
-        "ms-settings:appsfeatures" => Some("apps"),
-        "ms-settings:windowsupdate" => Some("update"),
+        "ms-settings:appsfeatures" => Some("display"),
         "ms-settings:about" => Some("about"),
         _ => None,
     }
 }
 
-/// rust-settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
+/// MICPE-Settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
 /// folder would let any program swap the exe that Win+I starts).
 fn own_exe() -> Option<std::path::PathBuf> {
-    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("rust-settings").join("rust-settings.exe");
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Settings.exe"))).filter(|p| p.is_file());
+    if beside.is_some() { return beside; }
+    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("MICPE-Shell").join("MICPE-Settings.exe");
     exe.is_file().then_some(exe)
 }
 
@@ -297,7 +298,7 @@ mod tests {
         assert_eq!(own_page("ms-settings:"), Some("display"));
         assert_eq!(own_page("MS-Settings:Sound"), Some("sound"));
         assert_eq!(own_page("ms-settings:themes"), Some("personalization"));
-        assert_eq!(own_page("ms-settings:powersleep"), Some("power"));
+        assert_eq!(own_page("ms-settings:taskbar"), Some("taskbar"));
         assert_eq!(own_page("ms-settings:network-status"), Some("network"));
         assert_eq!(own_page("ms-settings:personalization-background"), None);
         assert_eq!(own_page("ms-settings:network-wifi"), Some("network"));

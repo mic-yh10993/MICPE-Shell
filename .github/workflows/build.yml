@@ -1,4 +1,4 @@
-name: build
+﻿name: build
 
 on:
   push:
@@ -27,9 +27,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $dist = "dist/MICPE-WinRust"
+          $dist = "dist/MICPE-Shell"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          $exes = @("topbar.exe","rust-explorer.exe","rs-shell.exe","reshell.exe","rust-settings.exe","rtaskmgr-win32.exe")
+          $exes = @("MICPE-Taskbar.exe","MICPE-Explorer.exe","MICPE-Shell.exe","MICPE-Hotkeys.exe","MICPE-Settings.exe","MICPE-TaskMgr.exe")
           foreach ($e in $exes) {
             $p = "target/release/$e"
             if (-not (Test-Path $p)) { throw "missing $p" }
@@ -43,16 +43,16 @@ jobs:
           Copy-Item LICENSE-MIT $dist
           Copy-Item LICENSE-APACHE $dist
           Copy-Item README.md $dist
-          $zip = "dist/MICPE-WinRust.zip"
+          $zip = "dist/MICPE-Shell.zip"
           Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
           $zsize = (Get-Item $zip).Length
-          Write-Host "MICPE-WinRust.zip`t$zsize bytes"
+          Write-Host "MICPE-Shell.zip`t$zsize bytes"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MICPE-WinRust
-          path: dist/MICPE-WinRust.zip
+          name: MICPE-Shell
+          path: dist/MICPE-Shell.zip
 
       - name: Release on tag
         if: startsWith(github.ref, 'refs/tags/')
@@ -60,4 +60,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create $env:GITHUB_REF_NAME dist/MICPE-WinRust.zip --title "MICPE-WinRust $env:GITHUB_REF_NAME" --notes "MICPE-WinRust：为 MICPE 定制的 Win11 风 PE 外壳。集成方法见包内说明文档.md。"
+          gh release create $env:GITHUB_REF_NAME dist/MICPE-Shell.zip --title "MICPE-Shell $env:GITHUB_REF_NAME" --notes "MICPE-Shell：为 MICPE 定制的 Win11 风 PE 外壳。集成方法见包内说明文档.md。"

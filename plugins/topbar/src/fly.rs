@@ -209,16 +209,40 @@ pub fn load_apps() {
     let own = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
     let sys32 = PathBuf::from(&sys).join("System32");
     let ours: [(&str, PathBuf); 6] = [
-        (t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"), own.join("rust-explorer.exe")),
+        (t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"), own.join("MICPE-Explorer.exe")),
         (t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")),
-        (t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), own.join("rust-settings.exe")),
-        (t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"), own.join("rtaskmgr-win32.exe")),
+        (t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), own.join("MICPE-Settings.exe")),
+        (t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"), own.join("MICPE-TaskMgr.exe")),
         (t!("Командная строка", "Command Prompt", ja: "コマンド プロンプト", pt: "Prompt de Comando", zh: "命令提示符"), sys32.join("cmd.exe")),
         (t!("Редактор реестра", "Registry Editor", ja: "レジストリ エディター", pt: "Editor do Registro", zh: "注册表编辑器"), sys32.join("regedit.exe")),
     ];
     for (name, path) in ours {
-        let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("rust-explorer.exe").is_file() } else { path.is_file() };
+        let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { path.is_file() };
         if ok { v.push((name.to_string(), wide(&path.to_string_lossy()))); }
+    }
+    // settings pages and common files, so Start search covers apps, settings and files alike
+    for (name, page) in [
+        (t!("Параметры дисплея", "Display settings", ja: "ディスプレイ設定", pt: "Configurações de tela", zh: "显示设置"), "display"),
+        (t!("Параметры звука", "Sound settings", ja: "サウンド設定", pt: "Configurações de som", zh: "声音设置"), "sound"),
+        (t!("Параметры сети", "Network settings", ja: "ネットワーク設定", pt: "Configurações de rede", zh: "网络设置"), "network"),
+        (t!("Параметры Bluetooth", "Bluetooth settings", ja: "Bluetooth 設定", pt: "Configurações de Bluetooth", zh: "蓝牙设置"), "bluetooth"),
+        (t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"), "personalization"),
+        (t!("Параметры панели задач", "Taskbar settings", ja: "タスク バーの設定", pt: "Configurações da barra de tarefas", zh: "任务栏设置"), "taskbar"),
+    ] {
+        v.push((name.to_string(), wide(&format!("micpe-settings:{page}"))));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        let mut files = 0;
+        for sub in ["Desktop", "Documents", "Downloads"] {
+            for e in std::fs::read_dir(home.join(sub)).into_iter().flatten().flatten() {
+                if files >= 200 { break; }
+                let p = e.path();
+                if p.is_file() {
+                    files += 1;
+                    v.push((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), wide(&p.to_string_lossy())));
+                }
+            }
+        }
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
@@ -302,8 +326,8 @@ fn pinned_load() {
         // first start (a fresh PE): the Win11-style pinned grid defaults to our own components
         let own = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
         let sys32 = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32");
-        for cand in [own.join("rust-explorer.exe"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), own.join("rust-settings.exe"), own.join("rtaskmgr-win32.exe"), sys32.join("cmd.exe"), sys32.join("regedit.exe")] {
-            let ok = if cand.as_os_str().to_string_lossy().starts_with("::{") { own.join("rust-explorer.exe").is_file() } else { cand.is_file() };
+        for cand in [own.join("MICPE-Explorer.exe"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), own.join("MICPE-Settings.exe"), own.join("MICPE-TaskMgr.exe"), sys32.join("cmd.exe"), sys32.join("regedit.exe")] {
+            let ok = if cand.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { cand.is_file() };
             if ok { p.push(cand.to_string_lossy().into_owned()); }
         }
         let _ = std::fs::write(pin_file(), p.join("\n"));
@@ -642,7 +666,7 @@ fn note_x(w: i32, i: i32) -> RECT {
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick => (360, 252 + 84 + MEDIA_H + 44 * sliders()),
+        Kind::Quick => (360, 176),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
         Kind::Start => (560, 640),
@@ -673,7 +697,7 @@ fn wifi_rows() -> (Vec<(i32, i32)>, Option<i32>, i32) {
 }
 
 /// Quick settings: how many slider rows (volume, plus brightness on a laptop).
-const TILES: u8 = 9; // a 3x3 grid
+const TILES: u8 = 3; // Wi-Fi, Bluetooth, Accessibility (volume is the slider below)
 
 // the tiles can be dragged into another order (#166)
 thread_local! {
@@ -684,9 +708,7 @@ thread_local! {
     static TILE_T: Cell<u64> = const { Cell::new(0) }; // when they were last drawn
 }
 
-fn order_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\tiles.txt")
-}
+fn order_file() -> PathBuf { winrust_common::data_dir().join("tiles.txt") }
 
 /// The saved order; unknown and repeated ids are skipped and tiles it does not name follow in their usual order.
 fn parse_order(s: &str) -> [u8; TILES as usize] {
@@ -790,7 +812,7 @@ unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
     TILE_POS.set(pos);
     pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
 }
-const SL_TOP: i32 = 16 + 84 * 3 + 4; // the sliders' first row, under the tiles
+const SL_TOP: i32 = 16 + 84 + 4; // the volume slider's row, under the tiles
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
 /// The player card: under the sliders, above the footer.
@@ -800,7 +822,7 @@ fn media_card(w: i32) -> RECT {
 }
 
 fn sliders() -> i32 {
-    if BRIGHT.load(Relaxed) >= 0 { 2 } else { 1 }
+    1 // volume only
 }
 
 const CTX_W: i32 = 196; // right-click menu width, logical px
@@ -835,8 +857,32 @@ fn more(tile: u8) -> Option<Act> {
     match tile {
         0 => Some(Act::WifiMore),
         1 => Some(Act::Settings("ms-settings:bluetooth")),
-        6 => Some(Act::Settings("ms-settings:network-mobilehotspot")),
         _ => None,
+    }
+}
+
+fn pinned_count() -> usize {
+    PINNED.lock().unwrap().len()
+}
+
+/// Top of the all-apps list under the pinned grid (logical px).
+fn start_list_top(pc: usize) -> i32 {
+    let rows = (pc.min(12) + 5) / 6;
+    92 + rows as i32 * 78 + 32
+}
+
+fn start_list_cap(pc: usize, h: i32) -> usize {
+    ((h - 64 - start_list_top(pc)) / 40).max(0) as usize
+}
+
+/// How far the Start list may scroll in its current mode.
+fn start_max_scroll() -> usize {
+    let f = filtered().len();
+    if QUERY.with_borrow(|q| q.is_empty()) {
+        let pc = pinned_count().min(f);
+        f.saturating_sub(pc + start_list_cap(pc, size(Kind::Start).1))
+    } else {
+        f.saturating_sub(ROWS)
     }
 }
 
@@ -853,20 +899,725 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                     v.push((r(tl + 66, tt + 8, tl + 96, tt + 38), a));
                 }
             }
-            let mc = media_card(w);
-            for j in 0..3u8 {
-                let x = mc.right - sc(16 + 40 * (3 - j as i32));
-                v.push((RECT { left: x, top: mc.top + sc(10), right: x + sc(36), bottom: mc.bottom - sc(10) }, Act::Media(j)));
-            }
-            let mut y = SL_TOP;
-            if BRIGHT.load(Relaxed) >= 0 {
-                v.push((r(64, y, w - 24, y + 40), Act::BrightSlide));
-                y += 44;
-            }
+            let y = SL_TOP;
             v.push((r(24, y, 60, y + 40), Act::Mute));
             v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
-            v.push((r(w - 54, h - 50, w - 14, h - 10), Act::Settings("ms-settings:")));
             v
+        }
+        Kind::Cal => {
+            let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
+            if let Some(list) = crate::notif::LIST.lock().unwrap().as_ref().filter(|l| !l.is_empty()) {
+                v.push((r(w - 110, CAL_H + 6, w - 16, CAL_H + 34), Act::NoteClear));
+                v.extend(list.iter().take(crate::notif::ROWS).enumerate().map(|(i, n)| (note_x(w, i as i32), Act::Note(n.id))));
+            }
+            v
+        }
+        Kind::Wifi => {
+            let rows = wifi_rows().0;
+            let mut v: Vec<_> = rows.iter().enumerate().map(|(i, &(t, b))| (r(12, t, w - 12, b), Act::Net(i))).collect();
+            if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.connected)) {
+                let (t, b) = rows[i];
+                v.push((r(w - 12 - 108, t + 14, w - 24, b - 14), Act::NetOff));
+            }
+            v.push((r(w - 58, 18, w - 16, 42), Act::WifiSwitch));
+            v.push((r(12, h - 44, w - 12, h - 8), Act::Settings("ms-settings:network-wifi")));
+            v.extend(ctx_rects()); // last: on top of the rows
+            v
+        }
+        Kind::Menu => {
+            let heads: Vec<bool> = MITEMS.with_borrow(|m| m.iter().map(|it| it.head).collect());
+            menu_rows().0.into_iter().enumerate().filter(|(i, _)| !heads[*i]).map(|(i, (t, b))| (r(6, t, w - 6, b), Act::Menu(i as u8))).collect()
+        }
+        Kind::Start => {
+            let f = filtered();
+            let mut v: Vec<_> = vec![];
+            if QUERY.with_borrow(|q| q.is_empty()) {
+                // Win11 layout: the pinned grid on top, the alphabetical all-apps list below it
+                let pc = pinned_count().min(f.len());
+                let shown = pc.min(12);
+                for i in 0..shown {
+                    let (cx, cy) = (20 + 88 * (i % 6) as i32, 92 + 78 * (i / 6) as i32);
+                    v.push((r(cx, cy, cx + 80, cy + 72), Act::App(i)));
+                }
+                let top = start_list_top(pc);
+                let cap = start_list_cap(pc, h);
+                let s = SCROLL.get().min(f.len().saturating_sub(pc + cap));
+                v.extend((0..cap).filter(|j| pc + s + j < f.len()).map(|j| (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), Act::App(pc + s + j))));
+            } else {
+                let s = SCROLL.get();
+                v.extend((0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))));
+            }
+            // one power button: it opens the power submenu (Restart / Shut down), like Windows 11
+            v.push((r(w - 60, h - 52, w - 16, h - 12), Act::Power(9)));
+            v.push((r(w - 58, 24, w - 26, 52), Act::Keyboard)); // inside the search field, at its right end
+            v
+        }
+    }
+}
+
+fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
+    rects(k).into_iter().rev().find(|(r, _)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+}
+
+// ---------- open / close ----------
+
+pub fn init(hi: HINSTANCE) {
+    pinned_load();
+    unsafe {
+        let class = wide("topbar_fly");
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
+        RegisterClassW(&wc);
+    }
+}
+
+/// One row of a menu flyout: a label (with a window's icon when it stands for a window), a dim keyboard hint on the right,
+/// a dot when it is the current choice, red when it destroys something, a separator line above it when `sep`.
+pub struct MItem {
+    pub icon: HICON,
+    pub label: String,
+    pub hint: std::borrow::Cow<'static, str>,
+    pub on: bool,
+    pub danger: bool,
+    pub sep: bool,
+    pub head: bool,  // a section caption: small dim text, not clickable
+    pub beta: bool,  // a red BETA at the right end
+    pub swatch: u32, // a colour dot before the label (COLORREF), u32::MAX = none
+}
+
+impl MItem {
+    pub fn head(label: impl Into<String>) -> Self {
+        MItem { head: true, ..MItem::new(label) }
+    }
+    pub fn beta(mut self, on: bool) -> Self {
+        self.beta = on;
+        self
+    }
+    pub fn swatch(mut self, c: u32) -> Self {
+        self.swatch = c;
+        self
+    }
+    pub fn new(label: impl Into<String>) -> Self {
+        MItem { icon: null_mut(), label: label.into(), hint: "".into(), on: false, danger: false, sep: false, head: false, beta: false, swatch: u32::MAX }
+    }
+    pub fn hint(mut self, h: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.hint = h.into();
+        self
+    }
+    pub fn on(mut self, on: bool) -> Self {
+        self.on = on;
+        self
+    }
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self
+    }
+    pub fn sep(mut self) -> Self {
+        self.sep = true;
+        self
+    }
+}
+
+type Pick = Box<dyn FnOnce(usize)>;
+thread_local! {
+    static MITEMS: RefCell<Vec<MItem>> = const { RefCell::new(Vec::new()) };
+    static MHEAD: RefCell<Option<(HICON, &'static str, String, String)>> = const { RefCell::new(None) }; // icon (or a glyph when null), title, subtitle
+    static MPICK: RefCell<Option<Pick>> = const { RefCell::new(None) };
+    static MKEYS: RefCell<(String, &'static [&'static str])> = const { RefCell::new((String::new(), &[])) };
+}
+const MW: i32 = 272; // menu width
+const MROW: i32 = 38;
+const MHEAD_H: i32 = 58;
+
+/// Menu flyout above the bar, centered on screen x `cx`. `pick` gets the index of the chosen item (not called on cancel).
+/// A right click while a menu is open replaces it.
+pub fn menu(cx: i32, head: Option<(HICON, &'static str, String, String)>, items: Vec<MItem>, pick: impl FnOnce(usize) + 'static) {
+    if is_open(Kind::Menu) {
+        close_now();
+    }
+    MITEMS.set(items);
+    MHEAD.set(head);
+    MPICK.set(Some(Box::new(pick)));
+    MKEYS.set((String::new(), &[]));
+    MENU_X.set(if vert() { cx } else { cx - sc(MW) / 2 }); // along a side bar it holds the anchor y
+    toggle(Kind::Menu);
+}
+
+/// Letters that pick an item of the menu just opened, by its index ("" = none, two letters = typed one after the other).
+pub fn menu_keys(keys: &'static [&'static str]) {
+    MKEYS.set((String::new(), keys));
+}
+
+/// (top, bottom) of each menu item in logical px, and the panel height.
+fn menu_rows() -> (Vec<(i32, i32)>, i32) {
+    let mut y = if MHEAD.with_borrow(|h| h.is_some()) { MHEAD_H + 9 } else { 6 };
+    // a long menu on a small or scaled screen gets lower rows instead of running off it
+    let row = MITEMS.with_borrow(|m| {
+        let (heads, seps) = (m.iter().filter(|i| i.head).count() as i32, m.iter().filter(|i| i.sep).count() as i32);
+        let room = (unsafe { GetSystemMetrics(SM_CYSCREEN) } - bar_h() - sc(24)) * 100 / sc(100).max(1);
+        ((room - y - 6 - 28 * heads - 9 * seps) / (m.len() as i32 - heads).max(1)).clamp(22, MROW)
+    });
+    let rows = MITEMS.with_borrow(|m| {
+        m.iter()
+            .map(|it| {
+                if it.sep {
+                    y += 9;
+                }
+                let h = if it.head { 28 } else { row };
+                y += h;
+                (y - h, y)
+            })
+            .collect()
+    });
+    (rows, y + 6)
+}
+
+/// Right-click menu of an empty spot of the bar.
+pub fn context_menu(x: i32) {
+    // like Windows' own taskbar menu: Task Manager and Taskbar settings, nothing else
+    let items = vec![
+        MItem::new(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).hint("Ctrl+Shift+Esc"),
+        MItem::new(t!("Параметры панели задач", "Taskbar settings", ja: "タスク バーの設定", pt: "Configurações da barra de tarefas", zh: "任务栏设置")),
+    ];
+    menu(x, None, items, move |i| unsafe {
+        match i {
+            0 => {
+                let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).filter(|p| p.is_file());
+                open(&wide(&tm.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))));
+            }
+            _ => winrust_common::settings::open("ms-settings:taskbar"),
+        }
+    });
+}
+
+/// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
+pub fn close() {
+    let h = FH.replace(null_mut());
+    FLY.set(None);
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        kill_ghost();
+        GHOST.set((h, now_ms(), FIN.get()));
+        KillTimer(h, 1);
+        KillTimer(h, 2);
+        SetTimer(h, 3, 15, None);
+    }
+}
+
+/// Closes without the fade (another flyout replaces it, or a fullscreen app needs the screen).
+pub fn close_now() {
+    close();
+    unsafe { kill_ghost() };
+}
+
+unsafe fn kill_ghost() {
+    let (g, _, _) = GHOST.replace((null_mut(), 0, (0, 0)));
+    if !g.is_null() {
+        DestroyWindow(g);
+    }
+}
+
+/// One frame of a flyout fade: opening rises up from the bar while fading in, closing fades out while sinking back down.
+unsafe fn anim_step(hw: HWND) {
+    let now = now_ms();
+    let (g, gt0, gpos) = GHOST.get();
+    if hw == g {
+        let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
+        let q = t * t;
+        SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
+        SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if t >= 1.0 {
+            kill_ghost();
+        }
+    } else if hw == FH.get() {
+        let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
+        let p = 1.0 - (1.0 - t).powi(3);
+        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        let (x, y) = FIN.get();
+        SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if t >= 1.0 {
+            KillTimer(hw, 3);
+        }
+    } else {
+        KillTimer(hw, 3);
+    }
+}
+
+/// toggle() for a click on the panel's own bar button. The click can deactivate the panel first (closing it), and a
+/// plain toggle then opened it again with its animation (#140): a panel of this kind closed that way just now stays closed.
+pub fn toggle_click(k: Kind) {
+    let (dk, t) = DEACT.replace((None, 0));
+    if dk == Some(k) && unsafe { now_ms() }.saturating_sub(t) < 400 {
+        return;
+    }
+    toggle(k);
+}
+
+/// Moves the just opened panel next to another monitor's bar (`bar`, screen coordinates).
+pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
+    if !is_open(k) {
+        return;
+    }
+    let (w, h) = (sc(size(k).0), sc(size(k).1));
+    let x = if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) };
+    let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
+    FIN.set((x, y));
+    unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+
+pub fn toggle(k: Kind) {
+    // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
+    // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
+    // one — the button looks dead until the bar restarts.
+    if FLY.get() == Some(k) && unsafe { IsWindow(FH.get()) } != 0 {
+        return close();
+    }
+    // No debounce here: a Win press right after the panel closed (or while it is still fading out) must open it. The bar is
+    // WS_EX_NOACTIVATE, so the click that closes the panel never comes back as a second toggle of its own.
+    close();
+    unsafe {
+        HV.with_borrow_mut(|m| m.retain(|k, _| *k < 1_000_000)); // flyout keys are >= 1_000_000: no stale glow from the last panel
+        CTX.set(None);
+        QUERY.set(String::new());
+        SELALL.set(false);
+        SCROLL.set(0);
+        SEL.set(0);
+        PASS.set(None);
+        NOTE.set(String::new());
+        CONFIRM.set(-1);
+        OVER.set(None);
+        let mut t: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut t);
+        CAL.set((t.wYear as i32, t.wMonth as i32));
+        match k {
+            Kind::Wifi => {
+                for_each_wlan(|h, g| _ = WlanScan(h, g, null(), null(), null()));
+                read_nets();
+            }
+            Kind::Quick => {
+                read_brightness();
+                read_nets();
+                crate::quick::refresh();
+            }
+            Kind::Cal => crate::notif::refresh(),
+            Kind::Start => {
+                pinned_load(); // the search card (rs-launcher) can add to this list from another process
+                std::thread::spawn(load_apps); // apps installed since the last open show up (the panel repaints every second)
+            }
+            _ => {}
+        }
+        let (w, h) = (sc(size(k).0), sc(size(k).1));
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let x = if vert() { side_x(w) } else { match k {
+            Kind::Start => if i18n::style::start_left() || i18n::style::align_left() { sc(8) } else { (sw - w) / 2 },
+            Kind::Menu => MENU_X.get().min(sw - w - sc(8)).max(sc(8)),
+            _ => sw - w - sc(8),
+        } };
+        let class = wide("topbar_fly");
+        // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
+        // showed on a side bar (#271)
+        let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
+        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
+        winrust_common::style::win11_chrome(hw as isize);
+        if k == Kind::Start {
+            // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
+            DragAcceptFiles(hw, 1);
+            for m in [WM_DROPFILES, 0x49 /* WM_COPYGLOBALDATA */, WM_COPYDATA] {
+                ChangeWindowMessageFilterEx(hw, m, MSGFLT_ALLOW, null_mut());
+            }
+        }
+        FIN.set((x, fy));
+        T0.set(now_ms());
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        FH.set(hw);
+        FLY.set(Some(k));
+        ShowWindow(hw, SW_SHOW);
+        force_fg(hw);
+        SetTimer(hw, 1, 1000, None);
+        SetTimer(hw, 3, 15, None);
+    }
+}
+
+// ---------- actions ----------
+
+unsafe fn slide(a: Act, x: i32, rect: RECT) {
+    let f = ((x - rect.left - sc(8)) as f32 / (rect.right - rect.left - sc(16)) as f32).clamp(0.0, 1.0);
+    if a == Act::VolSlide {
+        set_volume((f * 100.0).round() as i32);
+    } else {
+        BRIGHT.store(((f * 100.0) as i32).max(1), Relaxed);
+    }
+}
+
+/// Wi-Fi radio on/off (the Wi-Fi tile), software radio of every adapter (first PHY of each).
+unsafe fn wifi_radio(on: bool) {
+    crate::quick::set_wifi(on, move || unsafe { wifi_radio_wlan(on) });
+}
+
+/// The adapter's own software radio switch (the fallback): it cannot undo what Windows' radio manager switched off.
+unsafe fn wifi_radio_wlan(on: bool) {
+    for_each_wlan(|h, g| {
+        let s = WLAN_PHY_RADIO_STATE { dwPhyIndex: 0, dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off }, dot11HardwareRadioState: dot11_radio_state_on };
+        WlanSetInterface(h, g, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &s as *const _ as *const _, null());
+    });
+}
+
+/// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
+unsafe fn launch(i: usize) -> bool {
+    let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
+    let path = wstr(&app.1);
+    if let Some(page) = path.strip_prefix("micpe-settings:") {
+        winrust_common::settings::open(&format!("ms-settings:{page}"));
+        return true;
+    }
+    if path.starts_with("::{") {
+        // a namespace address (This PC): our file manager shows it, explorer.exe is not there to ask
+        let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Explorer.exe"))).unwrap_or_default();
+        let _ = std::process::Command::new(fm).arg(&path).spawn();
+        return true;
+    }
+    if path.starts_with("shell:") {
+        bump_name(&app.0); // open() counts only .lnk files
+    }
+    open(&app.1);
+    true
+}
+
+/// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
+unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
+    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
+    let m = CreatePopupMenu();
+    let path = wstr(&lnk);
+    let file = !path.starts_with("shell:") && !path.starts_with("::{"); // Store apps and namespace addresses have no file to run elevated or to show in a folder
+    let pin_label = if start_pinned(&path) { t!("Убрать из Пуска", "Remove from Start", ja: "スタートから削除", pt: "Remover do Iniciar", zh: "从开始菜单移除") } else { t!("Добавить в Пуск", "Add to Start", ja: "スタートに追加", pt: "Adicionar ao Iniciar", zh: "添加到开始菜单") };
+    let menu = [
+        (1, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")),
+        (2, t!("Запуск от имени администратора", "Run as administrator", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行")),
+        (3, t!("Расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置")),
+        (4, pin_label),
+    ];
+    for (id, label) in menu {
+        if file || id == 1 || id == 4 {
+            AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
+        }
+    }
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    match cmd {
+        1 => _ = launch(i),
+        2 => {
+            ShellExecuteW(null_mut(), wide("runas").as_ptr(), lnk.as_ptr(), null(), null(), SW_SHOWNORMAL);
+        }
+        3 => {
+            let p = String::from_utf16_lossy(&lnk[..lnk.len().saturating_sub(1)]);
+            winrust_common::reveal(&p);
+        }
+        4 => {
+            start_toggle(&path);
+            return; // stay open, the list just changed
+        }
+        _ => return,
+    }
+    close();
+}
+
+unsafe fn run_act(a: Act, rect: RECT, x: i32) {
+    match a {
+        Act::VolSlide | Act::BrightSlide => {
+            DRAG.set(if a == Act::VolSlide { 1 } else { 2 });
+            SetCapture(FH.get());
+            slide(a, x, rect);
+        }
+        Act::WifiMore => toggle(Kind::Wifi),
+        Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
+        Act::Tile(i) => match i {
+            0 => wifi_radio(WIFI.get() < 0),
+            1 => match crate::quick::bluetooth() {
+                Some(on) => crate::quick::set(false, !on),
+                None => {
+                    // no answer from the radio list (still reading, or Windows hides it from us): do not sit silent, show Windows' page
+                    crate::quick::refresh();
+                    NOTE.set(t!("Нет данных о Bluetooth, открываю параметры", "No Bluetooth state, opening Settings", ja: "Bluetooth の状態を取得できません。設定を開きます", pt: "Sem estado do Bluetooth, abrindo as Configurações", zh: "无法获取蓝牙状态，正在打开设置").into());
+                    open(&wide("ms-settings:bluetooth"));
+                    close();
+                }
+            },
+            2 => {
+                let mut pt: POINT = zeroed();
+                GetCursorPos(&mut pt);
+                let (nar, mag) = (crate::quick::running("Narrator.exe"), crate::quick::running("Magnify.exe"));
+                let (sticky, filter) = (crate::quick::sticky_keys(), crate::quick::filter_keys());
+                let items = vec![
+                    MItem::new(t!("Экранный диктор", "Narrator", ja: "ナレーター", pt: "Narrador", zh: "讲述人")).hint("Win+Ctrl+Enter").on(nar),
+                    MItem::new(t!("Экранная лупа", "Magnifier", ja: "拡大鏡", pt: "Lupa", zh: "放大镜")).hint("Win +/Esc").on(mag),
+                    MItem::new(t!("Залипание клавиш", "Sticky keys", ja: "固定キー機能", pt: "Teclas de Aderência", zh: "粘滞键")).on(sticky).sep(),
+                    MItem::new(t!("Фильтрация ввода", "Filter keys", ja: "フィルター キー機能", pt: "Teclas de Filtro", zh: "筛选键")).on(filter),
+                ];
+                menu(pt.x, None, items, move |i| match i {
+                    0 => keys(&[VK_LWIN, VK_CONTROL, VK_RETURN]),
+                    1 => keys(if mag { &[VK_LWIN, VK_ESCAPE] } else { &[VK_LWIN, VK_OEM_PLUS] }),
+                    2 => crate::quick::set_keys(false, !sticky),
+                    _ => crate::quick::set_keys(true, !filter),
+                });
+            }
+            _ => {}
+        },
+        Act::Media(j) => {
+            if crate::quick::MEDIA.lock().unwrap().is_some() {
+                crate::quick::media(j);
+            }
+        }
+        Act::Mute => toggle_mute(),
+        Act::Menu(i) => {
+            close();
+            if let Some(pick) = MPICK.take() {
+                pick(i as usize);
+            }
+        }
+        Act::Settings(u) => {
+            open(&wide(u));
+            close();
+        }
+        Act::Keyboard => touch_keyboard(), // the panel stays open: the keys go to its search field
+        Act::CalPrev | Act::CalNext => {
+            let (mut y, mut m) = CAL.get();
+            m += if a == Act::CalNext { 1 } else { -1 };
+            (y, m) = if m < 1 { (y - 1, 12) } else if m > 12 { (y + 1, 1) } else { (y, m) };
+            CAL.set((y, m));
+        }
+        Act::Note(id) => crate::notif::dismiss(id),
+        Act::NoteClear => crate::notif::clear(),
+        Act::CalToday => {
+            let mut t: SYSTEMTIME = zeroed();
+            GetLocalTime(&mut t);
+            CAL.set((t.wYear as i32, t.wMonth as i32));
+        }
+        Act::Net(i) => {
+            let n = NETS.with_borrow(|n| n.get(i).map(|n| (n.connected, n.profile.clone(), n.auth, n.secure, n.ssid.clone(), n.g)));
+            let Some((connected, profile, auth, secure, ssid, iface)) = n else { return };
+            if connected {
+                // the card is information; its Disconnect button is the action
+            } else if let Some(p) = profile {
+                wifi_connect(&p, &iface);
+                start_connecting(&ssid);
+            } else if !secure {
+                NETS.with_borrow(|l| wifi_join(&l[i], ""));
+            } else if matches!(auth, 4 | 7 | 8 | 9) {
+                PASS.set(Some((i, String::new())));
+            } else {
+                open(&wide("ms-settings:network-wifi"));
+                close();
+            }
+        }
+        Act::NetOff => {
+            for_each_wlan(|h, g| _ = WlanDisconnect(h, g, null()));
+            NOTE.set(t!("Отключено", "Disconnected", ja: "切断", pt: "Desconectado", zh: "已断开").into());
+        }
+        Act::Ctx(j) => {
+            let Some((ssid, ..)) = CTX.take() else { return };
+            match ctx_items(&ssid).get(j as usize).map(|i| i.1) {
+                Some(0) => {
+                    if let Some(i) = NETS.with_borrow(|n| n.iter().position(|n| n.ssid == ssid)) {
+                        run_act(Act::Net(i), rect, x);
+                    }
+                }
+                Some(1) => run_act(Act::NetOff, rect, x),
+                Some(2) => forget(&ssid),
+                Some(3) => {
+                    open(&wide("ms-settings:network-wifisettings"));
+                    close();
+                }
+                _ => {}
+            }
+        }
+        Act::App(i) => {
+            if launch(i) {
+                close();
+            }
+        }
+        Act::Power(9) => {
+            // the power submenu: Restart / Shut down (plus Lock / Sleep outside WinPE)
+            let mut wr: RECT = zeroed();
+            GetWindowRect(FH.get(), &mut wr);
+            let pe = winrust_common::is_pe();
+            let items = if pe {
+                vec![
+                    MItem::new(t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启")),
+                    MItem::new(t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机")),
+                ]
+            } else {
+                vec![
+                    MItem::new(t!("Блокировка", "Lock", ja: "ロック", pt: "Bloquear", zh: "锁定")),
+                    MItem::new(t!("Сон", "Sleep", ja: "スリープ", pt: "Suspender", zh: "睡眠")),
+                    MItem::new(t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启")),
+                    MItem::new(t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机")),
+                ]
+            };
+            menu(wr.right - sc(38), None, items, move |i| match (pe, i) {
+                (true, 0) | (false, 2) => winrust_common::power::Action::Restart.run(),
+                (true, _) | (false, 3) => winrust_common::power::Action::ShutDown.run(),
+                (false, 0) => {
+                    let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
+                }
+                _ => {
+                    std::thread::spawn(|| sleep_now());
+                }
+            });
+        }
+        Act::Power(p) => {
+            if p >= 2 && CONFIRM.get() != p as i32 {
+                CONFIRM.set(p as i32); // first click only arms it
+                return;
+            }
+            close();
+            match p {
+                0 => {
+                    let _ = Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"]).creation_flags(NO_WINDOW).spawn();
+                }
+                1 => {
+                    // on its own thread: the call returns only after wake-up
+                    std::thread::spawn(|| sleep_now());
+                }
+                2 => {
+                    let _ = winrust_common::power::Action::Restart.run();
+                }
+                _ => {
+                    let _ = winrust_common::power::Action::ShutDown.run();
+                }
+            }
+        }
+    }
+}
+
+pub use winrust_common::power::sleep_now;
+
+// ---------- painting ----------
+
+/// A slider: a thick rounded track filled in the accent up to `frac`, and a white knob with a soft shadow.
+unsafe fn track(dc: HDC, rc: RECT, frac: f32) {
+    let (l, rr, m, th) = (rc.left + sc(10), rc.right - sc(10), (rc.top + rc.bottom) / 2, sc(3));
+    fill(dc, RECT { left: l, top: m - th, right: rr, bottom: m + th }, mix(card(), pal().text, 0.12), 2 * th);
+    let x = l + ((rr - l) as f32 * frac.clamp(0.0, 1.0)) as i32;
+    fill(dc, RECT { left: l, top: m - th, right: x.max(l + 2 * th), bottom: m + th }, pal().accent, 2 * th);
+    let kr = sc(10);
+    fill(dc, RECT { left: x - kr - 1, top: m - kr, right: x + kr + 1, bottom: m + kr + sc(2) }, mix(card(), 0, 0.22), 2 * kr + 2);
+    fill(dc, RECT { left: x - kr, top: m - kr, right: x + kr, bottom: m + kr }, if style().light() { rgb(255, 255, 255) } else { mix(pal().text, card(), 0.04) }, 2 * kr);
+}
+
+/// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
+unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
+    let light = style().light();
+    if light {
+        fill(dc, RECT { top: rc.top + sc(1), bottom: rc.bottom + sc(2), ..rc }, mix(pal().bg, pal().dim, 0.16), rad);
+    }
+    fill(dc, rc, if light { mix(pal().bg, pal().line, 0.9) } else { mix(base, pal().text, 0.07) }, rad);
+    fill(dc, RECT { left: rc.left + 1, top: rc.top + 1, right: rc.right - 1, bottom: rc.bottom - 1 }, base, rad - 2);
+}
+
+fn inset(rc: RECT, d: i32) -> RECT {
+    RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
+}
+
+unsafe fn paint(hw: HWND, k: Kind) {
+    let mut ps: PAINTSTRUCT = zeroed();
+    let wdc = BeginPaint(hw, &mut ps);
+    let mut cr: RECT = zeroed();
+    GetClientRect(hw, &mut cr);
+    BUSY.set(false);
+    let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
+    let old = SelectObject(dc, bmp);
+    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
+    fill(dc, inset(cr, 1), pal().bg, sc(16));
+    winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
+    let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
+    let (f_txt, f_small, f_glyph, f_title, f_big) = (font(&face, 13, 400), font(&face, 12, 400), font(&gface, 16, 400), font(&face, 15, 600), font(&face, 34, 600));
+    let (f_semi, f_head, f_gs, f_label) = (font(&face, 13, 600), font(&face, 18, 700), font(&gface, 11, 400), font(&face, 12, 600));
+    let card = card();
+    let of = SelectObject(dc, f_txt);
+    let (w, h) = size(k);
+    let over = OVER.get();
+    let hot = |a: Act| over == Some(a);
+    // hover highlight that fades; the key is the element's position (flyout keys start at 1_000_000)
+    let g = |a: Act, rc: RECT, from: u32, to: u32, rad: i32| glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(a), rc, from, to, rad);
+    let (vol, muted) = VOL.get();
+
+    match k {
+        Kind::Quick => {
+            let rs = rects(k);
+            let q = WIFI.get();
+            let ssid = NETS.with_borrow(|n| n.iter().find(|n| n.connected).map(|n| n.ssid.clone()));
+            let wsub = match (q >= 0, ssid) {
+                (true, Some(s)) => s,
+                (true, None) => t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接").into(),
+                _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关").into(),
+                _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(),
+            };
+            let (bt, acc) = (crate::quick::bluetooth(), crate::quick::accessibility_on());
+            let onoff = |b: Option<bool>| match b {
+                Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开").to_string(),
+                Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").to_string(),
+                None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无").to_string(),
+            };
+            let states = [q >= 0, bt == Some(true), acc];
+            let tiles = [
+                ("\u{E701}", "Wi‑Fi".to_string(), wsub),
+                ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").to_string(), onoff(bt)),
+                ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能").to_string(), onoff(Some(acc))),
+            ];
+            let drawn = tiles_drawn();
+            let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
+            // the dragged tile last, so it passes over the others
+            let mut ids: Vec<usize> = (0..tiles.len()).filter(|&i| Some(i) != lifted).collect();
+            ids.extend(lifted);
+            for i in ids {
+                let (glyph, label, sub) = &tiles[i];
+                let (tl, tt) = drawn[i];
+                let full = r(tl, tt, tl + 104, tt + 76);
+                if lifted == Some(i) {
+                    // lifted off the grid: a soft shadow under it
+                    fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
+                }
+                let on = states[i];
+                let base = if on { mix(card, pal().accent, 0.12) } else { card };
+                surface(dc, full, base, sc(18));
+                g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
+                // the round icon badge: lit in the accent when on
+                let badge = r(tl + 12, tt + 12, tl + 44, tt + 44);
+                fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(32));
+                let ink = if on { on_accent() } else { pal().text };
+                if i == 0 {
+                    // the same arcs as the bar: lit by the signal, a cross when not connected
+                    wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(15), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
+                } else {
+                    SelectObject(dc, f_glyph);
+                    text(dc, glyph, badge, ink, DT_CENTER);
+                }
+                if let Some(m) = more(i as u8) {
+                    let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
+                    g(m, mr, base, mix(base, pal().text, 0.1), sc(30));
+                    SelectObject(dc, f_gs);
+                    text(dc, "\u{E76C}", mr, pal().dim, DT_CENTER);
+                }
+                SelectObject(dc, f_label);
+                text(dc, label.as_str(), r(tl + 12, tt + 46, tl + 102, tt + 62), pal().text, DT_LEFT);
+                if !sub.is_empty() {
+                    SelectObject(dc, f_small);
+                    text(dc, sub, r(tl + 12, tt + 61, tl + 100, tt + 75), pal().dim, DT_LEFT);
+                }
+            }
+            // the volume slider on its own card
+            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 48), card, sc(18));
+            let y = SL_TOP;
+            g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
+            SelectObject(dc, f_glyph);
+            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+            track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
         }
         Kind::Cal => {
             let mut v = vec![(r(w - 84, 10, w - 52, 42), Act::CalPrev), (r(w - 48, 10, w - 16, 42), Act::CalNext), (r(16, 10, w - 100, 42), Act::CalToday)];
@@ -1022,24 +1773,18 @@ fn menu_rows() -> (Vec<(i32, i32)>, i32) {
 
 /// Right-click menu of an empty spot of the bar.
 pub fn context_menu(x: i32) {
+    // like Windows' own taskbar menu: Task Manager and Taskbar settings, nothing else
     let items = vec![
-        MItem::new(t!("Параметры Windows", "Windows Settings", ja: "Windows の設定", pt: "Configurações do Windows", zh: "Windows 设置")).hint("Win+I"),
-        MItem::new(t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化")),
-        MItem::new(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).hint("Ctrl+Shift+Esc").sep(),
-        MItem::new(t!("Безопасное извлечение устройств", "Safely remove hardware", ja: "ハードウェアの安全な取り外し", pt: "Remover hardware com segurança", zh: "安全删除硬件")),
-        MItem::new(t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置")),
-        MItem::new(t!("Закрыть панель", "Close the bar", ja: "バーを閉じる", pt: "Fechar a barra", zh: "关闭任务栏")).danger().sep(),
+        MItem::new(t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器")).hint("Ctrl+Shift+Esc"),
+        MItem::new(t!("Параметры панели задач", "Taskbar settings", ja: "タスク バーの設定", pt: "Configurações da barra de tarefas", zh: "任务栏设置")),
     ];
     menu(x, None, items, move |i| unsafe {
         match i {
-            0 => open(&wide("ms-settings:")),
-            1 => open(&wide("ms-settings:personalization")),
-            // with rtaskmgr-win32 installed this is our task manager; a full path because explorer.exe does not search PATH
-            2 => open(&wide(&format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))),
-            // Explorer's tray icon is gone with its taskbar; this is the dialog behind it (#303)
-            3 => _ = Command::new("rundll32.exe").args(["shell32.dll,Control_RunDLL", "hotplug.dll"]).spawn(),
-            4 => crate::style_menu(),
-            _ => crate::close_bar(), // quits the bar, brings the Windows taskbar back
+            0 => {
+                let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).filter(|p| p.is_file());
+                open(&wide(&tm.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))));
+            }
+            _ => winrust_common::settings::open("ms-settings:taskbar"),
         }
     });
 }
@@ -1225,7 +1970,7 @@ unsafe fn launch(i: usize) -> bool {
     let path = wstr(&app.1);
     if path.starts_with("::{") {
         // a namespace address (This PC): our file manager shows it, explorer.exe is not there to ask
-        let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("rust-explorer.exe"))).unwrap_or_default();
+        let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Explorer.exe"))).unwrap_or_default();
         let _ = std::process::Command::new(fm).arg(&path).spawn();
         return true;
     }
@@ -1287,10 +2032,6 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
         Act::WifiSwitch => wifi_radio(WIFI.get() < 0 && NETS.with_borrow(|n| n.is_empty())),
         Act::Tile(i) => match i {
             0 => wifi_radio(WIFI.get() < 0),
-            5 => {
-                close();
-                keys(&[VK_LWIN, VK_CONTROL, b'L' as u16]); // live captions
-            }
             1 => match crate::quick::bluetooth() {
                 Some(on) => crate::quick::set(false, !on),
                 None => {
@@ -1301,8 +2042,7 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                     close();
                 }
             },
-            2 => crate::quick::set(true, !crate::quick::airplane().unwrap_or(false)),
-            3 => {
+            2 => {
                 let mut pt: POINT = zeroed();
                 GetCursorPos(&mut pt);
                 let (nar, mag) = (crate::quick::running("Narrator.exe"), crate::quick::running("Magnify.exe"));
@@ -1319,25 +2059,6 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                     2 => crate::quick::set_keys(false, !sticky),
                     _ => crate::quick::set_keys(true, !filter),
                 });
-            }
-            4 => crate::quick::set_energy_saver(!crate::quick::energy_saver()),
-            6 => match crate::quick::hotspot() {
-                Some(on) => crate::quick::set_hotspot(!on),
-                None => {
-                    NOTE.set(t!("Нет подключения к интернету для раздачи, открываю параметры", "No internet connection to share, opening Settings", ja: "共有できるインターネット接続がありません。設定を開きます", pt: "Sem conexão com a internet para compartilhar, abrindo as Configurações", zh: "没有可共享的互联网连接，正在打开设置").into());
-                    open(&wide("ms-settings:network-mobilehotspot"));
-                    close();
-                }
-            },
-            7 => {
-                if !crate::quick::set_night_light(!crate::quick::night_light().unwrap_or(false)) {
-                    open(&wide("ms-settings:nightlight")); // no state of its own yet (never set up) or an unknown layout
-                    close();
-                }
-            }
-            8 => {
-                close();
-                let _ = std::process::Command::new("DisplaySwitch.exe").spawn(); // Win+P's own panel; it needs no Explorer
             }
             _ => {}
         },
@@ -1504,24 +2225,17 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 _ if NETS.with_borrow(|n| n.is_empty()) => t!("Выключен", "Off", ja: "オフ", pt: "Desligado", zh: "关").into(),
                 _ => t!("Не подключено", "Not connected", ja: "未接続", pt: "Não conectado", zh: "未连接").into(),
             };
-            let (bt, air, acc, eco) = (crate::quick::bluetooth(), crate::quick::airplane(), crate::quick::accessibility_on(), crate::quick::energy_saver());
+            let (bt, acc) = (crate::quick::bluetooth(), crate::quick::accessibility_on());
             let onoff = |b: Option<bool>| match b {
                 Some(true) => t!("Вкл.", "On", ja: "オン", pt: "Ligado", zh: "开").to_string(),
                 Some(false) => t!("Выкл.", "Off", ja: "オフ", pt: "Desligado", zh: "关").to_string(),
                 None => t!("Нет", "None", ja: "なし", pt: "Nenhum", zh: "无").to_string(),
             };
-            let (hot, night) = (crate::quick::hotspot(), crate::quick::night_light());
-            let states = [q >= 0, bt == Some(true), air == Some(true), acc, eco, false, hot == Some(true), night == Some(true), false];
+            let states = [q >= 0, bt == Some(true), acc];
             let tiles = [
                 ("\u{E701}", "Wi‑Fi".to_string(), wsub),
                 ("\u{E702}", t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").to_string(), onoff(bt)),
-                ("\u{E709}", t!("Авиарежим", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式").to_string(), onoff(air)),
                 ("\u{E776}", t!("Спец. возможности", "Accessibility", ja: "アクセシビリティ", pt: "Acessibilidade", zh: "辅助功能").to_string(), onoff(Some(acc))),
-                ("\u{E945}", t!("Экономия энергии", "Energy saver", ja: "省エネ", pt: "Economia de energia", zh: "节能模式").to_string(), onoff(Some(eco))),
-                ("\u{E7F0}", t!("Субтитры", "Live captions", ja: "ライブ キャプション", pt: "Legendas ao vivo", zh: "实时字幕").to_string(), String::new()),
-                ("\u{E704}", t!("Точка доступа", "Mobile hotspot", ja: "モバイル ホットスポット", pt: "Hotspot móvel", zh: "移动热点").to_string(), onoff(hot)),
-                ("\u{E708}", t!("Ночной свет", "Night light", ja: "夜間モード", pt: "Luz noturna", zh: "夜间模式").to_string(), onoff(night)),
-                ("\u{E7F4}", t!("Проецировать", "Project", ja: "表示", pt: "Projetar", zh: "投影").to_string(), String::new()),
             ];
             let drawn = tiles_drawn();
             let lifted = TILE_GRAB.get().filter(|&g| dragging(g)).map(|g| g.0 as usize);
@@ -1564,17 +2278,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, sub, r(tl + 12, tt + 61, tl + 100, tt + 75), pal().dim, DT_LEFT);
                 }
             }
-            // sliders sit together on one card
-            let n = sliders();
-            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 4 + 44 * n), card, sc(18));
-            let mut y = SL_TOP;
-            let b = BRIGHT.load(Relaxed);
-            if b >= 0 {
-                SelectObject(dc, f_glyph);
-                text(dc, "\u{E706}", r(24, y, 60, y + 40), mix(pal().dim, pal().text, 0.5), DT_CENTER);
-                track(dc, rs.iter().find(|(_, a)| *a == Act::BrightSlide).unwrap().0, b as f32 / 100.0);
-                y += 44;
-            }
+            // the volume slider on its own card
+            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 48), card, sc(18));
+            let y = SL_TOP;
             g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
             SelectObject(dc, f_glyph);
             text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
@@ -1970,10 +2676,38 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, LIST_Y, w - 24, LIST_Y + 40), pal().dim, DT_LEFT);
                 }
             }
+            if q.is_empty() {
+                SelectObject(dc, f_semi);
+                text(dc, t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定"), r(24, 64, w - 24, 88), pal().text, DT_LEFT);
+                let pc = pinned_count().min(f.len());
+                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "全部应用"), r(24, start_list_top(pc) - 26, w - 24, start_list_top(pc) - 2), pal().text, DT_LEFT);
+                SelectObject(dc, f_txt);
+            }
             let rs = rects(k);
             let apps = APPS.lock().unwrap();
             for (rc, a) in &rs {
                 match *a {
+                    Act::App(i) if q.is_empty() && i < pinned_count().min(f.len()).min(12) => {
+                        // a pinned-grid cell: icon over the name, centered
+                        let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
+                        let sel = i == SEL.get();
+                        if sel {
+                            fill(dc, *rc, mix(pal().bg, pal().accent, 0.14), sc(8));
+                        }
+                        g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        let ic = ICONS.with_borrow_mut(|m| {
+                            *m.entry(app.1.clone()).or_insert_with(|| {
+                                let t = lnk_target(&app.1);
+                                lnk_icon(&app.1, &t)
+                            })
+                        });
+                        if !ic.is_null() {
+                            DrawIconEx(dc, (rc.left + rc.right - icon_px()) / 2, rc.top + sc(8), ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                        }
+                        SelectObject(dc, f_small);
+                        text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                        SelectObject(dc, f_txt);
+                    }
                     Act::App(i) => {
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
                         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
@@ -2000,30 +2734,24 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                         }
-                        let store = wstr(&app.1).starts_with("shell:");
+                        let apath = wstr(&app.1);
                         text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(110), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
-                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if store { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else { "" };
+                        let kind = if sel && !q.is_empty() { "Enter ↵" } else if apath.starts_with("micpe-settings:") { t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置") } else if apath.starts_with("shell:") { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else if !apath.to_lowercase().ends_with(".lnk") && !apath.to_lowercase().ends_with(".exe") && !apath.starts_with("::{") { t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
                     }
-                    Act::Power(p) => {
-                        let armed = CONFIRM.get() == p as i32;
-                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, armed || hot(*a), *rc, pal().bg, if armed { BAD } else { pal().hover }, sc(8));
+                    Act::Power(_) => {
+                        glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot(*a), *rc, pal().bg, pal().hover, sc(8));
                         SelectObject(dc, f_glyph);
-                        text(dc, ["\u{E72E}", "\u{E708}", "\u{E777}", "\u{E7E8}"][p as usize], *rc, pal().text, DT_CENTER);
+                        text(dc, "\u{E7E8}", *rc, pal().text, DT_CENTER);
                     }
                     _ => {}
                 }
             }
             SelectObject(dc, f_small);
             let note = NOTE.with_borrow(|n| n.clone());
-            let hint = match CONFIRM.get() {
-                2 => t!("Нажмите ещё раз для перезагрузки", "Click again to restart", ja: "もう一度クリックで再起動", pt: "Clique de novo para reiniciar", zh: "再次点击以重启").to_string(),
-                3 => t!("Нажмите ещё раз для выключения", "Click again to shut down", ja: "もう一度クリックでシャットダウン", pt: "Clique de novo para desligar", zh: "再次点击以关机").to_string(),
-                _ if !note.is_empty() => note,
-                _ => std::env::var("USERNAME").unwrap_or_default(),
-            };
+            let hint = if !note.is_empty() { note } else { std::env::var("USERNAME").unwrap_or_else(|_| "MICPE".into()) };
             text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
         }
     }
@@ -2133,12 +2861,6 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
-                (Kind::Start, Some((_, Act::Power(2)))) => {
-                    let mut at = POINT { x, y };
-                    ClientToScreen(hw, &mut at);
-                    crate::restart_menu(if vert() { at.y } else { at.x });
-                    return 0;
-                }
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
@@ -2180,7 +2902,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let up = (wp >> 16) as i16 > 0;
             match k {
                 Kind::Quick => add_volume(if up { 2 } else { -2 }),
-                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(filtered().len().saturating_sub(ROWS)) }),
+                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(start_max_scroll()) }),
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);
@@ -2191,7 +2913,13 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             if n > 0 {
                 let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
                 SEL.set(s);
-                SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+                if QUERY.with_borrow(|q| q.is_empty()) {
+                    let pc = pinned_count().min(n);
+                    let cap = start_list_cap(pc, size(Kind::Start).1).max(1);
+                    SCROLL.set(if s < pc { 0 } else { SCROLL.get().min(s - pc).max((s - pc + 1).saturating_sub(cap)) });
+                } else {
+                    SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+                }
                 InvalidateRect(hw, null(), 0);
             }
         }

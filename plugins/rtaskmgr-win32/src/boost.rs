@@ -82,7 +82,7 @@ fn program_data() -> PathBuf {
 }
 
 fn topbar_installed() -> bool {
-    std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("topbar.exe"))).is_some_and(|p| p.is_file()) || program_files().join(r"topbar\topbar.exe").is_file()
+    std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("MICPE-Taskbar.exe"))).is_some_and(|p| p.is_file()) || program_files().join(r"topbar\MICPE-Taskbar.exe").is_file()
 }
 
 

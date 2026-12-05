@@ -785,8 +785,8 @@ thread_local! {
     static NAVSCROLL: Cell<i32> = const { Cell::new(0) }; // px the pane is scrolled down (many drives, #326)
 }
 
-/// Folders the user pinned to Quick access: %APPDATA%\WinRust\rust-explorer-pins.txt, one path per line.
-fn pins_file() -> PathBuf { winrust_common::data_dir().join("rust-explorer").join("pins.txt") }
+/// Folders the user pinned to Quick access: %APPDATA%\MICPE-Shell\rust-explorer-pins.txt, one path per line.
+fn pins_file() -> PathBuf { winrust_common::data_dir().join("explorer").join("pins.txt") }
 
 pub fn pins() -> Vec<PathBuf> {
     pins_file().and_then(|f| fs::read_to_string(f).ok()).map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect()).unwrap_or_default()

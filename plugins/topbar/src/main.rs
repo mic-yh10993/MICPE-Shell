@@ -207,7 +207,7 @@ struct Cds {
 static USAGE: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None); // launches per shortcut name, lower-case
 
 fn appdata_file(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(name)
+    winrust_common::data_dir().join(name)
 }
 
 /// The bar's small settings: a number in a file of its own, 0 = the default. Read once, the paint code asks for them all the time.
@@ -1478,7 +1478,7 @@ unsafe fn load_pins() {
     }
     // once: a File Explorer button for the installed file manager (the marker keeps an unpinned one gone)
     let marker = appdata_file("topbar-explorer-pin.txt");
-    let rx = std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\rust-explorer.exe"));
+    let rx = std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\MICPE-Explorer.exe"));
     if let Some(rx) = rx.filter(|rx| rx.is_file() && !marker.exists()) {
         pin_exe(&rx.to_string_lossy(), "");
         let _ = std::fs::write(marker, "1");
@@ -1494,7 +1494,7 @@ fn file_explorer_exe() -> String {
 /// to open "Explorer" here, and only windows of explorer.exe matched it, so its button never showed them (a minimized
 /// window looked gone and the click started a second one). Without such a pin they keep their own exe's button.
 fn as_pinned_exe(exe: &str, explorer: &str, explorer_pinned: bool) -> String {
-    if explorer_pinned && exe.ends_with(r"\rust-explorer\rust-explorer.exe") { explorer.to_string() } else { exe.to_string() }
+    if explorer_pinned && exe.ends_with(r"\rust-explorer\MICPE-Explorer.exe") { explorer.to_string() } else { exe.to_string() }
 }
 
 /// `...\app-1.0.9001\discord.exe` without the version folder: Squirrel apps (Discord, Slack...) move on every update.
@@ -1667,12 +1667,8 @@ fn power_off_marker() -> PathBuf {
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
 fn power_keys() -> &'static [i32] {
-    match (opt(Opt::Keyboard) != 0, power_shown()) {
-        (true, true) => &[KEYB, POW_R, POW_S],
-        (true, false) => &[KEYB],
-        (false, true) => &[POW_R, POW_S],
-        (false, false) => &[],
-    }
+    // no Restart/Shut down on the bar: power lives in the Start menu's power submenu and in SAS
+    if opt(Opt::Keyboard) != 0 { &[KEYB] } else { &[] }
 }
 
 pub(crate) fn power_shown() -> bool {
@@ -1718,9 +1714,9 @@ pub(crate) fn close_bar() {
     thread::spawn(|| unsafe {
         use winrust_common::{launch, proc, settings};
         let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
-        with("rs-shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
+        with("MICPE-Shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
         if find_other("Shell_TrayWnd").is_null() {
-            with("rust-explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
+            with("MICPE-Explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
             settings::mark_autostart_done();
             if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
                 let _ = proc::start_shell_explorer();
@@ -1779,7 +1775,6 @@ fn slot_key(i: i32, lead: &[i32], first: bool, corner: bool) -> i32 {
 unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     SelectObject(dc, f_glyph);
     let all = [
-        (GEAR, (opt(Opt::NoGear) == 0).then_some(l.gear_x), sc(GEAR_X.1), "\u{E713}"),
         (SEARCH, l.lead_pos(SEARCH), l.bw, "\u{E721}"),
         (TASKVIEW, l.lead_pos(TASKVIEW), l.bw, "\u{E7C4}"),
     ];
@@ -1819,15 +1814,17 @@ impl Layout {
     fn btn_pos(&self, i: i32) -> i32 {
         if i == 0 {
             self.start_x
+        } else if i18n::style::start_left() {
+            self.x0 + (i - 1) * (self.bw + self.gap)
         } else {
-            self.x0 + (i + self.lead - i32::from(i18n::style::start_left())) * (self.bw + self.gap)
+            self.x0 + i * (self.bw + self.gap)
         }
     }
 
-    /// Where a lead button (search, Task View) starts; None when it is hidden.
+    /// Where a lead button (search, Task View) starts: the far left of the bar; None when it is hidden.
     fn lead_pos(&self, key: i32) -> Option<i32> {
-        let first = opt(Opt::StartFirst) != 0 && !i18n::style::start_left();
-        lead_keys().iter().position(|&k| k == key).map(|i| self.x0 + (i as i32 + first as i32) * (self.bw + self.gap))
+        let base = sc(6) + if i18n::style::start_left() { self.bw + self.gap } else { 0 };
+        lead_keys().iter().position(|&k| k == key).map(|i| base + i as i32 * (self.bw + self.gap))
     }
 }
 
@@ -1883,7 +1880,7 @@ unsafe fn drag_target(hwnd: HWND, x: i32, y: i32) -> Option<DragButton> {
     let (axis, length) = if vert() { (y, rect.bottom) } else { (x, rect.right) };
     let layout = layout(length);
     let count = BTNS.with_borrow(|b| b.len()) as i32;
-    let lead = layout.lead - i32::from(i18n::style::start_left()); // the same slots as Layout::btn_pos
+    let lead = if i18n::style::start_left() { -1 } else { 0 }; // the same slots as Layout::btn_pos
     drag_slot(axis, layout.x0, layout.bw, layout.gap, count, layout.apps.0, lead).and_then(button_key)
 }
 
@@ -1906,21 +1903,17 @@ fn layout(w: i32) -> Layout {
     let lead = lead_keys().len() as i32;
     let total_n = btns_len + lead; // + the search and Task View slots
     let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]));
-    let group_n = total_n - i32::from(sl);
-    // centered on search + (Start if not pinned left) + pins only: opening an unpinned window adds a button on the right instead of shifting left
-    let fixed = (PINS.with_borrow(|p| p.len()) as i32 + lead + if sl { 0 } else { 1 }).min(group_n);
+    let group_n = btns_len; // Start + apps; search and Task View sit at the far left, outside the group
+    // centered on Start + pins only: opening an unpinned window adds a button on the right instead of shifting left
+    let fixed = (PINS.with_borrow(|p| p.len()) as i32 + 1).min(group_n);
     // ...but never so far right that the windows' buttons run into the tray: then the whole row shifts left
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
     let centered = (w - (fixed * (bw + gap) - gap)) / 2;
-    let (start_left_x, gear_x) = if sl {
-        let sx = sc(GEAR_X.0);
-        (sx, sx + bw + gap)
-    } else {
-        (0, sc(GEAR_X.0))
-    };
-    let left_min = gear_x + if opt(Opt::NoGear) != 0 { 0 } else { sc(GEAR_X.1 + 6) };
-    let x0 = if i18n::style::align_left() { 0 } else { centered }.min(right_limit).max(left_min); // clear of the gear (and Start if pinned left)
-    let start_x = if sl { start_left_x } else { x0 + if opt(Opt::StartFirst) != 0 { 0 } else { lead * (bw + gap) } };
+    let (start_left_x, gear_x) = (sc(GEAR_X.0), -1000); // no gear any more
+    let lead_end = sc(6) + (lead + i32::from(sl)) * (bw + gap);
+    let left_min = if sl { lead_end } else { lead_end + sc(8) };
+    let x0 = if sl || i18n::style::align_left() { left_min } else { centered }.min(right_limit).max(left_min); // clear of the lead buttons at the far left
+    let start_x = if sl { start_left_x } else { x0 };
     Layout { lead, gear_x, start_x, x0, bw, gap, power, apps, sys, wid, clock }
 }
 
@@ -1929,16 +1922,15 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     GetClientRect(hwnd, &mut r);
     // a side bar runs the same layout along its height
     let (x, l) = if vert() { (y, layout(r.bottom)) } else { (x, layout(r.right)) };
-    let (sl, gear) = (i18n::style::start_left(), opt(Opt::NoGear) == 0);
-    if sl {
-        if x < l.start_x + l.bw {
-            return 0; // Start reaches all the way to the screen corner
-        }
-        if gear && x >= l.gear_x && x < l.gear_x + sc(GEAR_X.1) {
-            return GEAR;
-        }
-    } else if gear && x < l.gear_x + sc(GEAR_X.1) {
-        return GEAR;
+    let sl = i18n::style::start_left();
+    if sl && x < l.start_x + l.bw {
+        return 0; // Start reaches all the way to the screen corner
+    }
+    // search and Task View at the far left (after Start when it is pinned to the corner)
+    let lead_x0 = sc(6) + if sl { l.bw + l.gap } else { 0 };
+    let ld = x - lead_x0;
+    if ld >= 0 && ld < l.lead * (l.bw + l.gap) && ld % (l.bw + l.gap) < l.bw {
+        return lead_keys()[(ld / (l.bw + l.gap)) as usize];
     }
     if x >= l.clock.1 {
         return SHOWDESK;
@@ -1960,9 +1952,9 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
     if x >= l.apps.0 {
         return TAPP + (x - l.apps.0) / sc(24);
     }
-    let n = BTNS.with_borrow(|b| b.len()) as i32 + l.lead - i32::from(sl);
+    let n = BTNS.with_borrow(|b| b.len()) as i32 - i32::from(sl);
     let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
-    if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else { slot_key(i, lead_keys(), opt(Opt::StartFirst) != 0, sl) }
+    if d < 0 || d % (l.bw + l.gap) >= l.bw || i >= n { NONE } else if sl { i + 1 } else { i }
 }
 
 // ---------- animation ----------
@@ -3265,9 +3257,9 @@ unsafe fn start_menu() {
                 open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
             }
             "!run" => run_box(),
-            "!taskmgr" => { let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("rtaskmgr-win32.exe"))).unwrap_or_default(); open(&wide(if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".into() })); }
+            "!taskmgr" => { let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).unwrap_or_default(); open(&wide(if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".into() })); }
             "!sas" => { let msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr()); PostMessageW(HWND_BROADCAST, msg, 0, 0); }
-            "!thispc" => { let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("rust-explorer.exe"))).unwrap_or_default(); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
+            "!thispc" => { let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Explorer.exe"))).unwrap_or_default(); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
             "!desktop" => winrust_common::desktop::toggle(),
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
             "!lock" => quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])),
@@ -3480,7 +3472,7 @@ unsafe fn click(h: i32, left: bool, mid: bool) {
         POW_R | POW_S if left => power_click(h),
         POW_R => restart_menu(tip_cx(&bar_layout(BAR.load(Relaxed) as HWND), POW_R)),
         KEYB if left => fly::touch_keyboard(),
-        GEAR => style_menu(),
+        GEAR => winrust_common::settings::open("ms-settings:personalization"),
         TAPP..=-900 => {
             let slot = (h - TAPP) as usize;
             if slot == 0 {
@@ -4115,7 +4107,7 @@ mod tests {
     #[test]
     fn file_manager_windows_belong_to_the_file_explorer_pin() {
         use super::as_pinned_exe;
-        let (rx, ex) = (r"c:\program files\rust-explorer\rust-explorer.exe", r"c:\windows\explorer.exe");
+        let (rx, ex) = (r"c:\program files\rust-explorer\MICPE-Explorer.exe", r"c:\windows\explorer.exe");
         assert_eq!(as_pinned_exe(rx, ex, true), ex); // the pin the user clicks gets the windows
         assert_eq!(as_pinned_exe(rx, ex, false), rx); // no such pin: the file manager's own pin keeps them
         assert_eq!(as_pinned_exe(r"c:\tools\other.exe", ex, true), r"c:\tools\other.exe");

@@ -1,6 +1,6 @@
-//! Safety net for topbar: if the bar process is gone while the real taskbar is still hidden (crash, kill, bad boot),
+﻿//! Safety net for topbar: if the bar process is gone while the real taskbar is still hidden (crash, kill, bad boot),
 //! the user would have no taskbar at all. reshell is already running from the Run key, so it watches: first
-//! `topbar.exe --restore` (the taskbar is back at once), then it starts the bar again. A bar that keeps dying is given up
+//! `MICPE-Taskbar.exe --restore` (the taskbar is back at once), then it starts the bar again. A bar that keeps dying is given up
 //! after `MAX_RESTARTS` tries in a row, so a bar that crashes on start cannot loop forever; the taskbar then stays.
 use std::{os::windows::process::CommandExt, process::Command, thread, time::Duration};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
@@ -57,7 +57,7 @@ pub fn run() {
         let broke = broken(!bar.is_null(), !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
         if g.step(!bar.is_null(), broke) == Act::Recover {
             if let Ok(exe) = std::env::current_exe() {
-                let topbar = exe.with_file_name("topbar.exe");
+                let topbar = exe.with_file_name("MICPE-Taskbar.exe");
                 let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
                 let _ = Command::new(&topbar).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call
             }

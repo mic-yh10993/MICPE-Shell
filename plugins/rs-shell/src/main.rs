@@ -4,10 +4,10 @@
 // rs-shell --disable    back to the normal shell (deletes that one value)
 // rs-shell --dry-run    print what it would start, change nothing
 // rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
-// Put it next to topbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
+// Put it next to MICPE-Taskbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
 // then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
-// Also: starts `rust-explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
-// Win+E = file manager (rust-explorer.exe if next to us). Put rust-explorer.exe next to rs-shell.exe.
+// Also: starts `MICPE-Explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
+// Win+E = file manager (MICPE-Explorer.exe if next to us). Put MICPE-Explorer.exe next to MICPE-Shell.exe.
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
@@ -203,10 +203,10 @@ fn run_shell() {
     thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
     set_wallpaper();
     // no bar yet (its logon task is gone in user mode): start it and its hotkey helper from our folder, with our normal rights
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
-    let hotkeys = find_exe("reshell.exe"); // lives in topbar's folder, not ours
+    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("MICPE-Taskbar.exe")).spawn().map(|_| ()))); }
+    let hotkeys = find_exe("MICPE-Hotkeys.exe"); // lives in topbar's folder, not ours
     if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
-    let desktop = dir().join("rust-explorer.exe");
+    let desktop = dir().join("MICPE-Explorer.exe");
     // the rust-explorer desktop: class "Progman" (so Wallpaper Engine finds it), title "rs-desktop" (explorer's is "Program Manager")
     let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
@@ -231,7 +231,7 @@ fn hotkey_loop() {
             if m.message == sas_msg || m.message == WM_SAS { show_sas(); continue; }
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle(),
-                Some(2) => { let fm = dir().join("rust-explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
+                Some(2) => { let fm = dir().join("MICPE-Explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
                 Some(3) => open_task_manager(),
                 _ => { TranslateMessage(&m); DispatchMessageW(&m); }
             }
@@ -251,7 +251,7 @@ fn sas_broadcast() {
 }
 
 fn open_task_manager() {
-    let tm = dir().join("rtaskmgr-win32.exe");
+    let tm = dir().join("MICPE-TaskMgr.exe");
     let _ = quiet(if tm.exists() { tm } else { "taskmgr.exe".into() }).spawn();
 }
 
@@ -396,7 +396,7 @@ fn show_sas() {
         let cls = wide("MicpeSas");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sas_proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..std::mem::zeroed() });
         let (w, h) = (GetSystemMetrics(0), GetSystemMetrics(1)); // SM_CXSCREEN / SM_CYSCREEN
-        let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST, cls.as_ptr(), wide("MICPE SAS").as_ptr(), WS_POPUP, 0, 0, w, h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
+        let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST, cls.as_ptr(), wide("MICPE-Shell").as_ptr(), WS_POPUP, 0, 0, w, h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
         if win.is_null() { return; }
         SetLayeredWindowAttributes(win, 0, 242, 2); // LWA_ALPHA
         SAS_HWND.store(win as isize, std::sync::atomic::Ordering::Relaxed);
@@ -411,7 +411,7 @@ fn supervise() {
     let (mut starts, mut since, mut misses, mut dmisses) = (0, Instant::now(), 0, 0);
     loop {
         unsafe { EnumWindows(Some(park), 0) };
-        let desktop = dir().join("rust-explorer.exe");
+        let desktop = dir().join("MICPE-Explorer.exe");
         let desktop_up = unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
         if desktop.exists() && !desktop_up { dmisses += 1; } else { dmisses = 0; }
         if dmisses >= 3 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmisses = 0; }
@@ -419,10 +419,10 @@ fn supervise() {
         if misses >= 6 { // ~6 s: the loop ticks every second now
             if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); }
             starts += 1;
-            if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
+            if starts > 3 || quiet(find_exe("MICPE-Taskbar.exe")).spawn().is_err() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing.
                 // In WinPE there is no explorer.exe: then keep supervising instead of leaving a shell-less session.
-                let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
+                let _ = quiet(find_exe("MICPE-Taskbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
                 if quiet("explorer.exe").spawn().is_ok() { std::process::exit(0); }
                 log("no explorer.exe to fall back to: keep restarting topbar");
                 starts = 0;
@@ -532,13 +532,13 @@ fn overlay() {
     log(&format!("overlay start (replace explorer: {replace})"));
     if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
     let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("topbar.exe")).spawn().map(|_| ()))); }
+    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("MICPE-Taskbar.exe")).spawn().map(|_| ()))); }
     // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
     // fails once the shell is gone. A second copy exits at once (one hook per session).
-    let hk = find_exe("reshell.exe");
+    let hk = find_exe("MICPE-Hotkeys.exe");
     if hk.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hk).spawn().map(|_| ()))); }
     let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
-    let desktop = dir().join("rust-explorer.exe");
+    let desktop = dir().join("MICPE-Explorer.exe");
     let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
     if desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
     if replace {
@@ -590,9 +590,9 @@ fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
         misses += 1;
         if misses < 2 { continue; }
         starts += 1;
-        if starts > 3 || quiet(find_exe("topbar.exe")).spawn().is_err() {
+        if starts > 3 || quiet(find_exe("MICPE-Taskbar.exe")).spawn().is_err() {
             // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
-            let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
+            let _ = quiet(find_exe("MICPE-Taskbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
             if replace { start_shell_explorer(); }
             log("overlay: topbar keeps dying, system shell restored");
             return;
@@ -611,14 +611,14 @@ fn main() {
         ["--dry-run"] => {
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
-            println!("topbar: {} ({})", find_exe("topbar.exe").display(), if find_exe("topbar.exe").exists() { "found" } else { "MISSING" });
+            println!("topbar: {} ({})", find_exe("MICPE-Taskbar.exe").display(), if find_exe("MICPE-Taskbar.exe").exists() { "found" } else { "MISSING" });
             println!("explorer ran this session's autostart: {}", startup_run());
             0
         }
         ["--enable"] => {
             let exe = std::env::current_exe().unwrap_or_default();
-            if !find_exe("topbar.exe").exists() {
-                eprintln!("refusing: topbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
+            if !find_exe("MICPE-Taskbar.exe").exists() {
+                eprintln!("refusing: MICPE-Taskbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
                 1
             } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
                 println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");

@@ -69,7 +69,7 @@ fn follow_wallpaper(h: HWND) {
 /// Where the file manager window was when it last closed: %APPDATA%\rust-explorer\window.txt, `max|normal left top right bottom`
 /// (the restored rectangle, so un-maximizing goes back to the size it had).
 fn place_file() -> PathBuf {
-    winrust_common::data_dir().join("rust-explorer").join("window.txt")
+    winrust_common::data_dir().join("explorer").join("window.txt")
 }
 fn parse_place(s: &str) -> Option<(bool, RECT)> {
     let mut it = s.split_whitespace();
@@ -89,7 +89,7 @@ fn save_place(h: HWND) {
     let _ = fs::write(sort_file(), format!("{} {}", SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed) as u8));
 }
 /// The file manager's sort order: %APPDATA%\rust-explorer\sort.txt, `column ascending` (columns of sort_rows, 1 = ascending).
-fn sort_file() -> PathBuf { winrust_common::data_dir().join("rust-explorer").join("sort.txt") }
+fn sort_file() -> PathBuf { winrust_common::data_dir().join("explorer").join("sort.txt") }
 fn parse_sort(s: &str) -> Option<(usize, bool)> {
     let (c, a) = s.trim().split_once(' ')?;
     let c: usize = c.parse().ok()?;
@@ -160,6 +160,98 @@ static LABEL_OLD: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsiz
 /// The Recycle Bin's shell address: the name of its row on the desktop.
 const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 fn is_bin(p: &std::path::Path) -> bool { p.file_name().is_some_and(|n| n == BIN) }
+fn bin_name() -> &'static str { t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站") }
+/// The bin's items as last listed: rows carry the $R data path as their name, the item behind it lives here.
+static BIN_CACHE: std::sync::Mutex<Vec<recycle::Item>> = std::sync::Mutex::new(vec![]);
+fn bin_item_of(name: &str) -> Option<recycle::Item> {
+    BIN_CACHE.lock().unwrap().iter().find(|it| it.data.to_string_lossy() == name).cloned()
+}
+/// Rows of the Recycle Bin view: every drive's deleted items, sorted like the other views.
+fn bin_rows() -> Vec<Row> {
+    let mut items = recycle::list();
+    let (col, asc) = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    items.sort_by(|a, b| {
+        let o = match col {
+            1 => a.deleted.cmp(&b.deleted),
+            2 => a.orig.parent().cmp(&b.orig.parent()),
+            3 => a.size.cmp(&b.size),
+            4 => a.orig.extension().cmp(&b.orig.extension()),
+            _ => a.orig.file_name().map(|n| n.to_string_lossy().to_lowercase()).cmp(&b.orig.file_name().map(|n| n.to_string_lossy().to_lowercase())),
+        };
+        if asc { o } else { o.reverse() }
+    });
+    let rows = items.iter().map(|it| Row { name: it.data.to_string_lossy().into_owned(), dir: it.dir, size: it.size, time: it.deleted, icon: -1, thumb: -2, hdr: false }).collect();
+    *BIN_CACHE.lock().unwrap() = items;
+    rows
+}
+fn bin_confirm(h: HWND, text: &str) -> bool {
+    unsafe { MessageBoxW(h, w(text).as_ptr(), w(bin_name()).as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES }
+}
+/// Permanently deletes the bin items at `paths` (their $R data paths), after asking like Windows does.
+fn bin_purge(h: HWND, paths: &[PathBuf]) {
+    if paths.is_empty() { return; }
+    if !bin_confirm(h, t!("Удалить окончательно? Восстановить будет нельзя.", "Delete permanently? This cannot be undone.", ja: "完全に削除しますか? 元に戻せません。", pt: "Excluir permanentemente? Não poderá ser desfeito.", zh: "确定要永久删除吗？此操作无法撤销。")) { return; }
+    for p in paths {
+        if let Some(it) = bin_item_of(&p.to_string_lossy()) {
+            let _ = recycle::purge(&it);
+        }
+    }
+    reload(h);
+}
+fn bin_props(h: HWND, data: &PathBuf) {
+    let Some(it) = bin_item_of(&data.to_string_lossy()) else { return };
+    let name = it.orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let text = format!("{}\n{}: {}\n{}: {}\n{}: {}", name,
+        t!("Исходное расположение", "Original location", ja: "元の場所", pt: "Local original", zh: "原始位置"), it.orig.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+        t!("Дата удаления", "Date deleted", ja: "削除日時", pt: "Data da exclusão", zh: "删除日期"), date_text(it.deleted),
+        t!("Размер", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"), size_text(it.size));
+    unsafe { MessageBoxW(h, w(&text).as_ptr(), w(&name).as_ptr(), MB_OK | MB_SETFOREGROUND) };
+}
+/// The bin view's menu for its items: restore, delete for good, properties — the same window and menu style as folders.
+unsafe fn bin_item_menu(h: HWND, paths: &[PathBuf]) {
+    let m = CreatePopupMenu();
+    menu::item(m, 1, "\u{E7A7}", t!("Восстановить", "Restore", ja: "元に戻す", pt: "Restaurar", zh: "还原"), false);
+    menu::item(m, 2, "\u{E74D}", t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"), false);
+    menu::sep(m);
+    menu::item(m, 3, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
+    match menu::track(h, m) {
+        1 => {
+            for p in paths {
+                if let Some(it) = bin_item_of(&p.to_string_lossy()) {
+                    let _ = recycle::restore(&it);
+                }
+            }
+            reload(h);
+        }
+        2 => bin_purge(h, paths),
+        3 => if let Some(p) = paths.first() { bin_props(h, p) },
+        _ => {}
+    }
+}
+/// The bin view's background menu: empty the bin, view, refresh.
+unsafe fn bin_bg_menu(h: HWND) {
+    let m = CreatePopupMenu();
+    menu::item(m, 1, "\u{E74D}", t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar a Lixeira", zh: "清空回收站"), false);
+    menu::sep(m);
+    let viewm = CreatePopupMenu();
+    for (id, mode, lbl) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标")), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标")), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标")), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表")), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"))] {
+        menu::item(viewm, id, "\u{E8A9}", lbl, VIEW_MODE.load(Relaxed) == mode);
+    }
+    menu::submenu(m, "\u{E8FD}", t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), viewm);
+    menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
+    let id = menu::track(h, m);
+    match id {
+        1 => {
+            if bin_confirm(h, t!("Очистить корзину? Все элементы будут удалены окончательно.", "Empty the Recycle Bin? Everything in it is deleted for good.", ja: "ごみ箱を空にしますか? すべて完全に削除されます。", pt: "Esvaziar a Lixeira? Tudo será excluído permanentemente.", zh: "确定要清空回收站吗？所有项目都将被永久删除。")) {
+                recycle::empty_all();
+                reload(h);
+            }
+        }
+        50..=54 => set_view_mode([1, 2, 3, 4, 0][id as usize - 50]),
+        4 => reload(h),
+        _ => {}
+    }
+}
 /// This PC's shell address: the name of its row on the desktop and the dir of its own view.
 const THISPC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 fn is_thispc(p: &std::path::Path) -> bool { p.as_os_str().to_string_lossy().eq_ignore_ascii_case(THISPC) }
@@ -314,8 +406,8 @@ fn flip_marker(k: &Path) {
 }
 /// One window, every folder a tab of it (#313).
 fn single_marker() -> PathBuf { mixed_marker().with_file_name("single-window") }
-fn mixed_marker() -> PathBuf { winrust_common::data_dir().join("rust-explorer").join("folders-mixed") }
-fn group_marker() -> PathBuf { winrust_common::data_dir().join("rust-explorer").join("group-by-date") }
+fn mixed_marker() -> PathBuf { winrust_common::data_dir().join("explorer").join("folders-mixed") }
+fn group_marker() -> PathBuf { winrust_common::data_dir().join("explorer").join("group-by-date") }
 static THUMBS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // thumbnail view: no headings
 fn group_on() -> bool { !desk() && !THUMBS.load(Relaxed) && group_marker().exists() }
 
@@ -494,7 +586,8 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
         _ => p,
     };
     if is_thispc(&p) { if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(THISPC).spawn(); } else { load(h, p) } }
-    else if is_bin(&p) { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg("--bin").spawn(); }
+    else if is_bin(&p) { if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(BIN).spawn(); } else { load(h, PathBuf::from(BIN)) } }
+    else if is_bin(&cur_dir()) { bin_props(h, &p); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir { load(h, p) }
     else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
@@ -554,6 +647,7 @@ fn zip_menu(h: HWND, paths: &[PathBuf]) {
 
 /// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
+    if is_bin(dir) { return unsafe { bin_item_menu(h, paths) }; }
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths); }
     // kept close to Windows' own menu: the shell items plus compress/extract, rename and pin
     let mut extra = vec![
@@ -663,6 +757,7 @@ fn set_icons_hidden(hide: bool) {
 /// Right click on empty space: the folder's own menu.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn bg_menu(h: HWND) {
+    if is_bin(&cur_dir()) { return bin_bg_menu(h); }
     let m = CreatePopupMenu();
     menu::item(m, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
     menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
@@ -706,6 +801,7 @@ unsafe fn bg_menu(h: HWND) {
         menu::item(m, 12, "\u{E8A9}", lbl, false);
         let lbl = if icons_hidden() { t!("Показать значки рабочего стола", "Show desktop icons", ja: "デスクトップ アイコンを表示", pt: "Mostrar ícones da área de trabalho", zh: "显示桌面图标") } else { t!("Скрыть значки рабочего стола", "Hide desktop icons", ja: "デスクトップ アイコンを非表示", pt: "Ocultar ícones da área de trabalho", zh: "隐藏桌面图标") };
         menu::item(m, 7, "\u{E7B3}", lbl, false);
+        menu::item(m, 60, "\u{E771}", t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"), false);
     }
     menu::sep(m);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
@@ -714,7 +810,8 @@ unsafe fn bg_menu(h: HWND) {
     let dir = cur_dir();
     match id {
         7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: no reload (#267)
-        16 => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // the reload below lists them
+        60 => winrust_common::settings::open("ms-settings:personalization"),
+        16 => { let on = !SHOW_HIDDEN.load(Relaxed); SHOW_HIDDEN.store(on, Relaxed); let f = winrust_common::config_dir().join("hidden.txt"); if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(f, if on { "1" } else { "0" }); } // the reload below lists them
         20..=23 => SORT_COL.store(id as usize - 20, Relaxed), // the reload below sorts again
         30 | 31 => SORT_ASC.store(id == 30, Relaxed),
         14 => flip_marker(&mixed_marker()),
@@ -760,6 +857,7 @@ fn start_target() -> (PathBuf, Option<String>) {
         p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
         if p.is_empty() { p = a.next().unwrap_or_default(); }
     }
+    if p == "--bin" { return (PathBuf::from(BIN), None); }
     let p = PathBuf::from(p.trim_matches('"'));
     if p.as_os_str().is_empty() { return (PathBuf::from(THISPC), None); }
     match (p.is_file(), p.parent()) {
@@ -867,6 +965,8 @@ fn tab_text(tab: HWND, _i: usize, _text: &str, _insert: bool) {
 /// The text of a desktop row. Rows from the public desktop carry absolute paths: only the file name is shown, and shortcuts
 /// lose their ".lnk" / ".url" like in Explorer. Other windows show the row as it is.
 fn shown_name(name: &str, desktop: bool) -> String {
+    if name == BIN { return bin_name().to_string(); }
+    if let Some(it) = bin_item_of(name) { return it.orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| name.to_string()); }
     if name == THISPC { return thispc_name().to_string(); }
     if !desktop {
         if let Some((_, lbl)) = std_folders().iter().find(|(p, _)| p.eq_ignore_ascii_case(name)) { return lbl.to_string(); }
@@ -890,6 +990,7 @@ fn find_row(len: usize, start: usize, typed: &str, name_at: impl Fn(usize) -> Op
 }
 
 fn label(dir: &PathBuf) -> String {
+    if is_bin(dir) { return bin_name().to_string(); }
     if is_thispc(dir) { return thispc_name().to_string(); }
     dir.file_name().map_or_else(|| dir.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
 }
@@ -902,6 +1003,7 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
         sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
         return Some(rows);
     }
+    if is_bin(dir) { return Some(bin_rows()); }
     if is_thispc(dir) { return Some(thispc_rows()); }
     if !desk() {
         if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
@@ -932,8 +1034,9 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
 /// Loads `dir` into the virtual list and the active tab. Unreadable dir (access denied, gone) leaves the view unchanged.
 /// Never call with ST borrowed: the list sends GETDISPINFO back into the window proc.
 fn load(h: HWND, dir: PathBuf) {
+    SHOW_HIDDEN.store(std::fs::read_to_string(winrust_common::config_dir().join("hidden.txt")).is_ok_and(|t| t.trim() == "1"), Relaxed);
     let Some(rows) = rows_of(&dir) else { return };
-    if !desk() { unsafe { SetWindowTextW(h, w(&if is_thispc(&dir) { thispc_name().to_string() } else { dir.to_string_lossy().into_owned() }).as_ptr()) }; }
+    if !desk() { unsafe { SetWindowTextW(h, w(&if is_thispc(&dir) || is_bin(&dir) { label(&dir) } else { dir.to_string_lossy().into_owned() }).as_ptr()) }; }
     let same = ST.with_borrow(|st| st.dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }
@@ -941,7 +1044,18 @@ fn load(h: HWND, dir: PathBuf) {
         if !NAV.load(Relaxed) { st.hist.visit(dir.clone()); }
         (st.list, st.tab, st.edit, st.active, st.rows.len())
     });
-    unsafe { SetWindowTextW(edit, w(&if is_thispc(&dir) { thispc_name().to_string() } else { dir.to_string_lossy().into_owned() }).as_ptr()) };
+    unsafe { SetWindowTextW(edit, w(&if is_thispc(&dir) || is_bin(&dir) { label(&dir) } else { dir.to_string_lossy().into_owned() }).as_ptr()) };
+    if !desk() {
+        set_bin_columns(list, is_bin(&dir));
+        if let Ok(t) = std::fs::read_to_string(view_file()) {
+            if let Ok(m) = t.trim().parse::<usize>() {
+                if m <= 4 && m != VIEW_MODE.load(Relaxed) {
+                    VIEW_MODE.store(m, Relaxed);
+                    apply_view(list);
+                }
+            }
+        }
+    }
     shellwin::navigated(&dir);
     ui::set_search(None); // a folder again: the pill shows its path
     tab_text(tab, active, &label(&dir), false);
@@ -956,7 +1070,7 @@ fn load(h: HWND, dir: PathBuf) {
         put(list, LVM_DELETEALLITEMS, 0, 0);
         if desk() { desk::fill(list, n); } else { put(list, LVM_SETITEMCOUNT, n, 0); }
     }
-    if !is_thispc(&dir) { folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect())); } // This PC: never walk whole drives
+    if !is_thispc(&dir) && !is_bin(&dir) { folder_sizes(h, dir, ST.with_borrow(|st| st.rows.iter().filter(|r| r.dir && !r.hdr).map(|r| r.name.clone()).collect())); } // This PC / the bin: never walk whole drives
 }
 
 
@@ -1075,6 +1189,32 @@ fn col(list: HWND, i: i32, text: &str, width: i32, right: bool) {
     c.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT; c.pszText = t.as_mut_ptr(); c.cx = width;
     c.fmt = if right { LVCFMT_RIGHT } else { LVCFMT_LEFT };
     put(list, LVM_INSERTCOLUMNW, i as usize, &c as *const _ as isize);
+}
+
+static BIN_COLS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn col_text(list: HWND, i: i32, text: &str) {
+    let mut t = w(text);
+    let mut c: LVCOLUMNW = unsafe { std::mem::zeroed() };
+    c.mask = LVCF_TEXT;
+    c.pszText = t.as_mut_ptr();
+    put(list, 0x1060, i as usize, &c as *const _ as isize); // LVM_SETCOLUMNW
+}
+
+/// The bin view's columns (name, date deleted, original location, size, type) in place of the folder ones.
+fn set_bin_columns(list: HWND, bin: bool) {
+    if BIN_COLS.swap(bin, Relaxed) == bin {
+        return;
+    }
+    if bin {
+        col_text(list, 1, t!("Дата удаления", "Date deleted", ja: "削除日時", pt: "Data da exclusão", zh: "删除日期"));
+        col_text(list, 2, t!("Исходное расположение", "Original location", ja: "元の場所", pt: "Local original", zh: "原始位置"));
+        col(list, 4, t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型"), ui::sc(140), false);
+    } else {
+        put(list, 0x101C, 4, 0); // LVM_DELETECOLUMN
+        col_text(list, 1, t!("Дата изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期"));
+        col_text(list, 2, t!("Тип", "Type", ja: "種類", pt: "Tipo", zh: "类型"));
+    }
 }
 
 /// Opens a new tab on the current folder.
@@ -1806,7 +1946,7 @@ mod desk {
     }
 
     pub fn pos_file() -> PathBuf {
-        winrust_common::data_dir().join("rust-explorer").join("desktop-icons.txt")
+        winrust_common::data_dir().join("explorer").join("desktop-icons.txt")
     }
 
     /// Saved icon positions: name -> (x, y), from the top left of the primary monitor's icon area.
@@ -2364,7 +2504,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             let Some(i) = usize::try_from(it.iItem).ok() else { return };
                             let Some(r) = rows.get_mut(i) else { return };
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
-                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if is_bin(dir) { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => bin_item_of(&r.name).and_then(|b| b.orig.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default(), 3 => size_text(r.size), _ => bin_item_of(&r.name).map(|b| type_text(&b.orig.to_string_lossy(), r.dir)).unwrap_or_default() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                                 ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                                 *it.pszText.add(u.len()) = 0;
@@ -2377,7 +2517,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
-                                if r.icon < 0 { r.icon = icon_of(&dir.join(&r.name), r.dir); }
+                                if r.icon < 0 { let p = bin_item_of(&r.name).map(|b| b.orig).unwrap_or_else(|| dir.join(&r.name)); r.icon = icon_of(&p, r.dir); }
                                 it.iImage = if desk() { desktop_icon(r.icon) } else { r.icon };
                             }
                         });
@@ -2455,7 +2595,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         match vk {
                             0x08 => if let Some(p) = dir.parent() { load(h, p.to_path_buf()) },
                             0x1B if jobs::busy() => { jobs::cancel(); return 0; } // Esc stops packing / unpacking
-                            0x2E if !paths.is_empty() && !in_zip() => { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); }
+                            0x2E if !paths.is_empty() && !in_zip() => { if is_bin(&dir) { bin_purge(h, &paths); } else { let _ = sh::fileop(h, sh::Op::Delete, &paths, &dir); } }
                             // Space: a quick look. Pictures open in photoview, videos / text / anything else in its default app
                             0x20 if !desk() => if let Some(p) = paths.first().filter(|p| p.is_file()) { activate(h, p.clone(), false); },
                             0x71 if !in_zip() => {
@@ -2489,7 +2629,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 rename_new(made);
                                 return 0;
                             }
-                            0x48 if ctrl => { SHOW_HIDDEN.fetch_xor(true, Relaxed); } // Ctrl+H: hidden files
+                            0x48 if ctrl => { let on = !SHOW_HIDDEN.load(Relaxed); SHOW_HIDDEN.store(on, Relaxed); let f = winrust_common::config_dir().join("hidden.txt"); if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(f, if on { "1" } else { "0" }); } // Ctrl+H: hidden files
                             0x74 => {} // F5: just the reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
                             0x54 if ctrl => return 0, // no tabs
@@ -2501,7 +2641,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     LVN_BEGINLABELEDITW => {
                         let hdr = ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.hdr));
-                        if hdr || ST.with_borrow(|st| usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.name == BIN)) { return 1; } // a heading or the Recycle Bin cannot be renamed
+                        if hdr || ST.with_borrow(|st| is_bin(&st.dir) || usize::try_from((*(lp as *const NMLVDISPINFOW)).item.iItem).ok().and_then(|i| st.rows.get(i)).is_some_and(|r| r.name == BIN)) { return 1; } // a heading or a bin item cannot be renamed
                         let e = SendMessageW(ST.with_borrow(|st| st.list), LVM_GETEDITCONTROL, 0, 0) as HWND;
                         if e != 0 as HWND { LABEL_OLD.store(SetWindowLongPtrW(e, GWLP_WNDPROC, label_proc as *const () as isize), std::sync::atomic::Ordering::Relaxed); }
                     }
@@ -2647,7 +2787,6 @@ fn main() {
         ui::gdiplus_start();
         ui::dark_mode();
         InitCommonControlsEx(&INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES });
-        if bin { sh::init(); return recycle::run(); } // OLE: for dragging out
         let inst = GetModuleHandleW(ptr::null());
         let cls = w("RustExplorer");
         let desktop = env::args().nth(1).as_deref() == Some("--desktop");
