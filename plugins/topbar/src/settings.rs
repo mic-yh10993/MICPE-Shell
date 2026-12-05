@@ -43,7 +43,7 @@ pub(crate) unsafe fn relook(moved: bool) {
     InvalidateRect(bar, null(), 0);
 }
 
-/// The language of every WinRust program (written to lang.txt; the others pick it up when they start).
+/// The language of every MICPE-Shell program (written to lang.txt; the others pick it up when they start).
 pub(crate) unsafe fn language_page() {
     use i18n::Lang::*;
     let mut items = vec![back()];
@@ -51,7 +51,7 @@ pub(crate) unsafe fn language_page() {
         let it = fly::MItem::new(l.name()).on(l == i18n::lang());
         items.push(if k == 0 { it.sep() } else { it });
     }
-    gear_page("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ WinRust", "The language of every WinRust program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 WinRust 程序的语言"), items, move |i| {
+    gear_page("\u{E774}", t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言"), t!("Язык всех программ WinRust", "The language of every MICPE-Shell program", ja: "すべての WinRust プログラムの言語", pt: "O idioma de todos os programas da WinRust", zh: "所有 MICPE-Shell 程序的语言"), items, move |i| {
         let Some(&l) = i.checked_sub(1).and_then(|k| [En, Ru, Ja, Pt, Zh].get(k)) else { return style_menu() };
         i18n::set_lang(l);
         InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);

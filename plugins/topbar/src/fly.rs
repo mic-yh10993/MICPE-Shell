@@ -709,7 +709,7 @@ thread_local! {
 }
 
 fn order_file() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(r"WinRust\tiles.txt")
+    winrust_common::data_dir().join("tiles.txt")
 }
 
 /// The saved order; unknown and repeated ids are skipped and tiles it does not name follow in their usual order.

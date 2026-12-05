@@ -20,7 +20,6 @@ extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
 mod clip;
-mod widgets; // the mods' widgets on the bar
 mod hist;
 mod fly;
 mod quick;
@@ -1686,7 +1685,7 @@ unsafe fn power_click(key: i32) {
     } else {
         (t!("Выключить компьютер?", "Shut down the computer?", ja: "コンピューターをシャットダウンしますか?", pt: "Desligar o computador?", zh: "要关闭计算机吗？"), "/s")
     };
-    if MessageBoxW(BAR.load(Relaxed) as HWND, wide(q).as_ptr(), wide("WinRust").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES {
+    if MessageBoxW(BAR.load(Relaxed) as HWND, wide(q).as_ptr(), wide("MICPE-Shell").as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES {
         let _ = Command::new("shutdown.exe").args([arg, "/t", "0"]).creation_flags(NO_WINDOW).spawn();
     }
 }
@@ -1704,7 +1703,7 @@ pub(crate) unsafe fn restart_menu(x: i32) {
         let ok = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).status().is_ok_and(|s| s.success());
         if !ok {
             let t = t!("Windows отказала в такой перезагрузке (нужны UEFI и права администратора)", "Windows refused this restart (it needs UEFI and administrator rights)", ja: "この再起動は拒否されました (UEFI と管理者権限が必要です)", pt: "O Windows recusou (precisa de UEFI e direitos de administrador)", zh: "Windows 拒绝了此重启（需要 UEFI 和管理员权限）");
-            MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("WinRust").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+            MessageBoxW(BAR.load(Relaxed) as HWND, wide(t).as_ptr(), wide("MICPE-Shell").as_ptr(), MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
         }
     });
 }
@@ -1806,7 +1805,7 @@ struct Layout {
     apps: (i32, i32),
     sys: (i32, i32),
     lead: i32, // how many slots the row gives to search and Task View
-    wid: (i32, i32), // the mods' widgets, between the tray icons and the system group
+    wid: (i32, i32), // empty span kept for layout arithmetic
     clock: (i32, i32),
 }
 
@@ -1895,7 +1894,7 @@ fn layout(w: i32) -> Layout {
     let clock = (w - sc(6) - clock_w(), w - sc(6));
     let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
     let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
-    let wid = (sys.0 - widgets::width(), sys.0);
+    let wid = (sys.0, sys.0);
     let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
     let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
@@ -2762,7 +2761,6 @@ unsafe fn paint(hwnd: HWND) {
         }
     });
 
-    widgets::paint(dc, l.wid.0, top, bot);
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
     paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
@@ -3683,10 +3681,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hide_taskbar_if_shown();
             if work_area_drifted() && may_fix_drift() { place(hwnd); }
             refresh_status();
-            if widgets::poll() {
-                // a mod's widget text changed (a file date check, once a second); this tick may run on another window
-                InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0);
-            }
             if TICK.get() % 5 == 0 {
                 refresh_windows(); // safety net for a window event the hook did not report
             }
