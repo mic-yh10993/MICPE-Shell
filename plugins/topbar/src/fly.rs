@@ -1622,7 +1622,6 @@ unsafe fn paint(hw: HWND, k: Kind) {
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
         }
         Kind::Cal => {
-        Kind::Cal => {
             let (y, m) = CAL.get();
             SelectObject(dc, f_title);
             text(dc, &month_title(y, m), r(16, 10, w - 100, 42), pal().text, DT_LEFT);
