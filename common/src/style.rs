@@ -748,11 +748,11 @@ pub fn set_alttab_per_monitor(on: bool) {
 /// Win11 window dressing: rounded corners and the system backdrop material where DWM offers them.
 /// In WinPE (no composition) both calls simply fail and the window keeps its painted look.
 pub fn win11_chrome(hwnd: isize) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE};
     unsafe {
         let round: u32 = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd as _, DWMWINDOWATTRIBUTE(33), &round as *const _ as _, 4); // DWMWA_WINDOW_CORNER_PREFERENCE
+        DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
         let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW
-        DwmSetWindowAttribute(hwnd as _, DWMWINDOWATTRIBUTE(38), &backdrop as *const _ as _, 4); // DWMWA_SYSTEMBACKDROP_TYPE
+        DwmSetWindowAttribute(hwnd as _, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop as *const _ as _, 4);
     }
 }
