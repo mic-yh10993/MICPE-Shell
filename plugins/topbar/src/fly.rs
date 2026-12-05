@@ -1,4 +1,4 @@
-﻿// Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
+// Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
 use std::sync::Mutex;
@@ -206,18 +206,18 @@ pub fn load_apps() {
         v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
     }
     // our own components, with proper names (the PE has no Start-menu shortcuts for them)
-    let own = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let own = winrust_common::exe_dir();
     let sys32 = PathBuf::from(&sys).join("System32");
     let ours: [(&str, PathBuf); 6] = [
-        (t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"), own.join("rust-explorer.exe")),
+        (t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器"), own.join("MICPE-Explorer.exe")),
         (t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")),
-        (t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), own.join("rust-settings.exe")),
-        (t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"), own.join("rtaskmgr-win32.exe")),
+        (t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"), own.join("MICPE-Settings.exe")),
+        (t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"), own.join("MICPE-TaskMgr.exe")),
         (t!("Командная строка", "Command Prompt", ja: "コマンド プロンプト", pt: "Prompt de Comando", zh: "命令提示符"), sys32.join("cmd.exe")),
         (t!("Редактор реестра", "Registry Editor", ja: "レジストリ エディター", pt: "Editor do Registro", zh: "注册表编辑器"), sys32.join("regedit.exe")),
     ];
     for (name, path) in ours {
-        let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("rust-explorer.exe").is_file() } else { path.is_file() };
+        let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { path.is_file() };
         if ok { v.push((name.to_string(), wide(&path.to_string_lossy()))); }
     }
     // settings pages and common files, so Start search covers apps, settings and files alike
@@ -324,10 +324,10 @@ fn pinned_load() {
     let mut p = std::fs::read_to_string(pin_file()).map(|s| s.lines().filter(|l| !l.is_empty()).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
     if p.is_empty() {
         // first start (a fresh PE): the Win11-style pinned grid defaults to our own components
-        let own = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+        let own = winrust_common::exe_dir();
         let sys32 = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32");
-        for cand in [own.join("rust-explorer.exe"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), own.join("rust-settings.exe"), own.join("rtaskmgr-win32.exe"), sys32.join("cmd.exe"), sys32.join("regedit.exe")] {
-            let ok = if cand.as_os_str().to_string_lossy().starts_with("::{") { own.join("rust-explorer.exe").is_file() } else { cand.is_file() };
+        for cand in [own.join("MICPE-Explorer.exe"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), own.join("MICPE-Settings.exe"), own.join("MICPE-TaskMgr.exe"), sys32.join("cmd.exe"), sys32.join("regedit.exe")] {
+            let ok = if cand.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { cand.is_file() };
             if ok { p.push(cand.to_string_lossy().into_owned()); }
         }
         let _ = std::fs::write(pin_file(), p.join("\n"));
@@ -1083,7 +1083,7 @@ pub fn context_menu(x: i32) {
     menu(x, None, items, move |i| unsafe {
         match i {
             0 => {
-                let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).filter(|p| p.is_file());
+                let tm = Some(winrust_common::sibling("MICPE-TaskMgr.exe")).filter(|p| p.is_file());
                 open(&wide(&tm.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))));
             }
             _ => winrust_common::settings::open("ms-settings:taskbar"),
@@ -1276,7 +1276,7 @@ unsafe fn launch(i: usize) -> bool {
     }
     if path.starts_with("::{") {
         // a namespace address (This PC): our file manager shows it, explorer.exe is not there to ask
-        let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("rust-explorer.exe"))).unwrap_or_default();
+        let fm = winrust_common::sibling("MICPE-Explorer.exe");
         let _ = std::process::Command::new(fm).arg(&path).spawn();
         return true;
     }

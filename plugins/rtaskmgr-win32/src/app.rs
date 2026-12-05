@@ -1,4 +1,4 @@
-﻿//! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
+//! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
 use crate::{data::*, draw::*, model::*, startup, store, sys, ui::*};
 use native_windows_gui as nwg;
 use std::{
@@ -55,6 +55,48 @@ pub struct Lay {
     pub perf_items: Vec<R>,
     pub perf_main: R,
     pub setting_cards: Vec<(R, SettingId)>,
+}
+
+
+/// Self-drawn "Run new task" dialog (the native Run dialog needs Explorer; PE has none).
+fn run_task_dialog() {
+    unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
+        unsafe {
+            match m {
+                WM_COMMAND if wp & 0xFFFF == 1 => {
+                    let mut buf = [0u16; 1024];
+                    let n = GetDlgItemTextW(h, 1001, buf.as_mut_ptr(), 1024);
+                    let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                    if !text.trim().is_empty() {
+                        let (verb, file) = (wide("open"), wide(text.trim()));
+                        winapi::um::shellapi::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
+                    }
+                    DestroyWindow(h);
+                    0
+                }
+                WM_COMMAND if wp & 0xFFFF == 2 => { DestroyWindow(h); 0 }
+                WM_CLOSE => { DestroyWindow(h); 0 }
+                _ => DefWindowProcW(h, m, wp, lp),
+            }
+        }
+    }
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+    unsafe {
+        let inst = winapi::um::libloaderapi::GetModuleHandleW(null());
+        let class = wide("MicpeRunTask");
+        let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: null_mut(), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: (COLOR_WINDOW + 1) as _, lpszMenuName: null(), lpszClassName: class.as_ptr() };
+        RegisterClassW(&wc);
+        let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let win = CreateWindowExW(WS_EX_DLGMODALFRAME, class.as_ptr(), wide(t!("Запустить новую задачу", "Run new task", ja: "新しいタスクを実行", pt: "Executar nova tarefa", zh: "运行新任务")).as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, (sw - 460) / 2, (sh - 190) / 2, 460, 190, null_mut(), null_mut(), inst, null_mut());
+        winrust_common::style::win11_chrome(win as isize);
+        let label = CreateWindowExW(0, wide("STATIC").as_ptr(), wide(t!("Открыть:", "Open:", ja: "名前:", pt: "Abrir:", zh: "打开:")).as_ptr(), WS_CHILD | WS_VISIBLE, 24, 24, 412, 22, win, null_mut(), inst, null_mut());
+        let _ = label;
+        let edit = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 24, 52, 412, 28, win, 1001 as HMENU, inst, null_mut());
+        CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(t!("ОК", "OK", ja: "OK", pt: "OK", zh: "确定")).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 244, 104, 88, 30, win, 1 as HMENU, inst, null_mut());
+        CreateWindowExW(0, wide("BUTTON").as_ptr(), wide(t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消")).as_ptr(), WS_CHILD | WS_VISIBLE | WS_TABSTOP, 340, 104, 88, 30, win, 2 as HMENU, inst, null_mut());
+        SetFocus(edit);
+        SetForegroundWindow(win);
+    }
 }
 
 pub struct Ui {
@@ -881,8 +923,7 @@ impl App {
             }
             Act::Go(p) => return self.go_page(p),
             Act::RunTask => {
-                // стандартное окно «Выполнить»
-                let _ = std::process::Command::new("explorer.exe").arg("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}").spawn();
+                run_task_dialog();
                 return;
             }
             Act::SetTheme(t) => {

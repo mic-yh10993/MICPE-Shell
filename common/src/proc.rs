@@ -161,6 +161,9 @@ pub fn elevated() -> bool {
 /// That token is only for an elevated caller, which must not hand Explorer its admin rights.
 pub fn start_shell_explorer() -> std::io::Result<()> {
     use std::{os::windows::process::CommandExt, process::Command};
+    if crate::is_pe() {
+        return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no native explorer shell in PE"));
+    }
     if elevated() {
         Command::new("runas.exe").args(["/trustlevel:0x20000", r"C:\Windows\explorer.exe"]).creation_flags(0x0800_0000).status().map(|_| ())
     } else {

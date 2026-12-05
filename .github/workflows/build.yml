@@ -1,4 +1,4 @@
-﻿name: build
+name: build
 
 on:
   push:
@@ -24,12 +24,16 @@ jobs:
       - name: Test
         run: cargo test --release
 
+      - name: Screenshots
+        shell: pwsh
+        run: .github/scripts/screenshots.ps1
+
       - name: Package
         shell: pwsh
         run: |
           $dist = "dist/MICPE-Shell"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          $exes = @("MICPE-Taskbar.exe","MICPE-Explorer.exe","MICPE-Shell.exe","MICPE-Hotkeys.exe","MICPE-Settings.exe","MICPE-TaskMgr.exe")
+          $exes = @("MICPE-Taskbar.exe","MICPE-Explorer.exe","MICPE-Shell.exe","MICPE-Hotkeys.exe","MICPE-Settings.exe","MICPE-TaskMgr.exe","MICPE-PhotoView.exe")
           foreach ($e in $exes) {
             $p = "target/release/$e"
             if (-not (Test-Path $p)) { throw "missing $p" }
@@ -37,8 +41,8 @@ jobs:
             $size = (Get-Item $p).Length
             Write-Host "$e`t$size bytes"
           }
-          Copy-Item packaging/micpe-shell.reg $dist
           Copy-Item packaging/PECMD.ini $dist
+          Copy-Item packaging/startnet.cmd $dist
           Copy-Item packaging/说明文档.md $dist
           Copy-Item LICENSE-MIT $dist
           Copy-Item LICENSE-APACHE $dist
@@ -53,6 +57,14 @@ jobs:
         with:
           name: MICPE-Shell
           path: dist/MICPE-Shell.zip
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MICPE-Shell-screenshots
+          path: screenshots
+          if-no-files-found: ignore
 
       - name: Release on tag
         if: startsWith(github.ref, 'refs/tags/')

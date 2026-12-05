@@ -1,4 +1,4 @@
-﻿// rust-explorer [path]  — file manager window (Explorer replacement).
+// rust-explorer [path]  — file manager window (Explorer replacement).
 // Virtual list (LVS_OWNERDATA, only visible rows are asked for text/icon), system icons, tabs,
 // IFileOperation (recycle bin / undo / elevation prompts), real shell context menu with submenus, OLE drag and drop.
 // Keys: Enter open, Backspace up, F2 rename, Del recycle, Ctrl+C/X/V copy/cut/paste, Ctrl+N new folder,
@@ -22,8 +22,9 @@ use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, Pat
 use winrust_common::{t, tf};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
-mod zipx; // our own ZIP engine (deflate, inflate, container)
-mod jobs; // our own copier, ZIP packer, ZIP/7z unpacker (background, progress in the status line)
+mod archive; // archives/ISO via external 7-Zip and ImDisk (no home-grown engine)
+mod dialogs; // self-drawn Properties / Open-with / Format dialogs
+mod jobs; // our own copier (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod menu; // the folder's own menu, painted in our colours
 mod preview; // the picture next to the pointer over pictures and videos
@@ -32,6 +33,7 @@ mod ui; // the look: palette, painted tabs / toolbar / address pill / status lin
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 
 static DESKTOP: AtomicBool = AtomicBool::new(false);
+thread_local! { static OPEN_ISO: RefCell<Option<PathBuf>> = const { RefCell::new(None) }; }
 fn desk() -> bool { DESKTOP.load(Relaxed) }
 const CLR_NONE: isize = 0xFFFF_FFFF; // list background / text background: let the parent's wallpaper show through
 thread_local! { static WALL: std::cell::Cell<(isize, i32, i32)> = const { std::cell::Cell::new((0, 0, 0)) }; } // (HBITMAP, w, h)
@@ -485,18 +487,10 @@ fn single_click() -> bool {
 }
 
 
-fn properties(path: &PathBuf) {
-    let (f, v) = (w(&path.to_string_lossy()), w("properties"));
-    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
-    sei.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
-    sei.fMask = 0x0C; // SEE_MASK_INVOKEIDLIST
-    sei.lpVerb = v.as_ptr(); sei.lpFile = f.as_ptr(); sei.nShow = SW_SHOW;
-    unsafe { ShellExecuteExW(&mut sei) };
-}
+fn properties(h: HWND, path: &PathBuf) { dialogs::properties(h, path); }
 
 /// New folder / new empty file with a free name ("New folder", "New folder (2)", ...); returns the name it got.
 fn new_entry(dir: &PathBuf, base: &str, folder: bool) -> Option<String> {
-    if zipx::split_zip(dir).is_some() { return None; }
     let (stem, ext) = match base.rsplit_once('.') { Some((s, e)) if !folder => (s.to_string(), format!(".{e}")), _ => (base.to_string(), String::new()) };
     let path = (1..).map(|n| dir.join(if n == 1 { base.to_string() } else { format!("{stem} ({n}){ext}") })).find(|p| !p.exists());
     let p = path?;
@@ -516,7 +510,6 @@ fn rename_new(name: Option<String>) {
 /// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
 /// same drive (a rename), shell items, and folders that need elevation go through the shell.
 fn paste(h: HWND, dir: &PathBuf) {
-    if zipx::split_zip(dir).is_some() { return; } // an archive is read-only here
     // shortcut: "cut" on a phone pastes as a copy, the originals stay
     let Some((paths, cut)) = sh::clip_get() else { let _ = sh::paste_items(h, dir); return };
     let fast = jobs::can_fast_copy(&paths, dir) && !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::writable(dir);
@@ -532,129 +525,86 @@ const MENU_ZIP: u32 = 0x9001;
 const MENU_EXTRACT: u32 = 0x9002;
 const MENU_PIN: u32 = 0x9003;
 const MENU_RENAME: u32 = 0x9004;
+const MENU_7Z_OPEN: u32 = 0x9005;
+const MENU_EXTRACT_FOLDER: u32 = 0x9006;
+const MENU_ZIP7: u32 = 0x9007;
+const MENU_OPENWITH: u32 = 0x9008;
+const MENU_MOUNT: u32 = 0x9009;
+const MENU_EJECT: u32 = 0x900A;
+const MENU_FORMAT: u32 = 0x900B;
 
-/// True while the window shows the inside of a .zip: read-only, its rows are no files on disk.
-fn in_zip() -> bool { zipx::split_zip(&cur_dir()).is_some() }
+/// Archives are never browsed inside this window (7-Zip opens them), so no view is "inside an archive".
+fn in_zip() -> bool { false }
+
+/// `X:\` -> 'X' for a drive-root path.
+fn drive_letter(p: &Path) -> Option<char> {
+    let s = p.to_string_lossy();
+    let b = s.as_bytes();
+    (b.len() == 3 && b[1] == b':' && b[2] == b'\\').then(|| (b[0] as char).to_ascii_uppercase())
+}
+
+/// Runs a 7-Zip job in the background and reloads the window when it lands.
+fn archive_job(h: HWND, job: impl FnOnce() + Send + 'static) {
+    let hw = h as isize;
+    std::thread::spawn(move || {
+        job();
+        unsafe { PostMessageW(hw as HWND, WM_NAV, 5, 0); }
+    });
+}
+
+/// ISO double-click: ImDisk mount when present, else 7-Zip open, else the unknown-file (open-with) flow.
+fn open_iso(h: HWND, p: &Path) {
+    if let Some(root) = archive::mount_iso(p) {
+        if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(root).spawn(); } else { load(h, root); }
+    } else if !archive::open_with_7z(p) {
+        dialogs::open_with(h, p);
+    }
+}
 
 fn warn(h: HWND, text: &str) {
     unsafe { MessageBoxW(h, w(text).as_ptr(), w("WinRust Explorer").as_ptr(), MB_ICONWARNING) };
 }
 
-/// (archive, archive paths) when every one of `paths` is something inside one and the same .zip.
-fn zip_names(paths: &[PathBuf]) -> Option<(PathBuf, Vec<String>)> {
-    let mut arc = None;
-    let mut names = vec![];
-    for p in paths {
-        let (a, inner) = zipx::split_zip(p).filter(|(_, i)| !i.is_empty())?;
-        if arc.get_or_insert_with(|| a.clone()) != &a { return None; }
-        names.push(inner);
-    }
-    Some((arc?, names))
-}
-
-/// Things from an archive as real files in a temp folder: the clipboard, drag and "open with" need files on disk. One path per name.
-/// Folders of earlier days are cleaned up here.
-fn materialize(arc: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let root = env::temp_dir().join("WinRust-zip");
-    for e in fs::read_dir(&root).into_iter().flatten().flatten() {
-        if e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(86_400)) {
-            let _ = fs::remove_dir_all(e.path());
-        }
-    }
-    let out = root.join(format!("{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    zipx::extract_some(arc, names, &out)?;
-    Ok(names.iter().map(|n| out.join(n.rsplit('/').next().unwrap_or(n))).collect())
-}
-
-/// `paths` as files on disk: unchanged, or taken out of the archive they are in first.
-fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    match zip_names(paths) {
-        Some((arc, names)) => materialize(&arc, &names),
-        None => Ok(paths.to_vec()),
-    }
-}
+/// `paths` as files on disk (archives are never browsed here, so they are already real files).
+fn real_paths(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> { Ok(paths.to_vec()) }
 
 /// Enter / double click on a row.
 unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
-    // a file inside a zip: a real copy in the temp folder first
-    let p = match zip_names(std::slice::from_ref(&p)) {
-        Some((arc, names)) if !is_dir => match materialize(&arc, &names) {
-            Ok(mut v) => v.remove(0),
-            Err(e) => return warn(h, &e),
-        },
-        _ => p,
-    };
     if is_thispc(&p) { if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(THISPC).spawn(); } else { load(h, p) } }
     else if is_bin(&p) { if desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(BIN).spawn(); } else { load(h, PathBuf::from(BIN)) } }
     else if is_bin(&cur_dir()) { bin_props(h, &p); }
     else if is_dir && desk() { let _ = std::process::Command::new(env::current_exe().unwrap_or_default()).arg(p).spawn(); }
     else if is_dir { load(h, p) }
     else if sh::is_portable(&p) { let _ = sh::open_portable(h, &p); } // a file on a phone: the shell copies it out and opens it
-    else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file() { load(h, p) } // a zip opens like a folder; "Extract here" is in its menu
-    else {
-        // like Explorer: the exe starts in its own folder (games look for files next to it)
-        let dir = p.parent().map(|d| w(&d.to_string_lossy()));
-        let before = sh::top_windows();
-        unsafe { ShellExecuteW(h, ptr::null(), w(&p.to_string_lossy()).as_ptr(), ptr::null(), dir.as_ref().map_or(ptr::null(), |d| d.as_ptr()), SW_SHOWNORMAL) };
-        // an unassociated file makes Windows show its "How do you want to open this file?" chooser, which lands partly off
-        // screen without Explorer as the shell (#191): pull it back in, as the context menu's own dialogs already are
-        sh::keep_on_screen(before);
-    }
+    else if archive::is_iso(&p) && p.is_file() { open_iso(h, &p); }
+    else if archive::is_archive(&p) && p.is_file() { if !archive::open_with_7z(&p) { dialogs::open_with(h, &p); } }
+    else { dialogs::open_file(h, &p); }
 }
 
-/// The menu for rows inside a zip. They are no shell items, so this is a small menu of our own.
-fn zip_menu(h: HWND, paths: &[PathBuf]) {
-    let id = unsafe {
-        let m = CreatePopupMenu();
-        let items = [
-            (1usize, t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开")),
-            (2, t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制")),
-            (3, t!("Извлечь сюда", "Extract here", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处")),
-        ];
-        for (i, lbl) in items { AppendMenuW(m, MF_STRING, i, w(lbl).as_ptr()); }
-        let mut pt: POINT = std::mem::zeroed();
-        GetCursorPos(&mut pt);
-        let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, ptr::null());
-        DestroyMenu(m);
-        id
-    };
-    let Some((arc, names)) = zip_names(paths) else { return };
-    match id {
-        1 => if let [p] = paths {
-            let is_dir = ST.with_borrow(|st| st.rows.iter().any(|r| r.dir && st.dir.join(&r.name) == *p));
-            unsafe { activate(h, p.clone(), is_dir) };
-        },
-        2 => match materialize(&arc, &names) {
-            Ok(v) => { let _ = sh::clip_set(h, &v, false); }
-            Err(e) => warn(h, &e),
-        },
-        3 => {
-            // next to the archive, in a new folder named after it; no progress yet (shortcut: fire and forget)
-            let (Some(parent), Some(stem)) = (arc.parent(), arc.file_stem()) else { return };
-            let out = jobs::free_name(parent, &stem.to_string_lossy(), true);
-            std::thread::spawn(move || _ = zipx::extract_some(&arc, &names, &out));
-        }
-        _ => {}
-    }
-}
-
-
-
-
-
-
-
-/// The shell menu for the selection, with our "Compress to ZIP" / "Extract here" on top.
+/// The shell menu for the selection, with our archive/drive items on top. Archive items call the
+/// external 7-Zip and appear only when it is present; ISO items follow ImDisk/7-Zip presence.
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     if is_bin(dir) { return unsafe { bin_item_menu(h, paths) }; }
-    if zipx::split_zip(dir).is_some() { return zip_menu(h, paths); }
-    // kept close to Windows' own menu: the shell items plus compress/extract, rename and pin
-    let mut extra = vec![
-        (MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP")),
-    ];
-    if paths.iter().all(|p| p.is_file() && jobs::is_archive(p)) {
-        extra.insert(0, (MENU_EXTRACT, t!("Извлечь сюда", "Extract here", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处")));
+    let has7z = archive::seven_zip().is_some();
+    let single_file = paths.len() == 1 && paths[0].is_file();
+    let mut extra: Vec<(u32, &str)> = vec![];
+    if single_file && archive::is_iso(&paths[0]) {
+        if archive::imdisk().is_some() { extra.push((MENU_MOUNT, t!("Монтировать", "Mount", ja: "マウント", pt: "Montar", zh: "装载"))); }
+        if has7z { extra.push((MENU_7Z_OPEN, t!("Открыть в 7-Zip", "Open with 7-Zip", ja: "7-Zip で開く", pt: "Abrir com 7-Zip", zh: "用 7-Zip 打开"))); }
+    } else if has7z && paths.iter().all(|p| p.is_file() && archive::is_archive(p)) {
+        extra.push((MENU_7Z_OPEN, t!("Открыть в 7-Zip", "Open with 7-Zip", ja: "7-Zip で開く", pt: "Abrir com 7-Zip", zh: "用 7-Zip 打开")));
+        extra.push((MENU_EXTRACT, t!("Извлечь сюда", "Extract here", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处")));
+        extra.push((MENU_EXTRACT_FOLDER, t!("Извлечь в папку", "Extract to folder", ja: "フォルダーに展開", pt: "Extrair para pasta", zh: "解压到文件夹")));
+    } else if has7z {
+        extra.push((MENU_ZIP7, t!("Сжать в 7z", "Compress to 7z", ja: "7z に圧縮", pt: "Compactar em 7z", zh: "压缩为 7z")));
+        extra.push((MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP")));
+    }
+    if single_file { extra.push((MENU_OPENWITH, t!("Открыть с помощью", "Open with", ja: "プログラムから開く", pt: "Abrir com", zh: "打开方式"))); }
+    let drive = if let [p] = paths { drive_letter(p) } else { None };
+    if let Some(letter) = drive {
+        extra.push((MENU_EJECT, t!("Извлечь", "Eject", ja: "取り出す", pt: "Ejetar", zh: "弹出")));
+        let sys_letter = std::env::var("SystemDrive").ok().and_then(|v| v.chars().next()).unwrap_or('X').to_ascii_uppercase();
+        if letter != sys_letter { extra.push((MENU_FORMAT, t!("Форматировать…", "Format…", ja: "フォーマット…", pt: "Formatar…", zh: "格式化…"))); }
     }
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if paths.len() == 1 { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
@@ -670,12 +620,31 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
                 put(list, LVM_EDITLABELW, i as usize, 0);
             }
         },
-        Some(MENU_ZIP) => {
+        Some(MENU_ZIP7) | Some(MENU_ZIP) => {
+            let ext = if picked == Some(MENU_ZIP7) { "7z" } else { "zip" };
             let base = if paths.len() == 1 { paths[0].file_stem().unwrap_or_default().to_string_lossy().into_owned() } else { dir.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
-            let dest = jobs::free_name(dir, &format!("{base}.zip"), false);
-            jobs::zip(h as isize, paths.to_vec(), dest);
+            let dest = jobs::free_name(dir, &format!("{base}.{ext}"), false);
+            let from = paths.to_vec();
+            archive_job(h, move || { archive::compress_wait(&from, &dest); });
         }
-        Some(MENU_EXTRACT) => _ = jobs::extract(h as isize, paths.to_vec(), dir.to_path_buf()),
+        Some(MENU_EXTRACT) => {
+            let (from, out) = (paths.to_vec(), dir.to_path_buf());
+            archive_job(h, move || { for a in &from { archive::extract_wait(a, &out); } });
+        }
+        Some(MENU_EXTRACT_FOLDER) => {
+            let (from, base) = (paths.to_vec(), dir.to_path_buf());
+            archive_job(h, move || {
+                for a in &from {
+                    let out = jobs::free_name(&base, &a.file_stem().unwrap_or_default().to_string_lossy(), true);
+                    archive::extract_wait(a, &out);
+                }
+            });
+        }
+        Some(MENU_7Z_OPEN) => { archive::open_with_7z(&paths[0]); }
+        Some(MENU_MOUNT) => open_iso(h, &paths[0]),
+        Some(MENU_OPENWITH) => dialogs::open_with(h, &paths[0]),
+        Some(MENU_EJECT) => { if let Some(letter) = drive { if !dialogs::eject(letter) { warn(h, t!("Не удалось извлечь диск.", "Could not eject the drive.", ja: "ドライブを取り出せませんでした。", pt: "Não foi possível ejetar a unidade.", zh: "无法弹出此驱动器。")); } } reload(h); }
+        Some(MENU_FORMAT) => { if let Some(letter) = drive { dialogs::format_drive(h, letter); } }
         _ => reload(h),
     }
 }
@@ -842,28 +811,50 @@ unsafe fn bg_menu(h: HWND) {
             return;
         }
         3 => paste(h, &dir),
-        5 => properties(&dir),
+        5 => properties(h, &dir),
         _ => {}
     }
     if id != 0 { reload(h); }
 }
 
-/// Command line -> (folder to open, file to select there). Understands `/select,"C:\a\b.txt"` (what browsers and other
-/// apps pass for "show in folder"), a plain folder, or a plain file path (its folder, file selected).
-fn start_target() -> (PathBuf, Option<String>) {
-    let mut a = env::args().skip(1);
-    let mut p = a.next().unwrap_or_default();
-    if p.to_lowercase().starts_with("/select,") || p.to_lowercase().starts_with("--select") {
-        p = p.get(8..).unwrap_or("").trim_start_matches(',').to_string();
-        if p.is_empty() { p = a.next().unwrap_or_default(); }
+/// Command line -> (folder to open, file to select there). Accepts the shapes other programs pass to
+/// explorer.exe (we are linked as System32\explorer.exe in PE): a plain folder or file path,
+/// `/select,<path>` ("show in folder"), `/root,<path>` and `/e,<path>` (open there), switches combined
+/// (`/e,/root,<path>`) or separate (`/select <path>`); unknown switches are skipped.
+fn parse_start_target(args: &[String]) -> (PathBuf, Option<String>) {
+    if args.iter().any(|a| a == "--bin") { return (PathBuf::from(BIN), None); }
+    let mut select = false;
+    let mut target = String::new();
+    for a in args {
+        let t = a.trim_matches('"');
+        let l = t.to_lowercase();
+        if l == "--desktop" { continue; }
+        // peel combined explorer switches: /e,/root,<path> / /e,/select,<path> / /root,<path> / /select,<path>
+        let mut rest = t;
+        loop {
+            let rl = rest.to_lowercase();
+            if let Some(r) = rl.strip_prefix("/select,") { select = true; rest = &rest[rest.len() - r.len()..]; break; }
+            if let Some(r) = rl.strip_prefix("/root,") { rest = &rest[rest.len() - r.len()..]; break; }
+            if let Some(r) = rl.strip_prefix("/e,") { rest = &rest[rest.len() - r.len()..]; continue; }
+            break;
+        }
+        let rl = rest.to_lowercase();
+        if rl == "/select" || rl == "--select" { select = true; continue; }
+        if rl == "/root" || rl == "/e" || rl == "/n" || rl == "/separate" { continue; }
+        if rl.starts_with('/') && !rl.contains('\\') && !rl.contains(':') { continue; } // an unknown switch
+        target = rest.trim_matches('"').to_string();
+        break;
     }
-    if p == "--bin" { return (PathBuf::from(BIN), None); }
-    let p = PathBuf::from(p.trim_matches('"'));
-    if p.as_os_str().is_empty() { return (PathBuf::from(THISPC), None); }
-    match (p.is_file(), p.parent()) {
+    if target.is_empty() { return (PathBuf::from(THISPC), None); }
+    let p = PathBuf::from(&target);
+    match (select || p.is_file(), p.parent()) {
         (true, Some(d)) => (d.to_path_buf(), p.file_name().map(|n| n.to_string_lossy().into_owned())),
         _ => (p, None),
     }
+}
+
+fn start_target() -> (PathBuf, Option<String>) {
+    parse_start_target(&env::args().skip(1).collect::<Vec<_>>())
 }
 
 fn parse_tab(s: &str) -> Option<(PathBuf, Option<String>)> {
@@ -1005,14 +996,6 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
     }
     if is_bin(dir) { return Some(bin_rows()); }
     if is_thispc(dir) { return Some(thispc_rows()); }
-    if !desk() {
-        if let Some((arc, inner)) = zipx::split_zip(dir) { // inside a .zip: its entries are the rows
-            let mut rows: Vec<Row> = zipx::list_dir(&arc, &inner).ok()?.into_iter().map(|i| Row { name: i.name, dir: i.dir, size: i.size, time: zipx::dos_to_filetime(i.time), icon: -1, thumb: -2, hdr: false }).collect();
-            sort_rows(&mut rows, SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
-            add_headers(&mut rows);
-            return Some(rows);
-        }
-    }
     let mut dirs = vec![dir.clone()];
     if desk() { dirs.extend(sh::desktop_dirs().into_iter().skip(1)); }
     // the desktop shows the Recycle Bin like Explorer's (#219): a row named by its shell address, opened by Explorer
@@ -2675,7 +2658,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 match wp {
                     1 => nav(h, true),
                     2 => nav(h, false),
-                    3 => { let (_, dir, sel) = selected(); properties(&sel.first().cloned().unwrap_or(dir)); }
+                    3 => { let (_, dir, sel) = selected(); properties(h, &sel.first().cloned().unwrap_or(dir)); }
+                    5 => reload(h),
                     _ => if let Some(p) = cur_dir().parent() { load(h, p.to_path_buf()) },
                 }
                 0
@@ -2708,7 +2692,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let text = String::from_utf16_lossy(&buf[..n]);
                     if let Some(q) = text.trim().strip_prefix('?') {
                         if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the bar
-                    } else if p.is_dir() || zipx::split_zip(&p).is_some() { load(h, p); } // also a path inside a .zip
+                    } else if p.is_dir() { load(h, p); }
                 }
                 SetWindowTextW(edit, w(&cur_dir().to_string_lossy()).as_ptr()); // also undoes a bad path / Esc
                 SetFocus(list);
@@ -2759,8 +2743,28 @@ fn bin_wanted() -> bool {
 }
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--open-iso") {
+        // QA/screenshot entry: open the ISO the way a double-click would (ImDisk mount, else 7-Zip)
+        if let Some(iso) = env::args().nth(2) {
+            OPEN_ISO.with(|o| *o.borrow_mut() = Some(PathBuf::from(iso)));
+        }
+    }
+    if env::args().nth(1).as_deref() == Some("--archive-selftest") {
+        let dir = env::args().nth(2).map(PathBuf::from).unwrap_or_else(env::temp_dir);
+        std::process::exit(archive::selftest(&dir));
+    }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|t| !bin && !t.to_lowercase().contains("20d04fe0-3aea-1069-a2d8-08002b30309d")) { // This PC is ours to show
+        if winrust_common::is_pe() {
+            // no native explorer in PE to hand shell addresses to: Control Panel goes to our settings,
+            // anything else is unavailable here (never a dead end through explorer.exe)
+            if t.to_lowercase().contains("21ec2020-3aea-1069-a2d8-08002b30309d") {
+                winrust_common::settings::open("ms-settings:");
+            } else {
+                unsafe { MessageBoxW(ptr::null_mut(), w(t!("Это расположение недоступно в PE.", "This location is not available in PE.", ja: "この場所は PE では利用できません。", pt: "Este local não está disponível no PE.", zh: "此位置在 PE 中不可用。")).as_ptr(), w("MICPE-Shell").as_ptr(), MB_ICONINFORMATION) };
+            }
+            return;
+        }
         // control.exe opens its own window; explorer.exe given a namespace address opens it directly (no folder verb involved)
         // Only the "open" verb of folders is ours: control.exe and explorer.exe <address> both come back here through it
         // (an endless control.exe <-> rust-explorer loop, flickering cursor). The "explore" verb still has Explorer's own
@@ -2827,6 +2831,7 @@ fn main() {
                 }
                 None => { ShowWindow(win, SW_SHOWNORMAL); }
             }
+            if let Some(iso) = OPEN_ISO.with(|o| o.borrow_mut().take()) { open_iso(win, &iso); }
         }
         let mut msg = std::mem::zeroed();
         while GetMessageW(&mut msg, 0 as _, 0, 0) > 0 {
@@ -2844,6 +2849,19 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explorer_style_arguments_open_the_right_place() {
+        let t = |v: &[&str]| super::parse_start_target(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&[r"C:\a\b"]), (std::path::PathBuf::from(r"C:\a\b"), None));
+        assert_eq!(t(&[r"/select,C:\a\b.txt"]), (std::path::PathBuf::from(r"C:\a"), Some("b.txt".into())));
+        assert_eq!(t(&[r"/root,C:\a\b"]), (std::path::PathBuf::from(r"C:\a\b"), None));
+        assert_eq!(t(&[r"/e,C:\a\b"]), (std::path::PathBuf::from(r"C:\a\b"), None));
+        assert_eq!(t(&[r"/e,/root,C:\a\b"]), (std::path::PathBuf::from(r"C:\a\b"), None));
+        assert_eq!(t(&["/select", r"C:\a\b.txt"]), (std::path::PathBuf::from(r"C:\a"), Some("b.txt".into())));
+        assert_eq!(t(&["--bin"]), (std::path::PathBuf::from(super::BIN), None));
+        assert_eq!(t(&[]), (std::path::PathBuf::from(super::THISPC), None));
+    }
+
     #[test]
     fn a_tab_request_names_the_folder_and_the_file() {
         assert_eq!(super::parse_tab("C:\\a\0b.txt"), Some(("C:\\a".into(), Some("b.txt".into()))));
@@ -2920,30 +2938,6 @@ mod tests {
         assert_eq!(super::parse_sort("1 0\n"), Some((1, false)));
         assert_eq!(super::parse_sort("3 1"), Some((3, true)));
         assert!(super::parse_sort("9 1").is_none() && super::parse_sort("").is_none());
-    }
-
-    #[test]
-    fn a_zip_opens_like_a_folder_and_gives_real_files() {
-        let d = std::env::temp_dir().join(format!("rx-zipview-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        fs::write(d.join("f.txt"), "hello").unwrap();
-        let z = d.join("a.zip");
-        let mut w = zipx::Writer::new(fs::File::create(&z).unwrap());
-        w.add_prepared(zipx::prepare("inner/f.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
-        w.add_prepared(zipx::prepare("top.txt".into(), &d.join("f.txt")).unwrap()).unwrap();
-        w.finish().unwrap();
-        let names = |dir: &PathBuf| rows_of(dir).unwrap().into_iter().map(|r| format!("{}{}", r.name, if r.dir { "/" } else { "" })).collect::<Vec<_>>();
-        assert_eq!(names(&z), ["inner/", "top.txt"]); // folders first
-        assert_eq!(names(&z.join("inner")), ["f.txt"]);
-        assert!(rows_of(&d.join("nothing.zip")).is_none());
-        let paths = [z.join("inner").join("f.txt"), z.join("top.txt")];
-        let real = real_paths(&paths).unwrap();
-        assert!(real.iter().all(|p| p.is_file() && fs::read_to_string(p).unwrap() == "hello"), "{real:?}");
-        assert_eq!(real_paths(&[d.join("f.txt")]).unwrap(), [d.join("f.txt")], "ordinary files stay as they are");
-        assert!(zip_names(&[z.join("top.txt"), d.join("f.txt")]).is_none(), "mixed selections are not archive selections");
-        let _ = fs::remove_dir_all(&d);
-        let _ = fs::remove_dir_all(real[0].parent().unwrap());
     }
 
     /// By hand (needs the real shell): `cargo test -p rust-explorer system_zip -- --ignored --nocapture`.

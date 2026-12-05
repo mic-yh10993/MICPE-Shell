@@ -1,0 +1,151 @@
+# MICPE-Shell CI screenshots: run the built components on the Windows runner, capture each surface,
+# and verify hard-call link launches (explorer.exe/taskmgr.exe -> MICPE components) start cleanly.
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class U32 {
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+}
+'@
+[U32]::SetProcessDPIAware() | Out-Null
+
+$shots = Join-Path (Get-Location) 'screenshots'
+New-Item -ItemType Directory -Force $shots | Out-Null
+$log = Join-Path $shots 'link-launch.log'
+"" | Set-Content $log
+
+$install = Join-Path $env:SystemRoot 'System32\MICPE\MICPE-Shell'
+New-Item -ItemType Directory -Force $install | Out-Null
+$exes = @('MICPE-Taskbar.exe','MICPE-Explorer.exe','MICPE-Shell.exe','MICPE-Hotkeys.exe','MICPE-Settings.exe','MICPE-TaskMgr.exe','MICPE-PhotoView.exe')
+foreach ($e in $exes) { Copy-Item "target/release/$e" $install -Force }
+
+# Chinese UI + light theme defaults for the captures
+$cfg = Join-Path $env:ProgramData 'MICPE-Shell'
+New-Item -ItemType Directory -Force $cfg | Out-Null
+Set-Content (Join-Path $cfg 'lang.txt') 'zh'
+
+function Capture([string]$name) {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($b.X, $b.Y, 0, 0, $b.Size)
+  $g.Dispose()
+  $path = Join-Path $shots $name
+  $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  Write-Host "shot $name"
+}
+
+function Wait-Window([string]$class, [int]$timeoutSec = 20) {
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $h = [U32]::FindWindow($class, $null)
+    if ($h -ne [IntPtr]::Zero) { return $h }
+    Start-Sleep -Milliseconds 300
+  }
+  throw "window class $class did not appear"
+}
+
+function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, [bool]$maximize = $false) {
+  $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru
+  try {
+    $h = Wait-Window $class
+    if ($maximize) { [U32]::ShowWindow($h, 3) | Out-Null }
+    [U32]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Seconds 2
+    Capture $shot
+  } finally {
+    if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+    Start-Sleep -Seconds 1
+  }
+}
+
+# File manager: This PC, then the Recycle Bin view in the same window logic
+Shot-App (Join-Path $install 'MICPE-Explorer.exe') @() 'RustExplorer' 'explorer-thispc.png' $true
+Shot-App (Join-Path $install 'MICPE-Explorer.exe') @('--bin') 'RustExplorer' 'explorer-recycle.png' $true
+
+# Settings: personalization page
+Shot-App (Join-Path $install 'MICPE-Settings.exe') @('personal') 'WinRustSettings' 'settings-personal.png' $true
+
+# Photo viewer with sample pictures (Win11 Photos layout: command bar + filmstrip)
+$pics = Join-Path $env:RUNNER_TEMP 'micpe-pics'
+New-Item -ItemType Directory -Force $pics | Out-Null
+foreach ($spec in @(@('sample1.png', 30, 120, 220), @('sample2.png', 220, 90, 40), @('sample3.png', 60, 180, 90))) {
+  $bmp = New-Object System.Drawing.Bitmap 640, 420
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.Clear([System.Drawing.Color]::FromArgb($spec[1], $spec[2], $spec[3]))
+  $g.FillEllipse([System.Drawing.Brushes]::White, 240, 120, 160, 160)
+  $g.Dispose()
+  $bmp.Save((Join-Path $pics $spec[0]), [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+}
+Shot-App (Join-Path $install 'MICPE-PhotoView.exe') @((Join-Path $pics 'sample1.png')) 'MicpePhoto' 'photoview.png' $true
+
+# Archive self-test through the same code the menus call (7-Zip present, then forced absent)
+$selftestDir = Join-Path $env:RUNNER_TEMP 'micpe-selftest'
+New-Item -ItemType Directory -Force $selftestDir | Out-Null
+& (Join-Path $install 'MICPE-Explorer.exe') --archive-selftest $selftestDir | Tee-Object (Join-Path $shots 'archive-selftest.log')
+if ($LASTEXITCODE -ne 0) { throw 'archive selftest failed' }
+$env:MICPE_NO_7Z = '1'
+& (Join-Path $install 'MICPE-Explorer.exe') --archive-selftest $selftestDir | Tee-Object -Append (Join-Path $shots 'archive-selftest.log')
+Remove-Item Env:MICPE_NO_7Z
+if ($LASTEXITCODE -ne 0) { throw 'archive selftest (no 7-Zip) failed' }
+
+# ISO open: build a small ISO with IMAPI2, open it through the explorer double-click path
+$isoDir = Join-Path $env:RUNNER_TEMP 'micpe-iso-src'
+New-Item -ItemType Directory -Force $isoDir | Out-Null
+Set-Content (Join-Path $isoDir 'hello.txt') 'MICPE ISO test'
+$isoPath = Join-Path $env:RUNNER_TEMP 'micpe-test.iso'
+$fsi = New-Object -ComObject IMAPI2FS.MsftFileSystemImage
+$fsi.FileSystemsToCreate = 3
+$fsi.Root.AddTree($isoDir, $false)
+$result = $fsi.CreateResultImage()
+$stream = New-Object -ComObject ADODB.Stream
+$stream.Type = 1
+$stream.Open()
+$stream.Write($result.ImageStream)
+$stream.SaveToFile($isoPath, 2)
+$stream.Close()
+$p = Start-Process -FilePath (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList @('--open-iso', $isoPath) -PassThru
+try {
+  Start-Sleep -Seconds 6
+  Capture 'iso-open.png'
+  Add-Content $log 'PASS ISO open path ran (ImDisk absent on runner: 7-Zip open expected in screenshot)'
+} finally {
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+  Get-Process 7zFM -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+}
+
+# Hard-call links: explorer.exe/taskmgr.exe names pointing at our components must launch cleanly
+$links = Join-Path $env:RUNNER_TEMP 'micpe-links'
+New-Item -ItemType Directory -Force $links | Out-Null
+cmd /c mklink /H "$links\explorer.exe" "$install\MICPE-Explorer.exe" | Out-Null
+cmd /c mklink /H "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null
+if (-not (Test-Path "$links\explorer.exe")) { throw 'explorer link missing' }
+if (-not (Test-Path "$links\taskmgr.exe")) { throw 'taskmgr link missing' }
+Shot-App "$links\explorer.exe" @("/e,/root,$env:SystemRoot") 'RustExplorer' 'link-explorer.png' $true
+Add-Content $log 'PASS explorer.exe link launch (/e,/root) opened RustExplorer window'
+$p = Start-Process -FilePath "$links\taskmgr.exe" -PassThru
+try {
+  Start-Sleep -Seconds 4
+  if ($p.HasExited) { throw "taskmgr link process exited early ($($p.ExitCode))" }
+  Capture 'link-taskmgr.png'
+  Add-Content $log 'PASS taskmgr.exe link launch stayed running'
+} finally {
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+  Start-Sleep -Seconds 1
+}
+
+# Taskbar, Start menu, quick settings, SAS
+Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @() 'topbar' 'taskbar.png'
+Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start') 'topbar_fly' 'start.png'
+Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar_fly' 'quick.png'
+Shot-App (Join-Path $install 'MICPE-Shell.exe') @('--sas-preview') 'MicpeSas' 'sas.png'
+
+Get-ChildItem $shots | ForEach-Object { Write-Host "$($_.Name)`t$($_.Length) bytes" }

@@ -1,13 +1,13 @@
-﻿// rs-shell              run as the user's shell: wallpaper, Run keys + Startup folders, topbar (restarted when it dies),
-//                       explorer.exe as the fallback shell if topbar keeps dying
-// rs-shell --enable     make it THIS user's shell (HKCU Winlogon\Shell; other users and the system are untouched)
-// rs-shell --disable    back to the normal shell (deletes that one value)
-// rs-shell --dry-run    print what it would start, change nothing
-// rs-shell --overlay    run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive. Started at logon by the "rs-overlay" scheduled task (HKCU Run as the fallback).
-// Put it next to MICPE-Taskbar.exe. Recovery from a black screen: Ctrl+Alt+Del -> Task Manager -> run explorer.exe,
-// then `rs-shell --disable`; or sign in as another admin and run `reg delete` on the key printed by --enable.
+// MICPE-Shell.exe   the PE shell supervisor: PECMD starts it in the SYSTEM session (SHEL in PECMD.ini);
+//                   it starts the taskbar, desktop and hotkey helper and restarts the taskbar when it dies.
+//                   It never registers itself as a Winlogon shell and needs no registry state to start.
+// MICPE-Shell.exe --sas       show the security-options screen (also Ctrl+Alt+Del / Ctrl+Shift+Esc / Win+X)
+// MICPE-Shell.exe --dry-run   print what it would start, change nothing
+// MICPE-Shell.exe --overlay   run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive.
+// Put it in %WinDir%\System32\MICPE\MICPE-Shell next to MICPE-Taskbar.exe. Recovery from a black screen:
+// Ctrl+Shift+Esc -> Task Manager, or Win+X -> security options -> restart shell.
 // Also: starts `MICPE-Explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
-// Win+E = file manager (MICPE-Explorer.exe if next to us). Put MICPE-Explorer.exe next to MICPE-Shell.exe.
+// Win+E = file manager (MICPE-Explorer.exe in the component folder).
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
 // StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
@@ -15,7 +15,6 @@ use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr
 use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus}, WindowsAndMessaging::*}}};
 use winrust_common::reg;
 
-const WINLOGON: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const NO_WINDOW: u32 = 0x0800_0000;
 
 /// A Command with null std handles. After FreeConsole() the shell has no valid ones, and spawn() inheriting
@@ -24,11 +23,6 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new(program);
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     c
-}
-
-fn reg(args: &[&str]) -> Option<String> {
-    let o = Command::new("reg").args(args).creation_flags(NO_WINDOW).output().ok()?;
-    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 type Values = [(String, u32, Vec<u8>)];
@@ -101,14 +95,10 @@ fn autostart() -> Vec<String> {
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
-fn dir() -> PathBuf { std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default() }
+fn dir() -> PathBuf { winrust_common::exe_dir() }
 
-/// An exe next to us, else the one the topbar plugin installed (the rust-explorer plugin keeps only its own files in its folder).
-fn find_exe(name: &str) -> PathBuf {
-    let own = dir().join(name);
-    if own.exists() { return own; }
-    PathBuf::from(std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into())).join("topbar").join(name)
-}
+/// A sibling component exe in the real component folder (never resolved through a System32 link).
+fn find_exe(name: &str) -> PathBuf { winrust_common::sibling(name) }
 
 fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
 
@@ -231,7 +221,7 @@ fn hotkey_loop() {
             if m.message == sas_msg || m.message == WM_SAS { show_sas(); continue; }
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle(),
-                Some(2) => { let fm = dir().join("MICPE-Explorer.exe"); let _ = quiet(if fm.exists() { fm } else { "explorer.exe".into() }).spawn(); }
+                Some(2) => { let _ = quiet(find_exe("MICPE-Explorer.exe")).spawn(); }
                 Some(3) => open_task_manager(),
                 _ => { TranslateMessage(&m); DispatchMessageW(&m); }
             }
@@ -406,6 +396,15 @@ fn show_sas() {
     }
 }
 
+/// Standalone SAS screen for screenshots/QA: shows the security card without the supervisor.
+fn sas_preview() {
+    show_sas();
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
+    }
+}
+
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
 fn supervise() {
     let (mut starts, mut since, mut misses, mut dmisses) = (0, Instant::now(), 0, 0);
@@ -423,7 +422,7 @@ fn supervise() {
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing.
                 // In WinPE there is no explorer.exe: then keep supervising instead of leaving a shell-less session.
                 let _ = quiet(find_exe("MICPE-Taskbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                if quiet("explorer.exe").spawn().is_ok() { std::process::exit(0); }
+                if !winrust_common::is_pe() && quiet("explorer.exe").spawn().is_ok() { std::process::exit(0); }
                 log("no explorer.exe to fall back to: keep restarting topbar");
                 starts = 0;
             }
@@ -608,6 +607,7 @@ fn main() {
         [] => { run_shell(); 0 }
         ["--overlay"] => { overlay(); 0 }
         ["--sas"] => { sas_broadcast(); 0 }
+        ["--sas-preview"] => { sas_preview(); 0 }
         ["--dry-run"] => {
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
@@ -615,23 +615,7 @@ fn main() {
             println!("explorer ran this session's autostart: {}", startup_run());
             0
         }
-        ["--enable"] => {
-            let exe = std::env::current_exe().unwrap_or_default();
-            if !find_exe("MICPE-Taskbar.exe").exists() {
-                eprintln!("refusing: MICPE-Taskbar.exe is not next to {} (no bar = no way to launch anything)", exe.display());
-                1
-            } else if reg(&["add", WINLOGON, "/v", "Shell", "/t", "REG_SZ", "/d", &exe.to_string_lossy(), "/f"]).is_some() {
-                println!("done: you get rs-shell instead of explorer at the next sign-in.\nundo: rs-shell --disable   (or: reg delete \"{WINLOGON}\" /v Shell /f)");
-                0
-            } else { eprintln!("reg add failed"); 1 }
-        }
-        ["--disable"] => {
-            // deleting a value that is not there is fine too
-            let _ = reg(&["delete", WINLOGON, "/v", "Shell", "/f"]);
-            println!("done: normal shell at the next sign-in");
-            0
-        }
-        _ => { eprintln!("usage: rs-shell [--enable | --disable | --dry-run]"); 2 }
+        _ => { eprintln!("usage: MICPE-Shell [--overlay | --sas | --dry-run]"); 2 }
     };
     std::process::exit(code);
 }

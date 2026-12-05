@@ -1,4 +1,4 @@
-﻿//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
+//! Code shared by the WinRust programs: the language switch (`t!`, `tf!`, `lang!`, `en!`), the NTFS MFT reader, Win+D.
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
 //! The language of %ProgramData%\MICPE-Shell\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
@@ -36,6 +36,37 @@ pub fn utf8_console() {
     }
 }
 
+/// The PE install folder every component lives in: %WinDir%\System32\MICPE\MICPE-Shell.
+pub fn install_dir() -> PathBuf {
+    let win = std::env::var_os("WinDir").or_else(|| std::env::var_os("SystemRoot")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    win.join(r"System32\MICPE\MICPE-Shell")
+}
+
+/// The folder the components really live in. PECMD links %WinDir%\System32\explorer.exe / taskmgr.exe to our
+/// MICPE-Explorer / MICPE-TaskMgr so hard calls by system name reach us; launched through such a link,
+/// current_exe points into System32, which must not become the sibling/config folder. Canonicalize first
+/// (resolves symlinks), then accept the folder only when it really is the component folder (MICPE-Shell.exe
+/// beside us, or our own MICPE-* name); otherwise fall back to the install folder.
+pub fn exe_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let canon = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let canon = PathBuf::from(canon.to_string_lossy().strip_prefix(r"\\?\").map(str::to_string).unwrap_or_else(|| canon.to_string_lossy().into_owned()));
+    let dir = canon.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let own_name = canon.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if dir.join("MICPE-Shell.exe").is_file() || own_name.starts_with("micpe-") {
+        dir
+    } else {
+        let inst = install_dir();
+        if inst.is_dir() { inst } else { dir }
+    }
+}
+
+/// A sibling component exe: the real component folder first, then the install folder.
+pub fn sibling(name: &str) -> PathBuf {
+    let p = exe_dir().join(name);
+    if p.is_file() { p } else { install_dir().join(name) }
+}
+
 /// Where the shared config files live: %ProgramData%\MICPE-Shell when it can be written (the normal case, also in
 /// WinPE where the shell runs as SYSTEM), else a `config` folder next to the exe, so a read-only or missing
 /// %ProgramData% never loses the settings. Decided once per process.
@@ -52,8 +83,7 @@ pub fn config_dir() -> PathBuf {
                 }
             }
         }
-        let exe = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default();
-        let d = exe.join("config");
+        let d = exe_dir().join("config");
         let _ = std::fs::create_dir_all(&d);
         d
     })
@@ -72,20 +102,18 @@ pub fn is_pe() -> bool {
     reg::exists(r"HKLM\SYSTEM\CurrentControlSet\Control\MiniNT", None)
 }
 
-/// The installed rust-explorer: the copy next to the running exe first (the MICPE layout keeps every exe in
-/// one folder), then the Program Files install.
+/// The installed file manager: the copy in the component folder (the MICPE layout keeps every exe in one folder).
 pub fn file_manager() -> Option<PathBuf> {
-    let next = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("MICPE-Explorer.exe"))).filter(|p| p.is_file());
-    next.or_else(|| std::env::var_os("ProgramFiles").map(|pf| PathBuf::from(pf).join(r"rust-explorer\MICPE-Explorer.exe")).filter(|p| p.is_file()))
+    let p = sibling("MICPE-Explorer.exe");
+    p.is_file().then_some(p)
 }
 
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
-    let _ = match file_manager() {
-        Some(rx) => Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn(),
-        None => Command::new("explorer.exe").raw_arg(format!("/select,\"{path}\"")).spawn(),
-    };
+    if let Some(rx) = file_manager() {
+        let _ = Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn();
+    }
 }
 
 /// The UI languages. The Windows display language by default (English if untranslated); the choice lives in %ProgramData%\MICPE-Shell\lang.txt.

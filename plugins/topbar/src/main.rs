@@ -1,4 +1,4 @@
-﻿// topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
+// topbar: replaces the Windows taskbar with a panel on the chosen screen edge,
 // drawn in the Windows 11 taskbar palette: Start, pinned apps and open windows in the center; tray apps, language, wifi,
 // volume, battery and date/time on the right. `--restore` brings the normal taskbar back (used by uninstall).
 #![windows_subsystem = "windows"]
@@ -1714,7 +1714,7 @@ pub(crate) fn close_bar() {
         use winrust_common::{launch, proc, settings};
         let with = |exe: &str, arg: &str| proc::pids(exe).into_iter().filter(|&p| proc::cmdline(p).is_some_and(|c| c.contains(arg))).collect::<Vec<_>>();
         with("MICPE-Shell.exe", "--overlay").into_iter().for_each(proc::kill); // it restarts a missing bar
-        if find_other("Shell_TrayWnd").is_null() {
+        if !winrust_common::is_pe() && find_other("Shell_TrayWnd").is_null() {
             with("MICPE-Explorer.exe", "--desktop").into_iter().for_each(proc::kill); // Explorer does not become the shell next to it
             settings::mark_autostart_done();
             if !(proc::elevated() && launch::program(r"C:\Windows\explorer.exe")) {
@@ -2901,6 +2901,12 @@ unsafe fn open(path: &[u16]) {
     // cannot receive files dragged in from normal windows (UIPI), and PrtSc / Win+Shift+S (ms-screenclip:) do not work
     // when started elevated. With an argument and no explorer shell running, explorer.exe hands the target to its COM
     // host and does not become a shell or raise a taskbar.
+    if winrust_common::is_pe() {
+        // PE has no native explorer to hand targets to (SYSTEM session: no token split either):
+        // folders land in our file manager through the folder verb, shortcuts/URIs through shell32.
+        ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
+        return;
+    }
     if Command::new("explorer.exe").arg(&p).spawn().is_err() {
         ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&p).as_ptr(), null(), null(), SW_SHOWNORMAL);
     }
@@ -3255,9 +3261,9 @@ unsafe fn start_menu() {
                 open(&wide(if wt.is_some() { "wt.exe" } else { "powershell.exe" }));
             }
             "!run" => run_box(),
-            "!taskmgr" => { let tm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-TaskMgr.exe"))).unwrap_or_default(); let p = if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".to_string() }; open(&wide(&p)); }
+            "!taskmgr" => { let tm = winrust_common::sibling("MICPE-TaskMgr.exe"); let p = if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".to_string() }; open(&wide(&p)); }
             "!sas" => { let msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr()); PostMessageW(HWND_BROADCAST, msg, 0, 0); }
-            "!thispc" => { let fm = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Explorer.exe"))).unwrap_or_default(); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
+            "!thispc" => { let fm = winrust_common::sibling("MICPE-Explorer.exe"); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
             "!desktop" => winrust_common::desktop::toggle(),
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
             "!lock" => quiet(Command::new("rundll32.exe").args(["user32.dll,LockWorkStation"])),
@@ -3817,15 +3823,16 @@ fn main() {
             screenshot();
             return;
         }
-        // `topbar --preview quick|wifi`: one flyout on its own (no bar, no hooks), to look at a style change; the process is closed by hand
+        // `topbar --preview start|quick|wifi|cal`: one flyout on its own (no bar, no hooks), to look at a style change; the process is closed by hand
         if let Some(p) = std::env::args().skip_while(|a| a != "--preview").nth(1) {
             SetProcessDPIAware();
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());
             fly::init(GetModuleHandleW(null()));
+            thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);
-            fly::toggle(if p == "wifi" { fly::Kind::Wifi } else { fly::Kind::Quick });
+            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

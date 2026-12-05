@@ -1,4 +1,4 @@
-﻿//! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
+//! Opens a Settings page (`ms-settings:...`). Settings is a Store app: it opens only while Explorer is the shell (activation
 //! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rust-explorer in place of Explorer:
 //! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
@@ -259,12 +259,9 @@ fn own_page(uri: &str) -> Option<&'static str> {
     }
 }
 
-/// MICPE-Settings.exe where the installer puts it: Program Files is writable by administrators only (a user-writable
-/// folder would let any program swap the exe that Win+I starts).
+/// MICPE-Settings.exe in the component folder (real path, never the System32 link folder).
 fn own_exe() -> Option<std::path::PathBuf> {
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("MICPE-Settings.exe"))).filter(|p| p.is_file());
-    if beside.is_some() { return beside; }
-    let exe = std::path::PathBuf::from(std::env::var_os("ProgramFiles")?).join("MICPE-Shell").join("MICPE-Settings.exe");
+    let exe = crate::sibling("MICPE-Settings.exe");
     exe.is_file().then_some(exe)
 }
 
@@ -274,6 +271,13 @@ pub fn open(uri: &str) {
         if Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
             return;
         }
+    }
+    if crate::is_pe() {
+        // no native Settings/Explorer in PE: unmapped pages land on our display page instead of a dead end
+        if let Some(exe) = own_exe() {
+            let _ = Command::new(exe).arg("display").stdin(Stdio::null()).creation_flags(0x0800_0000).spawn();
+        }
+        return;
     }
     let uri = uri.to_string();
     std::thread::spawn(move || run(&uri)); // shortcut: dies with the host process, which is long-lived (reshell, topbar)
