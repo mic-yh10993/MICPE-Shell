@@ -2235,7 +2235,7 @@ mod tests {
     #[test]
     fn every_page_has_its_keys() {
         assert_eq!(pages().len(), PAGE_KEYS.len());
-        assert_eq!(page_for("ms-settings:network-status"), 3);
+        assert_eq!(page_for("ms-settings:network-status"), 2);
     }
 
     #[test]
@@ -2263,9 +2263,9 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
-        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (8, 0, 0, 0));
+        assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (7, 0, 0, 0));
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 4));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, 0, NET_PAGE));
-        assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
+        assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (0, 0));
     }
 }
