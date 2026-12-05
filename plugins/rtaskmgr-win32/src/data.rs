@@ -475,7 +475,7 @@ impl Data {
         g.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(String::new(), |(n, v)| format!("{n} ({v:.0}%)"))
     }
 
-    /// Подсказки «что сейчас тормозит» по текущим данным.
+    // (hints removed with the Insights page)
 }
 
 /// Последние загрузки Windows и что их замедлило (журнал Diagnostics-Performance).
