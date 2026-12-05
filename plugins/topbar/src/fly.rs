@@ -2002,7 +2002,25 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             DrawIconEx(dc, (rc.left + rc.right - icon_px()) / 2, rc.top + sc(8), ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
                         }
                         SelectObject(dc, f_small);
-                        text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
+                        // a long pinned name wraps to two lines (DrawText will not break CJK by itself)
+                        let avail = rc.right - rc.left - sc(4);
+                        let measure = |s: &str| {
+                            let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                            DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                            tr.right - tr.left
+                        };
+                        if measure(&app.0) <= avail {
+                            text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                        } else {
+                            let chars: Vec<char> = app.0.chars().collect();
+                            let mut split = (chars.len() / 2).max(1);
+                            for n in 1..chars.len() {
+                                if measure(&chars[..n].iter().collect::<String>()) <= avail { split = n; } else { break; }
+                            }
+                            let (l1, l2): (String, String) = (chars[..split].iter().collect(), chars[split..].iter().collect());
+                            text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.top + sc(57) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &l2, RECT { left: rc.left + sc(2), top: rc.top + sc(57), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                        }
                         SelectObject(dc, f_txt);
                     }
                     Act::App(i) => {
