@@ -158,10 +158,14 @@ try {
 }
 
 # Hard-call links: explorer.exe/taskmgr.exe names pointing at our components must launch cleanly
-$links = Join-Path $env:RUNNER_TEMP 'micpe-links'
+# hard links must live on the same volume as the install (C:), not RUNNER_TEMP (D:)
+$links = Join-Path $env:SystemRoot 'Temp\micpe-links'
 New-Item -ItemType Directory -Force $links | Out-Null
+Remove-Item "$links\explorer.exe", "$links\taskmgr.exe" -Force -ErrorAction SilentlyContinue
 cmd /c mklink /H "$links\explorer.exe" "$install\MICPE-Explorer.exe" | Out-Null
+if (-not (Test-Path "$links\explorer.exe")) { cmd /c mklink "$links\explorer.exe" "$install\MICPE-Explorer.exe" | Out-Null }
 cmd /c mklink /H "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null
+if (-not (Test-Path "$links\taskmgr.exe")) { cmd /c mklink "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null }
 if (-not (Test-Path "$links\explorer.exe")) { throw 'explorer link missing' }
 if (-not (Test-Path "$links\taskmgr.exe")) { throw 'taskmgr link missing' }
 Shot-App "$links\explorer.exe" @("/e,/root,$env:SystemRoot") 'RustExplorer' 'link-explorer.png' $true

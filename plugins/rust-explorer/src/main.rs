@@ -952,9 +952,10 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     }
     let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
+    let drive = is_drive_root(&p.to_string_lossy()); // a drive root takes the shell's drive icon, not a folder's
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
-    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
+    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own || drive { 0 } else { SHGFI_USEFILEATTRIBUTES };
     unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
     fi.iIcon
 }

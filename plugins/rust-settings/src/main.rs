@@ -1068,6 +1068,7 @@ unsafe fn paint(hwnd: HWND) {
                 let sel = i == a.page;
                 if sel {
                     shape(mem, r, t.sel, rd(8));
+                    shape(mem, RECT { left: r.left + p(3), top: r.top + p(9), right: r.left + p(6), bottom: r.bottom - p(9) }, t.accent, rd(3));
                 }
                 let (glyph, tile) = ICONS.get(i).copied().unwrap_or(("", t.dim));
                 let s = p(26);

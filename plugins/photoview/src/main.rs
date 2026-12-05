@@ -266,10 +266,13 @@ unsafe fn paint(hwnd: HWND) {
                     bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: timg.w, biHeight: -timg.h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
                     SetStretchBltMode(mem, HALFTONE as _);
                     SetBrushOrgEx(mem, 0, 0, null_mut());
-                    // cover-crop: scale to fill the cell, centered
+                    // cover-crop: scale to fill the cell, centered, clipped so wide thumbs never bleed into neighbours
                     let z = ((r.right - r.left) as f64 / timg.w as f64).max((r.bottom - r.top) as f64 / timg.h as f64);
                     let (dw, dh) = ((timg.w as f64 * z).round() as i32, (timg.h as f64 * z).round() as i32);
+                    let saved = SaveDC(mem);
+                    IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
                     StretchDIBits(mem, r.left + ((r.right - r.left) - dw) / 2, r.top + ((r.bottom - r.top) - dh) / 2, dw, dh, 0, 0, timg.w, timg.h, timg.bgra.as_ptr() as _, &bi, DIB_RGB_COLORS, SRCCOPY);
+                    RestoreDC(mem, saved);
                 } else {
                     fill(&r, pal.hover);
                 }
