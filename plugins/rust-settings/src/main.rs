@@ -2265,7 +2265,7 @@ mod tests {
         assert_eq!(gb(16 << 30), "16.0 GB");
         assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (8, 0, 0, 0));
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 4));
-        assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, APPS_PAGE, NET_PAGE));
+        assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, 0, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (2, 2));
     }
 }

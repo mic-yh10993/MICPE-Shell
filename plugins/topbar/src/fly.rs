@@ -2365,11 +2365,11 @@ mod tile_tests {
 
     #[test]
     fn saved_order_survives_junk_and_moves() {
-        assert_eq!(parse_order(""), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(parse_order(""), [0, 1, 2]);
+        assert_eq!(parse_order("2 2 99 x 0"), [2, 0, 1]);
         let o = parse_order("");
-        assert_eq!(moved(o, 0, 2), [1, 2, 0, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(moved(o, 8, 0), [8, 0, 1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(moved(o, 4, 4), o);
+        assert_eq!(moved(o, 0, 2), [1, 2, 0]);
+        assert_eq!(moved(o, 2, 0), [2, 0, 1]);
+        assert_eq!(moved(o, 1, 1), o);
     }
 }

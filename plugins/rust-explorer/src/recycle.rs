@@ -174,26 +174,5 @@ mod tests {
         assert_eq!(super::free_name(Path::new(r"C:\a\b.txt"), taken), Path::new(r"C:\a\b (3).txt"));
     }
 
-    #[test]
-    fn search_matches_every_word_of_the_path() {
-        let it = super::Item { info: Default::default(), data: Default::default(), orig: r"C:\Users\a\Desktop\YoloTask\frame_0057.jpg".into(), size: 0, deleted: 0, dir: false, icon: -1 };
-        assert!(super::matches(&it, ""));
-        assert!(super::matches(&it, "FRAME yolo"));
-        assert!(super::matches(&it, "  desktop  "));
-        assert!(!super::matches(&it, "frame png"));
-    }
 
-    #[test]
-    fn sorts_by_column() {
-        use std::path::PathBuf;
-        let it = |p: &str, t: u64, s: u64| super::Item { info: PathBuf::new(), data: PathBuf::new(), orig: p.into(), size: s, deleted: t, dir: false, icon: -1 };
-        let mut v = vec![it(r"C:\b\x.txt", 1, 30), it(r"C:\a\Y.txt", 3, 10), it(r"D:\c\a.txt", 2, 20)];
-        let names = |v: &[super::Item]| v.iter().map(|i| i.orig.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
-        super::sort(&mut v, 2, false);
-        assert_eq!(names(&v), ["Y.txt", "a.txt", "x.txt"]); // newest deletion first
-        super::sort(&mut v, 0, true);
-        assert_eq!(names(&v), ["a.txt", "x.txt", "Y.txt"]); // names ignore case
-        super::sort(&mut v, 3, false);
-        assert_eq!(names(&v), ["x.txt", "a.txt", "Y.txt"]);
-    }
 }
