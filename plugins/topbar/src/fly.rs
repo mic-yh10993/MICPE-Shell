@@ -2013,9 +2013,12 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                         } else {
                             let chars: Vec<char> = app.0.chars().collect();
+                            // balanced break: the split whose wider line is narrowest (文件资源 / 管理器, not 文件资源管理 / 器)
                             let mut split = (chars.len() / 2).max(1);
+                            let mut best = i32::MAX;
                             for n in 1..chars.len() {
-                                if measure(&chars[..n].iter().collect::<String>()) <= avail { split = n; } else { break; }
+                                let w = measure(&chars[..n].iter().collect::<String>()).max(measure(&chars[n..].iter().collect::<String>()));
+                                if w < best { best = w; split = n; }
                             }
                             let (l1, l2): (String, String) = (chars[..split].iter().collect(), chars[split..].iter().collect());
                             text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.top + sc(57) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
