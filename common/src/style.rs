@@ -503,7 +503,7 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// The Win11 light background over `r`: a quiet mica-like vertical wash, no decorative pattern.
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
 pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {
-    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use crate::dynapi::gdip::*;
     let ruby = style() == Style::Ruby;
     if !style().light() && !ruby {
         return;
@@ -726,12 +726,12 @@ pub fn set_alttab_per_monitor(on: bool) {
 /// Win11 window dressing: rounded corners and the system backdrop material where DWM offers them.
 /// In WinPE (no composition) both calls simply fail and the window keeps its painted look.
 pub fn win11_chrome(hwnd: isize) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE};
     unsafe {
         let round: u32 = 2; // DWMWCP_ROUND
-        DwmSetWindowAttribute(hwnd as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
+        crate::dynapi::dwm::set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
         let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW
-        DwmSetWindowAttribute(hwnd as _, DWMWA_SYSTEMBACKDROP_TYPE as u32, &backdrop as *const _ as _, 4);
+        crate::dynapi::dwm::set_window_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, &backdrop as *const _ as _, 4);
     }
 }
 

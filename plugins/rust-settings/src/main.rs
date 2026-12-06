@@ -772,7 +772,7 @@ fn pers_meta(row: &Row) -> Option<(&'static str, String, &'static str)> {
         Row::Cycle(_, _, Op::Theme) => Some(("\u{E771}", t!("Светлая, тёмная и контрастные темы", "Light, dark and contrast themes", ja: "ライト、ダーク、コントラスト テーマ", pt: "Temas claro, escuro e de contraste", zh: "浅色、深色和对比度主题").into(), "theme")),
         Row::Cycle(_, _, Op::Accent) => Some(("\u{E790}", t!("Цвет темы, прозрачность, цветовая тема", "Accent colour, transparency effects, colour theme", ja: "テーマの色、透明効果、カラー テーマ", pt: "Cor do tema, transparência, tema de cores", zh: "主题色、透明效果、颜色主题").into(), "accent")),
         Row::Cycle(_, _, Op::UiLang) => Some(("\u{E774}", t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面显示语言").into(), "language")),
-        Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into(), "accent")),
+        Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into(), "accent_custom")),
         Row::Item(_, _, Cmd::Wallpaper) => Some(("\u{E8B9}", t!("Выбрать картинку фона", "Choose a background picture", ja: "背景画像を選ぶ", pt: "Escolher imagem de fundo", zh: "选择桌面背景图片").into(), "wallpaper")),
         _ => None,
     }
@@ -889,7 +889,7 @@ const ICONS: [(&str, u32); 8] = [
 /// Fills `r`; `d` is the corner diameter (0 = square corners). Rounded shapes go through GDI+ for smooth edges;
 /// a GDI+ graphics per call keeps the order with the GDI text in between and follows the DC's clip.
 unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
-    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use winrust_common::dynapi::gdip::*;
     unsafe {
         if r.right <= r.left || r.bottom <= r.top {
             return;
@@ -901,7 +901,7 @@ unsafe fn shape(dc: HDC, r: RECT, color: u32, d: i32) {
             return;
         }
         let mut g = null_mut();
-        if GdipCreateFromHDC(dc, &mut g) != Ok {
+        if GdipCreateFromHDC(dc, &mut g) != 0 {
             return;
         }
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -1017,7 +1017,7 @@ fn max_scroll(rows: usize, ch: i32) -> i32 {
 /// Paints the title bar and border in the style's colours (Windows 11; older Windows ignores the calls and keeps its own).
 unsafe fn frame(hwnd: HWND) {
     let t = theme();
-    let set = |attr: u32, v: u32| unsafe { windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, attr, &v as *const u32 as _, 4) };
+    let set = |attr: u32, v: u32| unsafe { winrust_common::dynapi::dwm::set_window_attribute(hwnd as isize, attr, &v as *const u32 as _, 4) };
     set(20, !winrust_common::style::style().light() as u32); // dark caption buttons, except on the light style
     set(35, t.side); // caption colour: one surface with the sidebar
     set(36, t.fg); // caption text
@@ -2217,9 +2217,9 @@ fn main() {
     }
     audio::init();
     unsafe {
-        let (mut token, mut input): (usize, windows_sys::Win32::Graphics::GdiPlus::GdiplusStartupInput) = (0, std::mem::zeroed());
+        let (mut token, mut input): (usize, winrust_common::dynapi::gdip::GdiplusStartupInput) = (0, std::mem::zeroed());
         input.GdiplusVersion = 1;
-        windows_sys::Win32::Graphics::GdiPlus::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
+        winrust_common::dynapi::gdip::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
         let start = std::env::args().nth(1).map_or(0, |a| page_for(&a));

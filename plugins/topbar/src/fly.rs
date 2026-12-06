@@ -1,6 +1,7 @@
 // Own flyouts instead of the stock Windows ones: Start (search + all apps + power), Wi-Fi, volume, battery
 // (+ brightness), calendar. One popup window; what it shows depends on `Kind`.
 use super::*;
+use winrust_common::dynapi::wlan::{WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanScan, WlanSetInterface, WlanSetProfile};
 use std::sync::Mutex;
 use std::{
     collections::HashMap,
@@ -1923,8 +1924,31 @@ fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
 }
 
+/// The visible fallback glyph for an app whose icon could not be loaded (never a blank tile).
+fn app_glyph(app: &(String, Vec<u16>)) -> &'static str {
+    let path = wstr(&app.1).to_lowercase();
+    let name = app.0.to_lowercase();
+    if path.contains("micpe-explorer.exe") || name.contains("explorer") || name.contains("资源管理器") {
+        "\u{E8B7}" // folder
+    } else if path.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") || name.contains("this pc") || name.contains("此电脑") {
+        "\u{E977}" // this pc
+    } else if path.contains("micpe-settings.exe") || path.starts_with("micpe-settings:") || name.contains("settings") || name.contains("设置") {
+        "\u{E713}" // settings gear
+    } else if path.contains("micpe-taskmgr.exe") || name.contains("task manager") || name.contains("任务管理器") {
+        "\u{E9D9}" // task manager
+    } else if path.contains("cmd.exe") || name.contains("command") || name.contains("命令提示符") {
+        "\u{E756}" // command prompt
+    } else if path.contains("regedit.exe") || name.contains("registry") || name.contains("注册表") {
+        "\u{E70F}" // edit
+    } else if path.contains("micpe-photoview.exe") || name.contains("photo") || name.contains("照片") {
+        "\u{E8B9}" // picture
+    } else {
+        "\u{E71D}" // app
+    }
+}
+
 /// One app tile (pinned grid and custom tabs share it): 32 px icon over a centered name, wrapping to two lines.
-unsafe fn paint_tile(dc: HDC, rc: RECT, app: &(String, Vec<u16>), sel: bool, hot: bool, f_small: HFONT, f_txt: HFONT) {
+unsafe fn paint_tile(dc: HDC, rc: RECT, app: &(String, Vec<u16>), sel: bool, hot: bool, f_small: HFONT, f_txt: HFONT, f_glyph: HFONT) {
     if sel {
         fill(dc, rc, mix(pal().bg, pal().accent, 0.14), sc(8));
     }
@@ -1939,6 +1963,9 @@ unsafe fn paint_tile(dc: HDC, rc: RECT, app: &(String, Vec<u16>), sel: bool, hot
     });
     if !ic.is_null() {
         DrawIconEx(dc, (rc.left + rc.right - px) / 2, rc.top + sc(4), ic, px, px, 0, null_mut(), DI_NORMAL);
+    } else {
+        SelectObject(dc, f_glyph);
+        text(dc, app_glyph(app), RECT { left: rc.left, top: rc.top + sc(4), right: rc.right, bottom: rc.top + sc(4) + px }, pal().accent, DT_CENTER);
     }
     SelectObject(dc, f_small);
     // a long name wraps to two lines (DrawText will not break CJK by itself)
@@ -2490,7 +2517,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::App(i) if q.is_empty() && i < pinned_count().min(f.len()).min(12) => {
                         // a pinned-grid cell: icon over the name, centered
                         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
-                        paint_tile(dc, *rc, app, i == SEL.get() && SEL_FOLDER.get().is_none(), hot(*a), f_small, f_txt);
+                        paint_tile(dc, *rc, app, i == SEL.get() && SEL_FOLDER.get().is_none(), hot(*a), f_small, f_txt, f_glyph);
                     }
                     Act::App(i) | Act::Child(i) => {
                         let ind = if matches!(*a, Act::Child(_)) { sc(24) } else { 0 }; // folder children sit indented
@@ -2518,6 +2545,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         });
                         if !ic.is_null() {
                             DrawIconEx(dc, rc.left + sc(13) + ind, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                        } else {
+                            SelectObject(dc, f_glyph);
+                            text(dc, app_glyph(app), RECT { left: rc.left + sc(13) + ind, top: rc.top, right: rc.left + sc(13) + ind + icon_px(), bottom: rc.bottom }, pal().accent, DT_CENTER);
+                            SelectObject(dc, f_txt);
                         }
                         let apath = wstr(&app.1);
                         // the kind label only earns its place in search results; the all-apps list is all apps
@@ -2529,7 +2560,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     }
                     Act::TabApp(ai) => {
                         let Some(app) = apps.get(ai) else { continue };
-                        paint_tile(dc, *rc, app, SEL_TABAPP.get() == Some(ai), hot(*a), f_small, f_txt);
+                        paint_tile(dc, *rc, app, SEL_TABAPP.get() == Some(ai), hot(*a), f_small, f_txt, f_glyph);
                     }
                     Act::Folder(fi) => {
                         let folders = FOLDERS.lock().unwrap();

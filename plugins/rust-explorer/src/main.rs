@@ -708,24 +708,71 @@ fn set_desktop_spacing(list: HWND) -> bool {
 thread_local! {
     static DESK_IL: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     static DESK_FONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
-    static DESK_ICON_MAP: std::cell::RefCell<std::collections::HashMap<i32, i32>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static DESK_ICON_MAP: std::cell::RefCell<std::collections::HashMap<String, i32>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
-/// Resize an icon from the shell's system list into the desktop's chosen image list.
+/// The desktop image-list index for a row: the icon comes from the PE-reliable HICON chain
+/// (imageres/shell32 resources, validated non-blank), never from the system image list alone —
+/// in PE that list can be blank, which left desktop icons as bare text. The system list is only
+/// a validated fallback, and a shared application icon is the last resort.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn desktop_icon_for(name: &str, path: &Path, system_index: i32) -> i32 {
+    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
+    let key = if name == THISPC {
+        "thispc".to_string()
+    } else if name == BIN || is_bin(path) {
+        if BIN_FULL.load(Relaxed) == 2 { "recycle_full".to_string() } else { "recycle".to_string() }
+    } else {
+        path.to_string_lossy().to_lowercase()
+    };
+    if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&key).copied()) { return index; }
+    let source = if name == THISPC {
+        winrust_common::shell_icon::known("thispc", px)
+    } else if name == BIN || is_bin(path) {
+        winrust_common::shell_icon::known(if BIN_FULL.load(Relaxed) == 2 { "recycle_full" } else { "recycle" }, px)
+    } else {
+        let ic = winrust_common::shell_icon::file(&path.to_string_lossy(), px);
+        if ic != 0 { ic } else if path.is_dir() { winrust_common::shell_icon::known("folder", px) } else { winrust_common::shell_icon::known("app", px) }
+    };
+    let mut index = -1;
+    if source != 0 {
+        index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, source as HICON);
+    }
+    if index < 0 && system_index >= 0 {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        let list = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
+        let icon = ImageList_GetIcon(list as _, system_index, ILD_NORMAL as u32);
+        if !icon.is_null() {
+            if winrust_common::shell_icon::usable(icon as isize, px) {
+                let resized = CopyImage(icon as _, IMAGE_ICON, px, px, 0) as HICON;
+                index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, if resized.is_null() { icon } else { resized });
+                if !resized.is_null() { DestroyIcon(resized); }
+            }
+            DestroyIcon(icon);
+        }
+    }
+    if index < 0 {
+        let fallback = winrust_common::shell_icon::known("app", px);
+        if fallback != 0 {
+            index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, fallback as HICON);
+        }
+    }
+    if index < 0 {
+        let app = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+        if !app.is_null() {
+            index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, app);
+        }
+    }
+    if index >= 0 {
+        DESK_ICON_MAP.with_borrow_mut(|map| { map.insert(key, index); });
+        index
+    } else {
+        I_IMAGENONE
+    }
+}
+
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn desktop_icon(system_index: i32) -> i32 {
-    if system_index < 0 { return I_IMAGENONE; }
-    if let Some(index) = DESK_ICON_MAP.with_borrow(|map| map.get(&system_index).copied()) { return index; }
-    let mut fi: SHFILEINFOW = std::mem::zeroed();
-    let source = SHGetFileInfoW(w("C:\\").as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_LARGEICON);
-    let icon = ImageList_GetIcon(source as _, system_index, ILD_NORMAL as u32);
-    if icon.is_null() { return I_IMAGENONE; }
-    let px = ui::sc((32 * desktop_scale() as i32 + 50) / 100).max(1);
-    let resized = CopyImage(icon as _, IMAGE_ICON, px, px, 0) as HICON;
-    let index = ImageList_ReplaceIcon(DESK_IL.get() as _, -1, if resized.is_null() { icon } else { resized });
-    if !resized.is_null() { DestroyIcon(resized); }
-    DestroyIcon(icon);
-    if index >= 0 { DESK_ICON_MAP.with_borrow_mut(|map| { map.insert(system_index, index); }); }
-    index
+    desktop_icon_for("", Path::new(""), system_index)
 }
 /// Change desktop icons, labels, and grid spacing together. The regular file manager keeps its own scale.
 #[allow(unsafe_op_in_unsafe_fn)]
@@ -2608,8 +2655,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 }
                                 it.iImage = if r.thumb >= 0 { r.thumb } else { I_IMAGENONE };
                             } else if it.mask & LVIF_IMAGE != 0 {
-                                if r.icon < 0 { let p = bin_item_of(&r.name).map(|b| b.orig).unwrap_or_else(|| dir.join(&r.name)); r.icon = icon_of(&p, r.dir); }
-                                it.iImage = if desk() { desktop_icon(r.icon) } else { r.icon };
+                                let p = bin_item_of(&r.name).map(|b| b.orig).unwrap_or_else(|| dir.join(&r.name));
+                                if r.icon < 0 { r.icon = icon_of(&p, r.dir); }
+                                it.iImage = if desk() { desktop_icon_for(&r.name, &p, r.icon) } else { r.icon };
                             }
                         });
                     }
@@ -2998,10 +3046,12 @@ mod tests {
             let list = super::ImageList_Create(27, 27, super::ILC_COLOR32 | super::ILC_MASK, 1, 1);
             assert_ne!(list, 0);
             super::DESK_IL.set(list as isize);
-            let index = super::desktop_icon(0);
+            // This PC must render without the system image list (blank in PE): no system index given
+            let index = super::desktop_icon_for(super::THISPC, std::path::Path::new(super::THISPC), -1);
             assert!(index >= 0);
             let icon = super::ImageList_GetIcon(list, index, super::ILD_NORMAL as u32);
             assert!(!icon.is_null());
+            assert!(winrust_common::shell_icon::usable(icon as isize, 27));
             super::DestroyIcon(icon);
             super::ImageList_Destroy(list);
             super::DESK_IL.set(0);

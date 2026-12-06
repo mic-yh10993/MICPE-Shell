@@ -3,7 +3,7 @@
 use super::*;
 use windows_sys::Win32::{
     Foundation::SIZE,
-    Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties},
+    Graphics::Dwm::{DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE},
 };
 
 /// Card size and spacing before scaling (sc()).
@@ -64,7 +64,26 @@ thread_local! {
 unsafe fn load_card_icon(w: HWND) -> HICON {
     let exe = exe_of(w);
     // Generic hosts represent many unrelated applications; preserve the window's icon.
-    let shell_icon = if exe.is_empty() || is_host(&exe) { null_mut() } else { item_icon(&exe, sc(48)) };
+    let shell_icon = if exe.is_empty() || is_host(&exe) {
+        null_mut()
+    } else {
+        let low = exe.to_lowercase();
+        let own_name = if low.contains("micpe-explorer.exe") {
+            Some("explorer")
+        } else if low.contains("micpe-settings.exe") {
+            Some("settings")
+        } else if low.contains("micpe-taskmgr.exe") {
+            Some("taskmgr")
+        } else if low.contains("micpe-photoview.exe") {
+            Some("photo")
+        } else {
+            None
+        };
+        match own_name {
+            Some(name) => winrust_common::shell_icon::copy(winrust_common::shell_icon::known(name, sc(48)), sc(48)) as HICON,
+            None => item_icon(&exe, sc(48)),
+        }
+    };
     if !shell_icon.is_null() { return shell_icon; }
     let window_icon = icon_of(w);
     if window_icon.is_null() { null_mut() } else { CopyIcon(window_icon) }
@@ -77,11 +96,11 @@ pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT]) -> Vec<
     CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, icons); });
     wins.iter().zip(rects).map(|(&w, r)| {
         let mut id = 0isize;
-        if IsIconic(w) != 0 || DwmRegisterThumbnail(host, w, &mut id) != 0 {
+        if IsIconic(w) != 0 || winrust_common::dynapi::dwm::register_thumbnail(host as isize, w as isize, &mut id) != 0 {
             return 0;
         }
         let mut src = SIZE { cx: 0, cy: 0 };
-        DwmQueryThumbnailSourceSize(id, &mut src);
+        winrust_common::dynapi::dwm::query_thumbnail_source_size(id, &mut src);
         let a = preview_area(r);
         let (aw, ah) = ((a.right - a.left) as f32, (a.bottom - a.top) as f32);
         let k = if src.cx > 0 && src.cy > 0 { (aw / src.cx as f32).min(ah / src.cy as f32).min(1.0) } else { 1.0 };
@@ -95,7 +114,7 @@ pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT]) -> Vec<
             fVisible: 1,
             fSourceClientAreaOnly: 0,
         };
-        DwmUpdateThumbnailProperties(id, &p);
+        winrust_common::dynapi::dwm::update_thumbnail_properties(id, &p);
         id
     }).collect()
 }
@@ -105,7 +124,7 @@ pub(crate) unsafe fn unregister(host: HWND, ids: &mut Vec<isize>) {
         for icon in icons { if !icon.is_null() { DestroyIcon(icon); } }
     }
     ids.drain(..).filter(|&id| id != 0).for_each(|id| {
-        DwmUnregisterThumbnail(id);
+        winrust_common::dynapi::dwm::unregister_thumbnail(id);
     });
 }
 

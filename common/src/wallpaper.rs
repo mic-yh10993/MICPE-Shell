@@ -8,7 +8,8 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// GDI+ decodes any format it knows and saves a BMP (what the desktop paints without explorer's transcoder).
 fn to_bmp(src: &str, dst: &Path) {
-    use windows_sys::{core::GUID, Win32::Graphics::GdiPlus::*};
+    use crate::dynapi::gdip::*;
+    use windows_sys::core::GUID;
     const BMP: GUID = GUID { data1: 0x557C_F400, data2: 0x1A04, data3: 0x11D3, data4: [0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E] }; // image/bmp encoder
     unsafe {
         let (mut token, mut input): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());

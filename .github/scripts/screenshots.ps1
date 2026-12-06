@@ -17,12 +17,23 @@ public static class U32 {
   private delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
   public static IntPtr FindByClass(string cls) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
       var sb = new StringBuilder(256);
       GetClassName(h, sb, sb.Capacity);
       if (sb.ToString() == cls) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static IntPtr FindByTitle(string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(256);
+      GetWindowText(h, sb, sb.Capacity);
+      if (sb.ToString() == title) { found = h; return false; }
       return true;
     }, IntPtr.Zero);
     return found;
@@ -103,6 +114,16 @@ function Wait-Window([string]$class, [int]$timeoutSec = 25) {
   return [IntPtr]::Zero
 }
 
+function Wait-Title([string]$title, [int]$timeoutSec = 25) {
+  $deadline = (Get-Date).AddSeconds($timeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    $h = [U32]::FindByTitle($title)
+    if ($h -ne [IntPtr]::Zero) { return $h }
+    Start-Sleep -Milliseconds 300
+  }
+  return [IntPtr]::Zero
+}
+
 $script:missing = @()
 function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, [bool]$maximize = $false) {
   $errLog = Join-Path $shots ($shot -replace '\.png$', '-stderr.log')
@@ -135,6 +156,27 @@ function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, 
 # File manager: This PC, then the Recycle Bin view in the same window logic
 Shot-App (Join-Path $install 'MICPE-Explorer.exe') @() 'RustExplorer' 'explorer-thispc.png' $true
 Shot-App (Join-Path $install 'MICPE-Explorer.exe') @('--bin') 'RustExplorer' 'explorer-recycle.png' $true
+
+# Desktop icons: This PC / Recycle Bin must show icons, not bare text (the PE blank-icon failure).
+# Our desktop window is titled rs-desktop; raise it over the runner's own desktop for the shot.
+$p = Start-Process -FilePath (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList @('--desktop') -PassThru -RedirectStandardError (Join-Path $shots 'desktop-stderr.log')
+try {
+  $h = Wait-Title 'rs-desktop'
+  if ($h -eq [IntPtr]::Zero) {
+    $state = if ($p.HasExited) { "process exited with code $($p.ExitCode)" } else { "process running, no window" }
+    Add-Content $log "MISSING desktop.png : rs-desktop window did not appear ($state)"
+    $script:missing += 'desktop.png'
+    Capture 'desktop-timeout.png'
+  } else {
+    [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
+    Start-Sleep -Seconds 2
+    Capture 'desktop.png'
+    Add-Content $log 'OK desktop.png'
+  }
+} finally {
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+  Start-Sleep -Seconds 1
+}
 
 # Settings: personalization page
 Shot-App (Join-Path $install 'MICPE-Settings.exe') @('personal') 'WinRustSettings' 'settings-personal.png' $true

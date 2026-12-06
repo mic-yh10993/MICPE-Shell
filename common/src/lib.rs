@@ -11,6 +11,7 @@ use std::{
 };
 
 pub mod desktop;
+pub mod dynapi;
 pub mod eco;
 pub mod fg;
 pub mod launch;

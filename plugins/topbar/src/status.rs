@@ -1,5 +1,6 @@
 //! topbar: status (split out of main.rs; shares its items through `super::*`).
 use super::*;
+use winrust_common::dynapi::wlan::{WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface};
 
 pub(crate) unsafe fn endpoint() -> Option<IAudioEndpointVolume> {
     EP.with_borrow_mut(|e| {

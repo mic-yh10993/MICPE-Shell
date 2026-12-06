@@ -92,9 +92,9 @@ fn hung(pid: u32) -> bool {
 
 /// A window the user can see: visible and not cloaked by the shell (a minimized frame counts too).
 fn seen(h: HWND) -> bool {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED;
     let mut cloaked = 0u32;
-    unsafe { IsWindowVisible(h) != 0 && (IsIconic(h) != 0 || DwmGetWindowAttribute(h, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4) != 0 || cloaked == 0) }
+    unsafe { IsWindowVisible(h) != 0 && (IsIconic(h) != 0 || crate::dynapi::dwm::get_window_attribute(h as isize, DWMWA_CLOAKED as u32, &mut cloaked as *mut u32 as _, 4) != 0 || cloaked == 0) }
 }
 
 /// Whether a Settings process shows a window: its CoreWindow, or the frame that owns it.

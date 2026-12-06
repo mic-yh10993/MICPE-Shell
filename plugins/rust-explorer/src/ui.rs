@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use std::{cell::Cell, collections::HashMap, path::Path};
-use windows_sys::Win32::{Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*}, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
+use windows_sys::Win32::{Graphics::Gdi::*, System::{LibraryLoader::{GetProcAddress, LoadLibraryW}, SystemInformation::GetTickCount64}, UI::Input::KeyboardAndMouse::{GetFocus, TRACKMOUSEEVENT, TME_LEAVE, TrackMouseEvent}};
 
 // The colours come from the WinRust style the topbar gear picks (normal, terminal, dock, tiling): the same palette as the bar.
 pub use winrust_common::style::{pal, ui_face};
@@ -143,7 +143,7 @@ pub fn font(px: i32, weight: i32, face: &str) -> isize {
 /// Dark title bar in the bar's colours, rounded corners.
 pub fn dark_title(h: HWND) {
     unsafe {
-        let set = |attr: u32, v: i32| { DwmSetWindowAttribute(h, attr, &v as *const _ as _, 4); };
+        let set = |attr: u32, v: i32| { winrust_common::dynapi::dwm::set_window_attribute(h as isize, attr, &v as *const _ as _, 4); };
         set(20, !winrust_common::style::style().light() as i32); // immersive dark mode, except on the light style
         set(33, if winrust_common::style::style().square() { 1 } else { 2 }); // round corners, square in the terminal and tiling styles
         set(35, pal().bg as i32); // caption
@@ -262,11 +262,7 @@ fn tile_icon(path: &str, px: i32) -> isize {
     if let Some(ic) = TILE_ICONS.with_borrow(|m| m.get(&(path.to_string(), px)).copied()) {
         return ic;
     }
-    let ic = shell_tile_icon(path, px).unwrap_or_else(|| unsafe {
-        let mut fi: SHFILEINFOW = std::mem::zeroed();
-        SHGetFileInfoW(crate::w(path).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
-        fi.hIcon as isize
-    });
+    let ic = shell_tile_icon(path, px).unwrap_or_else(|| unsafe { winrust_common::shell_icon::file(path, px) });
     TILE_ICONS.with_borrow_mut(|m| m.insert((path.to_string(), px), ic));
     ic
 }
@@ -282,7 +278,8 @@ fn shell_tile_icon(path: &str, px: i32) -> Option<isize> {
     let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
     let ic = unsafe { CreateIconIndirect(&mut ii) };
     unsafe { DeleteObject(mask); DeleteObject(color); }
-    (!ic.is_null()).then_some(ic as isize)
+    let ic = unsafe { winrust_common::shell_icon::accept(ic as isize, px) };
+    (ic != 0).then_some(ic)
 }
 
 /// One tile of the tiles view, painted by hand like the details rows: the shell icon at 48 px on the
@@ -314,12 +311,17 @@ unsafe fn tile_draw(dc: HDC, list: HWND, i: usize, r: &RECT, name: &str, path: &
     if bg != listbg() { fill(dc, pill, bg, sc(10)); }
     let px = sc(48);
     let (ix, iy) = (r.left + sc(14), (r.top + r.bottom - px) / 2);
+    let _ = icon; // the system image-list index is no longer trusted (blank in PE); the HICON chain above is
     let ic = tile_icon(path, px);
+    let ic = if ic != 0 { ic } else { winrust_common::shell_icon::known(if crate::is_drive_root(name) { "drive" } else if is_dir { "folder" } else { "app" }, px) };
     if ic != 0 {
         DrawIconEx(dc, ix, iy, ic as HICON, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
-    } else if icon >= 0 {
-        let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
-        ImageList_DrawEx(himl as _, icon, dc, ix, iy, px, px, CLR_NONE as u32, CLR_NONE as u32, ILD_TRANSPARENT);
+    } else {
+        let f = font(40, 400, winrust_common::style::icon_face()) as HFONT;
+        let of = SelectObject(dc, f);
+        text(dc, if is_dir { "\u{E8B7}" } else { "\u{E71D}" }, rc(ix, iy, ix + px, iy + px), pal().accent, DT_CENTER);
+        SelectObject(dc, of);
+        DeleteObject(f);
     }
     let tx = r.left + sc(14) + px + sc(12);
     let of = SelectObject(dc, f_name as HFONT);
@@ -382,8 +384,9 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let mut st = c.try_borrow_mut().ok()?;
                 let State { dir, rows, .. } = &mut *st;
                 let r = rows.get_mut(i)?;
-                if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                let path = dir.join(&r.name).to_string_lossy().into_owned();
+                let p = crate::bin_item_of(&r.name).map(|b| b.orig).unwrap_or_else(|| dir.join(&r.name));
+                if r.icon < 0 && !r.hdr { r.icon = icon_of(&p, r.dir); }
+                let path = p.to_string_lossy().into_owned();
                 Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr, path))
             });
             let Some((name, is_dir, time, size, icon, hdr, path)) = row else { return CDRF_DODEFAULT as isize };
@@ -425,10 +428,10 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             let ncols = if in_bin { 5 } else { 4 };
             let cw: Vec<i32> = (0..ncols).map(|k| SendMessageW(list, LVM_GETCOLUMNWIDTH, k, 0) as i32).collect();
             let x: Vec<i32> = (0..ncols).map(|k| r.left + cw[..k].iter().sum::<i32>()).collect();
-            let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
-            let (mut iw, mut ih) = (0, 0);
-            ImageList_GetIconSize(himl as _, &mut iw, &mut ih);
-            if icon >= 0 { ImageList_Draw(himl as _, icon, dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, ILD_TRANSPARENT); }
+            let (iw, ih) = (sc(20), sc(20));
+            let ic = winrust_common::shell_icon::file(&path, iw);
+            let ic = if ic != 0 { ic } else { winrust_common::shell_icon::known(if crate::is_drive_root(&name) { "drive" } else if is_dir { "folder" } else { "app" }, iw) };
+            if ic != 0 { DrawIconEx(dc, x[0] + sc(16), (r.top + r.bottom - ih) / 2, ic as HICON, iw, ih, 0, ptr::null_mut(), DI_NORMAL); }
             if FONTS.get().0 == 0 { FONTS.set((font(14, 400, ui_face()), font(13, 400, ui_face()))); }
             let (f_name, f_det) = FONTS.get();
             SetBkMode(dc, TRANSPARENT as i32);
@@ -624,7 +627,7 @@ pub fn place_edit(chrome: HWND) {
 
 /// GDI+ for anti-aliased rounded shapes (started once in main); fill() falls back to plain GDI without it.
 pub fn gdiplus_start() {
-    use windows_sys::Win32::Graphics::GdiPlus::{GdiplusStartup, GdiplusStartupInput};
+    use winrust_common::dynapi::gdip::{GdiplusStartup, GdiplusStartupInput};
     unsafe {
         let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, std::mem::zeroed());
         inp.GdiplusVersion = 1;
@@ -635,7 +638,7 @@ pub fn gdiplus_start() {
 /// Fills `r` (right / bottom exclusive) in `c`; `rad` > 0 rounds the corners (rad = corner diameter), anti-aliased.
 pub(crate) unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
     let rad = if winrust_common::style::style().square() { 0 } else { rad };
-    use windows_sys::Win32::Graphics::GdiPlus::*;
+    use winrust_common::dynapi::gdip::*;
     let (wd, ht) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
     if wd <= 0.0 || ht <= 0.0 { return; }
     let mut g: *mut GpGraphics = ptr::null_mut();

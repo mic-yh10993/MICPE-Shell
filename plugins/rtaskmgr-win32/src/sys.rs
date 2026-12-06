@@ -3,6 +3,7 @@ use std::{collections::HashMap, ptr::null_mut};
 use winapi::um::{
     errhandlingapi::GetLastError,
     handleapi::CloseHandle,
+    libloaderapi::{GetProcAddress, LoadLibraryW},
     processthreadsapi::{GetPriorityClass, OpenProcess, SetPriorityClass},
     winbase::{
         ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetProcessAffinityMask, HIGH_PRIORITY_CLASS,
@@ -263,16 +264,23 @@ pub fn system_dark() -> bool {
     rc == 0 && data == 0
 }
 
-#[link(name = "dwmapi")]
-unsafe extern "system" {
-    fn DwmSetWindowAttribute(h: winapi::shared::windef::HWND, attr: u32, v: *const std::ffi::c_void, size: u32) -> i32;
-}
-
-
-/// Тёмная/светлая рамка и заголовок окна.
+/// Тёмная/светлая рамка и заголовок окна. dwmapi.dll is loaded at runtime: a PE image without
+/// it must still start the task manager (the title bar just keeps its default colours).
 pub fn set_dark_titlebar(h: winapi::shared::windef::HWND, dark: bool) {
-    let v = dark as i32;
-    unsafe { DwmSetWindowAttribute(h, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &v as *const i32 as *const _, 4) };
+    type SetAttr = unsafe extern "system" fn(winapi::shared::windef::HWND, u32, *const std::ffi::c_void, u32) -> i32;
+    static PROC: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let proc = *PROC.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+        if lib.is_null() {
+            return 0;
+        }
+        GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr() as *const i8).map_or(0, |f| f as usize)
+    });
+    if proc != 0 {
+        let v = dark as i32;
+        let set: SetAttr = unsafe { std::mem::transmute(proc) };
+        unsafe { set(h, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &v as *const i32 as *const _, 4) };
+    }
 }
 
 /// Заголовки видимых окон верхнего уровня по PID (без окон-владельцев и без пустых заголовков).

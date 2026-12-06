@@ -25,10 +25,8 @@ pub(crate) unsafe fn screenshot() -> Option<String> {
 /// Saves a screen bitmap as Pictures\Screenshots\Screenshot <date time>.png and puts it on the clipboard (which then owns it).
 /// Returns the file name when either worked.
 pub(crate) unsafe fn save_bitmap(bmp: HBITMAP) -> Option<String> {
-    use windows_sys::Win32::{
-        Graphics::GdiPlus::{GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage},
-        System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-    };
+    use winrust_common::dynapi::gdip::{GdipCreateBitmapFromHBITMAP, GdipDisposeImage, GdipSaveImageToFile, GpBitmap, GpImage};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
     let mut t: SYSTEMTIME = zeroed();
     GetLocalTime(&mut t);
     let name = format!("Screenshot {:04}-{:02}-{:02} {:02}-{:02}-{:02}.png", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);

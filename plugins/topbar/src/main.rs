@@ -19,6 +19,11 @@ use std::{
 extern crate winrust_common;
 use winrust_common as i18n;
 use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
+use winrust_common::dynapi::gdip::{
+    FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
+    GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
+    GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
+};
 mod clip;
 mod hist;
 mod fly;
@@ -45,15 +50,7 @@ use windows::{
 use windows_sys::Win32::{
     Foundation::*,
     Globalization::{GetDateFormatW, GetLocaleInfoW, GetTimeFormatW},
-    Graphics::{
-        Dwm::DwmGetWindowAttribute,
-        Gdi::*,
-        GdiPlus::{
-            FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
-            GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
-            GdipCreatePen1, GdipDeletePen, GdipDrawArc, GdipDrawLine, GdipFillEllipse, GdipSetPenEndCap, GdipSetPenStartCap, GpPen, LineCapRound, UnitPixel,
-        },
-    },
+    Graphics::Gdi::*,
     NetworkManagement::WiFi::*,
     System::{
         LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
@@ -1096,7 +1093,7 @@ unsafe fn exe_of(h: HWND) -> String {
 unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> i32 {
     let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
     let mut cloaked = 0u32; // UWP windows that are suspended / on another desktop are visible but cloaked
-    DwmGetWindowAttribute(h, 14, &mut cloaked as *mut _ as *mut _, 4);
+    winrust_common::dynapi::dwm::get_window_attribute(h as isize, 14, &mut cloaked as *mut _ as *mut _, 4);
     let mut cls = [0u16; 32];
     let n = GetClassNameW(h, cls.as_mut_ptr(), 32) as usize;
     let ours = String::from_utf16_lossy(&cls[..n]) == "topbar";
@@ -1165,7 +1162,9 @@ unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
 
 /// lnk_icon at an explicit size (the Start pinned grid loads 32 px icons of its own, so they stay crisp).
 unsafe fn lnk_icon_px(lnk: &[u16], target: &str, px: i32) -> HICON {
-    // our own components take the original Windows icons (explorer.exe / Settings / Taskmgr.exe), not their flat exe icons
+    // our own components take the original Windows icons from imageres/shell32 resources, never
+    // from explorer.exe/taskmgr.exe (PECMD links those names to our exes in PE) and never from
+    // our own exe resources (generic icons); null means the caller draws its glyph fallback
     let resolved = resolve_cmd(&wstr_of(lnk));
     let low = resolved.to_lowercase();
     let own = if low.contains("micpe-explorer.exe") {
@@ -1182,29 +1181,25 @@ unsafe fn lnk_icon_px(lnk: &[u16], target: &str, px: i32) -> HICON {
         None
     };
     if let Some(name) = own {
-        let ic = winrust_common::shell_icon::known(name, px) as HICON;
-        if !ic.is_null() {
-            return ic;
-        }
+        return winrust_common::shell_icon::copy(winrust_common::shell_icon::known(name, px), px) as HICON;
     }
     let ic = item_icon(&resolved, px);
     if !ic.is_null() {
         return ic;
     }
-    let mut icon: HICON = null_mut();
-    if !target.is_empty() {
-        if px > 24 {
-            ExtractIconExW(wide(target).as_ptr(), 0, &mut icon, null_mut(), 1);
-        } else {
-            ExtractIconExW(wide(target).as_ptr(), 0, null_mut(), &mut icon, 1);
+    let path = if !resolved.is_empty() { resolved.as_str() } else { target };
+    let ic = winrust_common::shell_icon::copy(winrust_common::shell_icon::file(path, px), px) as HICON;
+    if !ic.is_null() {
+        return ic;
+    }
+    if !target.is_empty() && target != path {
+        let ic = winrust_common::shell_icon::copy(winrust_common::shell_icon::file(target, px), px) as HICON;
+        if !ic.is_null() {
+            return ic;
         }
     }
-    if icon.is_null() {
-        let mut sfi: SHFILEINFOW = zeroed();
-        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | if px > 24 { SHGFI_LARGEICON } else { SHGFI_SMALLICON });
-        icon = sfi.hIcon;
-    }
-    icon
+    // last resort: the shortcut's own icon (with its arrow) beats a blank tile
+    winrust_common::shell_icon::copy(winrust_common::shell_icon::file(&wstr_of(lnk), px), px) as HICON
 }
 
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
@@ -1229,7 +1224,8 @@ unsafe fn item_icon(path: &str, px: i32) -> HICON {
     let ic = CreateIconIndirect(&mut ii);
     DeleteObject(mask);
     DeleteObject(color);
-    ic
+    // a blank shell bitmap (PE icon services) must not count as an icon
+    winrust_common::shell_icon::accept(ic as isize, px) as HICON
 }
 
 thread_local! {
@@ -1273,7 +1269,30 @@ unsafe fn win_icon(w: HWND) -> HICON {
         }
         return own(w);
     }
-    let ic = EXE_ICONS.with_borrow_mut(|m| *m.entry(exe.clone()).or_insert_with(|| item_icon(&exe, icon_px())));
+    let ic = EXE_ICONS.with_borrow_mut(|m| {
+        *m.entry(exe.clone()).or_insert_with(|| {
+            // our own windows take the Windows resource icons, not our exe icons
+            let low = exe.to_lowercase();
+            let own_name = if low.contains("micpe-explorer.exe") {
+                Some("explorer")
+            } else if low.contains("micpe-settings.exe") {
+                Some("settings")
+            } else if low.contains("micpe-taskmgr.exe") {
+                Some("taskmgr")
+            } else if low.contains("micpe-photoview.exe") {
+                Some("photo")
+            } else {
+                None
+            };
+            if let Some(name) = own_name {
+                let ic = winrust_common::shell_icon::copy(winrust_common::shell_icon::known(name, icon_px()), icon_px()) as HICON;
+                if !ic.is_null() {
+                    return ic;
+                }
+            }
+            item_icon(&exe, icon_px())
+        })
+    });
     if ic.is_null() { own(w) } else { ic }
 }
 
@@ -3388,7 +3407,7 @@ unsafe fn edge_snap(w: HWND) -> bool {
 /// The window's visible frame (without the invisible resize borders Windows 10/11 add around it).
 unsafe fn frame(w: HWND) -> RECT {
     let mut r: RECT = zeroed();
-    if DwmGetWindowAttribute(w, 9, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) != 0 {
+    if winrust_common::dynapi::dwm::get_window_attribute(w as isize, 9, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) != 0 {
         GetWindowRect(w, &mut r); // DWMWA_EXTENDED_FRAME_BOUNDS failed
     }
     r
