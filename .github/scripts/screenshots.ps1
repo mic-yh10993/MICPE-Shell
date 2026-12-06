@@ -39,6 +39,14 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  public static void MinimizeByClass(string cls) {
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(256);
+      GetClassName(h, sb, sb.Capacity);
+      if (sb.ToString() == cls) { ShowWindow(h, 6); } // SW_MINIMIZE: keep runner terminals out of desktop/taskbar shots
+      return true;
+    }, IntPtr.Zero);
+  }
   public static void SaveStream(object stream, string path) {
     var s = (IStream)stream;
     using (var fs = File.Create(path)) {
@@ -170,6 +178,8 @@ try {
     $script:missing += 'desktop.png'
     Capture 'desktop-timeout.png'
   } else {
+    [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
+    [U32]::MinimizeByClass('ConsoleWindowClass')
     [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
     Start-Sleep -Seconds 2
     Capture 'desktop.png'
@@ -274,6 +284,8 @@ foreach ($n in 2..12) { $tabsText += "[Tab{0:d2}]`r`n$progDir\Notepad.lnk`r`n" -
 Set-Content (Join-Path $tabCfg 'topbar-tabs.txt') $tabsText -Encoding UTF8
 
 # Taskbar, Start menu, quick settings, task manager (Ctrl+Alt+Del opens it directly; no security-options screen)
+[U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
+[U32]::MinimizeByClass('ConsoleWindowClass')
 Shot-App $shell @('--component','taskbar') 'topbar' 'taskbar.png'
 Shot-App $shell @('--component','taskbar','--preview','start') 'topbar_fly' 'start.png'
 Shot-App $shell @('--component','taskbar','--preview','start-folder') 'topbar_fly' 'start-folder.png'
