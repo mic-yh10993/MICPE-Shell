@@ -286,7 +286,7 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
         let shell32 = sys32("shell32.dll");
         let ic = match name {
             "explorer" => first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))),
-            "thispc" => first(shget_icon("shell:MyComputerFolder", px), first(dll(&imageres, -109, px), first(dll(&shell32, 15, px), stock(SIID_DESKTOPPC as u32, px)))),
+            "thispc" => first(shget_icon("shell:MyComputerFolder", px, false), first(dll(&imageres, -109, px), first(dll(&shell32, 15, px), stock(SIID_DESKTOPPC as u32, px)))),
             "settings" => first(dll(&imageres, -27, px), first(dll(&sys32("control.exe"), 0, px), stock(SIID_SETTINGS as u32, px))),
             "taskmgr" => match taskmgr_native() {
                 Some(native) => first(dll(&native, 0, px), stock(SIID_APPLICATION as u32, px)),
