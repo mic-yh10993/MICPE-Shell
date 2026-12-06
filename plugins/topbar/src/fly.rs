@@ -37,6 +37,9 @@ enum Act {
     App(usize), // index into the filtered list
     Child(usize), // an app inside an expanded all-apps folder (filtered index, indented)
     Folder(usize), // an all-apps folder row: click expands / collapses it
+    Tab(usize), // a Start tab: 0 pinned home, 1 all apps, 2+ custom tabs
+    TabNew, // the + button: create a custom tab
+    TabApp(usize), // an app tile inside a custom tab (APPS index)
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -97,10 +100,12 @@ fn phy_name(t: i32) -> &'static str {
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
 static FOLDERS: Mutex<Vec<(String, Vec<usize>)>> = Mutex::new(Vec::new()); // Start Menu Programs folders: (name, app indices), ProgramData + APPDATA merged
 pub static PREVIEW_EXPAND_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview start-folder`: first folder open, for screenshots
+pub static PREVIEW_TAB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX); // `--preview start-tab`: this tab active
+static TABS: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new()); // custom Start tabs: (name, item paths)
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
-const ROWS: usize = 13;
-const LIST_Y: i32 = 64; // the app list starts under the search field
+const ROWS: usize = 12;
+const LIST_Y: i32 = 96; // the app list starts under the search field and the tab bar
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -121,6 +126,9 @@ thread_local! {
     static EXPANDED: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new()); // all-apps folders currently open
     static SEL_FOLDER: Cell<Option<usize>> = const { Cell::new(None) }; // keyboard selection on a folder row
     static SELPOS: Cell<usize> = const { Cell::new(0) }; // keyboard position over grid cells + all-apps rows
+    static ACTIVE_TAB: Cell<usize> = const { Cell::new(0) }; // 0 pinned home, 1 all apps, 2+ custom
+    static RENAME: RefCell<Option<(usize, String)>> = RefCell::new(None); // inline tab rename: (custom index, buffer)
+    static SEL_TABAPP: Cell<Option<usize>> = const { Cell::new(None) }; // keyboard-selected app inside a custom tab
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
@@ -423,6 +431,147 @@ pub fn start_toggle(path: &str) {
     let _ = std::fs::write(pin_file(), p.join("\n"));
 }
 
+// ---------- custom Start tabs ----------
+
+fn tabs_file() -> PathBuf {
+    appdata_file("topbar-tabs.txt")
+}
+
+/// Tabs file format: a [name] line per tab, then one item path per line. Pure, so it is unit-tested.
+fn parse_tabs(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim();
+            if !name.is_empty() {
+                out.push((name.to_string(), Vec::new()));
+            }
+        } else if let Some((_, items)) = out.last_mut() {
+            items.push(line.to_string());
+        }
+    }
+    out
+}
+
+fn serialize_tabs(tabs: &[(String, Vec<String>)]) -> String {
+    tabs.iter().map(|(n, items)| format!("[{n}]\n{}", items.join("\n"))).collect::<Vec<_>>().join("\n")
+}
+
+fn tabs_create(tabs: &mut Vec<(String, Vec<String>)>, base: &str) -> usize {
+    let mut name = base.to_string();
+    let mut k = 2;
+    while tabs.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+        name = format!("{base}{k}");
+        k += 1;
+    }
+    tabs.push((name, Vec::new()));
+    tabs.len() - 1
+}
+
+fn tabs_add(tabs: &mut Vec<(String, Vec<String>)>, ci: usize, path: &str) -> bool {
+    let Some((_, items)) = tabs.get_mut(ci) else { return false };
+    if items.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        return false;
+    }
+    items.push(path.to_string());
+    true
+}
+
+fn tabs_remove(tabs: &mut Vec<(String, Vec<String>)>, ci: usize, path: &str) -> bool {
+    let Some((_, items)) = tabs.get_mut(ci) else { return false };
+    let before = items.len();
+    items.retain(|p| !p.eq_ignore_ascii_case(path));
+    items.len() != before
+}
+
+fn tabs_rename(tabs: &mut Vec<(String, Vec<String>)>, ci: usize, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let Some((n, _)) = tabs.get_mut(ci) else { return false };
+    *n = name.to_string();
+    true
+}
+
+fn tabs_delete(tabs: &mut Vec<(String, Vec<String>)>, ci: usize) -> bool {
+    if ci >= tabs.len() {
+        return false;
+    }
+    tabs.remove(ci);
+    true
+}
+
+fn tabs_load() {
+    *TABS.lock().unwrap() = std::fs::read_to_string(tabs_file()).map(|t| parse_tabs(&t)).unwrap_or_default();
+}
+
+fn tabs_save() {
+    let text = serialize_tabs(&TABS.lock().unwrap());
+    let _ = std::fs::write(tabs_file(), text);
+}
+
+fn active_tab() -> usize {
+    let p = PREVIEW_TAB.load(Relaxed);
+    if p != usize::MAX { p } else { ACTIVE_TAB.get() }
+}
+
+fn tab_labels() -> Vec<String> {
+    let mut v = vec![
+        t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定").to_string(),
+        t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "全部应用").to_string(),
+    ];
+    v.extend(TABS.lock().unwrap().iter().map(|(n, _)| n.clone()));
+    v
+}
+
+fn tab_w(label: &str) -> i32 {
+    24 + label.chars().map(|c| if (c as u32) > 0x2E7F { 13 } else { 7 }).sum::<i32>()
+}
+
+/// The tab bar under the search field: built-in tabs, custom tabs, then the + button.
+fn tab_rects() -> Vec<(RECT, Act)> {
+    let mut v = Vec::new();
+    let mut x = 20;
+    for (i, label) in tab_labels().iter().enumerate() {
+        let w = tab_w(label);
+        if x + w > 520 {
+            break;
+        }
+        v.push((r(x, 60, x + w, 88), Act::Tab(i)));
+        x += w + 6;
+    }
+    v.push((r(x, 60, x + 28, 88), Act::TabNew));
+    v
+}
+
+/// APPS indices of a custom tab's items; a target that no longer exists is skipped, never a crash.
+fn tab_apps(ci: usize) -> Vec<usize> {
+    let paths: Vec<String> = TABS.lock().unwrap().get(ci).map(|(_, items)| items.clone()).unwrap_or_default();
+    let mut apps = APPS.lock().unwrap();
+    paths
+        .iter()
+        .filter_map(|p| {
+            let w = wide(p);
+            if let Some(ai) = apps.iter().position(|a| a.1 == w) {
+                return Some(ai);
+            }
+            let ok = p.starts_with("shell:") || p.starts_with("::{") || std::path::Path::new(p).is_file();
+            if !ok {
+                return None;
+            }
+            let stem = std::path::Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_string();
+            let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+            apps.push((name, w));
+            Some(apps.len() - 1)
+        })
+        .collect()
+}
+
 fn filtered() -> Vec<usize> {
     let q = QUERY.with_borrow(|q| q.to_lowercase());
     let mut apps = APPS.lock().unwrap();
@@ -496,10 +645,19 @@ fn merge_rows(apps: &[(String, usize)], folders: &[(String, Vec<usize>)], expand
     out
 }
 
-/// The all-apps rows as they stand: top-level apps (not pinned, not in a folder) and folders, A-Z.
+/// The all-apps rows as they stand: top-level apps (not in a folder) and folders, A-Z.
+/// The pinned home hides pinned apps from the list (they are in the grid); the all-apps tab shows all.
 fn start_rows() -> Vec<StartRow> {
+    start_rows_impl(false)
+}
+
+fn start_rows_all() -> Vec<StartRow> {
+    start_rows_impl(true)
+}
+
+fn start_rows_impl(include_pinned: bool) -> Vec<StartRow> {
     let f = filtered();
-    let pc = pinned_count().min(f.len());
+    let pc = if include_pinned { 0 } else { pinned_count().min(f.len()) };
     let apps = APPS.lock().unwrap();
     let folders = FOLDERS.lock().unwrap();
     let inv: HashMap<usize, usize> = f.iter().enumerate().map(|(fi, &ai)| (ai, fi)).collect();
@@ -939,7 +1097,17 @@ fn pinned_count() -> usize {
 /// Top of the all-apps list under the pinned grid (logical px).
 fn start_list_top(pc: usize) -> i32 {
     let rows = (pc.min(12) + 5) / 6;
-    92 + rows as i32 * 78 + 32
+    120 + rows as i32 * 78 + 32
+}
+
+/// Rows of the full-height all-apps list (tab 1) that fit above the footer.
+fn all_list_cap(h: i32) -> usize {
+    ((h - 64 - LIST_Y) / 40).max(0) as usize
+}
+
+/// Tile rows of a custom tab that fit above the footer.
+fn tab_grid_cap(h: i32) -> usize {
+    ((h - 64 - LIST_Y) / 78).max(0) as usize
 }
 
 fn start_list_cap(pc: usize, h: i32) -> usize {
@@ -948,11 +1116,17 @@ fn start_list_cap(pc: usize, h: i32) -> usize {
 
 /// How far the Start list may scroll in its current mode.
 fn start_max_scroll() -> usize {
-    if QUERY.with_borrow(|q| q.is_empty()) {
-        let pc = pinned_count().min(filtered().len());
-        start_rows().len().saturating_sub(start_list_cap(pc, size(Kind::Start).1))
-    } else {
-        filtered().len().saturating_sub(ROWS)
+    if QUERY.with_borrow(|q| !q.is_empty()) {
+        return filtered().len().saturating_sub(ROWS);
+    }
+    let h = size(Kind::Start).1;
+    match active_tab() {
+        0 => {
+            let pc = pinned_count().min(filtered().len());
+            start_rows().len().saturating_sub(start_list_cap(pc, h))
+        }
+        1 => start_rows_all().len().saturating_sub(all_list_cap(h)),
+        t => tab_apps(t - 2).len().div_ceil(6).saturating_sub(tab_grid_cap(h)),
     }
 }
 
@@ -1001,26 +1175,55 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
         Kind::Start => {
             let f = filtered();
             let mut v: Vec<_> = vec![];
+            v.extend(tab_rects());
             if QUERY.with_borrow(|q| q.is_empty()) {
-                // Win11 layout: the pinned grid on top, the alphabetical all-apps list below it
-                let pc = pinned_count().min(f.len());
-                let shown = pc.min(12);
-                for i in 0..shown {
-                    let (cx, cy) = (20 + 88 * (i % 6) as i32, 92 + 78 * (i / 6) as i32);
-                    v.push((r(cx, cy, cx + 80, cy + 72), Act::App(i)));
+                match active_tab() {
+                    0 => {
+                        // Win11 layout: the pinned grid on top, the alphabetical all-apps list below it
+                        let pc = pinned_count().min(f.len());
+                        let shown = pc.min(12);
+                        for i in 0..shown {
+                            let (cx, cy) = (20 + 88 * (i % 6) as i32, 120 + 78 * (i / 6) as i32);
+                            v.push((r(cx, cy, cx + 80, cy + 72), Act::App(i)));
+                        }
+                        let top = start_list_top(pc);
+                        let cap = start_list_cap(pc, h);
+                        let rows = start_rows();
+                        let s = SCROLL.get().min(rows.len().saturating_sub(cap));
+                        v.extend(rows.iter().skip(s).take(cap).enumerate().map(|(j, row)| {
+                            let act = match row {
+                                StartRow::App(i) => Act::App(*i),
+                                StartRow::Child(i) => Act::Child(*i),
+                                StartRow::Folder(fi) => Act::Folder(*fi),
+                            };
+                            (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), act)
+                        }));
+                    }
+                    1 => {
+                        // the all-apps tab: the full-height list, folders expandable, pinned apps included
+                        let cap = all_list_cap(h);
+                        let rows = start_rows_all();
+                        let s = SCROLL.get().min(rows.len().saturating_sub(cap));
+                        v.extend(rows.iter().skip(s).take(cap).enumerate().map(|(j, row)| {
+                            let act = match row {
+                                StartRow::App(i) => Act::App(*i),
+                                StartRow::Child(i) => Act::Child(*i),
+                                StartRow::Folder(fi) => Act::Folder(*fi),
+                            };
+                            (r(12, LIST_Y + 40 * j as i32, w - 12, LIST_Y + 40 * (j as i32 + 1)), act)
+                        }));
+                    }
+                    t => {
+                        // a custom tab: its apps as a tile grid at the pinned size, scrolled by rows
+                        let items = tab_apps(t - 2);
+                        let cap = tab_grid_cap(h);
+                        let s = SCROLL.get().min(items.len().div_ceil(6).saturating_sub(cap));
+                        v.extend(items.iter().skip(s * 6).take(cap * 6).enumerate().map(|(j, &ai)| {
+                            let (cx, cy) = (20 + 88 * (j % 6) as i32, LIST_Y + 78 * (j / 6) as i32);
+                            (r(cx, cy, cx + 80, cy + 72), Act::TabApp(ai))
+                        }));
+                    }
                 }
-                let top = start_list_top(pc);
-                let cap = start_list_cap(pc, h);
-                let rows = start_rows();
-                let s = SCROLL.get().min(rows.len().saturating_sub(cap));
-                v.extend(rows.iter().skip(s).take(cap).enumerate().map(|(j, row)| {
-                    let act = match row {
-                        StartRow::App(i) => Act::App(*i),
-                        StartRow::Child(i) => Act::Child(*i),
-                        StartRow::Folder(fi) => Act::Folder(*fi),
-                    };
-                    (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), act)
-                }));
             } else {
                 let s = SCROLL.get();
                 v.extend((0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))));
@@ -1041,6 +1244,7 @@ fn act_at(k: Kind, x: i32, y: i32) -> Option<(RECT, Act)> {
 
 pub fn init(hi: HINSTANCE) {
     pinned_load();
+    tabs_load();
     unsafe {
         let class = wide("topbar_fly");
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi, hCursor: LoadCursorW(null_mut(), IDC_ARROW), lpszClassName: class.as_ptr(), ..zeroed() };
@@ -1345,7 +1549,13 @@ unsafe fn wifi_radio_wlan(on: bool) {
 
 /// Starts the i-th app of the filtered Start list and counts the launch (search ranks by it). false = no such row.
 unsafe fn launch(i: usize) -> bool {
-    let Some(app) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).cloned()) else { return false };
+    let Some(ai) = filtered().get(i).copied() else { return false };
+    launch_app(ai)
+}
+
+/// Starts APPS[ai] (a custom tab's tile names its app directly). false = no such app.
+unsafe fn launch_app(ai: usize) -> bool {
+    let Some(app) = APPS.lock().unwrap().get(ai).cloned() else { return false };
     let path = wstr(&app.1);
     if let Some(page) = path.strip_prefix("micpe-settings:") {
         winrust_common::settings::open(&format!("ms-settings:{page}"));
@@ -1366,7 +1576,13 @@ unsafe fn launch(i: usize) -> bool {
 
 /// Right-click menu of a Start app: open, open as administrator, show the shortcut's folder.
 unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
-    let Some(lnk) = filtered().get(i).and_then(|&ai| APPS.lock().unwrap().get(ai).map(|a| a.1.clone())) else { return };
+    let Some(ai) = filtered().get(i).copied() else { return };
+    app_menu_app(hw, ai, x, y, None)
+}
+
+/// The same menu for APPS[ai]; `in_tab` adds "remove from this tab" for a custom tab's own tiles.
+unsafe fn app_menu_app(hw: HWND, ai: usize, x: i32, y: i32, in_tab: Option<usize>) {
+    let Some(lnk) = APPS.lock().unwrap().get(ai).map(|a| a.1.clone()) else { return };
     let m = CreatePopupMenu();
     let path = wstr(&lnk);
     let file = !path.starts_with("shell:") && !path.starts_with("::{"); // Store apps and namespace addresses have no file to run elevated or to show in a folder
@@ -1382,12 +1598,22 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
             AppendMenuW(m, MF_STRING, id, wide(label).as_ptr());
         }
     }
+    // "Add to tab": every custom tab, plus creating one on the spot
+    let sub = CreatePopupMenu();
+    for (ci, (name, _)) in TABS.lock().unwrap().iter().enumerate() {
+        AppendMenuW(sub, MF_STRING, 100 + ci, wide(name).as_ptr());
+    }
+    AppendMenuW(sub, MF_STRING, 99, wide(t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova guia", zh: "新建标签")).as_ptr());
+    AppendMenuW(m, MF_POPUP, sub as usize, wide(t!("Добавить на вкладку", "Add to tab", ja: "タブに追加", pt: "Adicionar à guia", zh: "添加到标签")).as_ptr());
+    if in_tab.is_some() {
+        AppendMenuW(m, MF_STRING, 5, wide(t!("Убрать с этой вкладки", "Remove from this tab", ja: "このタブから削除", pt: "Remover desta guia", zh: "从此标签移除")).as_ptr());
+    }
     let mut pt = POINT { x, y };
     ClientToScreen(hw, &mut pt);
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
     DestroyMenu(m);
     match cmd {
-        1 => _ = launch(i),
+        1 => _ = launch_app(ai),
         2 => {
             ShellExecuteW(null_mut(), wide("runas").as_ptr(), lnk.as_ptr(), null(), null(), SW_SHOWNORMAL);
         }
@@ -1399,9 +1625,53 @@ unsafe fn app_menu(hw: HWND, i: usize, x: i32, y: i32) {
             start_toggle(&path);
             return; // stay open, the list just changed
         }
+        5 => {
+            if let Some(ci) = in_tab {
+                tabs_remove(&mut TABS.lock().unwrap(), ci, &path);
+                tabs_save();
+            }
+            return;
+        }
+        99 => {
+            let ci = tabs_create(&mut TABS.lock().unwrap(), t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova guia", zh: "新标签"));
+            tabs_add(&mut TABS.lock().unwrap(), ci, &path);
+            tabs_save();
+            ACTIVE_TAB.set(ci + 2);
+            SCROLL.set(0);
+            return;
+        }
+        c if c >= 100 => {
+            tabs_add(&mut TABS.lock().unwrap(), c as usize - 100, &path);
+            tabs_save();
+            return;
+        }
         _ => return,
     }
     close();
+}
+
+/// Right-click menu of a custom tab: rename (inline, in the search field) or delete.
+unsafe fn tab_menu(hw: HWND, ci: usize, x: i32, y: i32) {
+    let Some(name) = TABS.lock().unwrap().get(ci).map(|(n, _)| n.clone()) else { return };
+    let m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, wide(t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名")).as_ptr());
+    AppendMenuW(m, MF_STRING, 2, wide(t!("Удалить вкладку", "Delete tab", ja: "タブを削除", pt: "Excluir guia", zh: "删除标签")).as_ptr());
+    let mut pt = POINT { x, y };
+    ClientToScreen(hw, &mut pt);
+    let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hw, null());
+    DestroyMenu(m);
+    match cmd {
+        1 => RENAME.set(Some((ci, name))),
+        2 => {
+            tabs_delete(&mut TABS.lock().unwrap(), ci);
+            tabs_save();
+            if active_tab() >= 2 {
+                ACTIVE_TAB.set(0);
+            }
+            SCROLL.set(0);
+        }
+        _ => {}
+    }
 }
 
 unsafe fn run_act(a: Act, rect: RECT, x: i32) {
@@ -1518,6 +1788,23 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 close();
             }
         }
+        Act::Tab(t) => {
+            ACTIVE_TAB.set(t);
+            SCROLL.set(0); SELPOS.set(0); SEL_FOLDER.set(None); SEL_TABAPP.set(None);
+            RENAME.set(None);
+        }
+        Act::TabNew => {
+            let ci = tabs_create(&mut TABS.lock().unwrap(), t!("Новая вкладка", "New tab", ja: "新しいタブ", pt: "Nova guia", zh: "新标签"));
+            tabs_save();
+            ACTIVE_TAB.set(ci + 2);
+            SCROLL.set(0);
+            RENAME.set(Some((ci, TABS.lock().unwrap()[ci].0.clone()))); // name it right away
+        }
+        Act::TabApp(ai) => {
+            if launch_app(ai) {
+                close();
+            }
+        }
         Act::Folder(fi) => {
             // a folder row never launches: it opens / closes in place, like the official menu
             EXPANDED.with_borrow_mut(|s| {
@@ -1609,6 +1896,49 @@ unsafe fn surface(dc: HDC, rc: RECT, base: u32, rad: i32) {
 
 fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
+}
+
+/// One app tile (pinned grid and custom tabs share it): 32 px icon over a centered name, wrapping to two lines.
+unsafe fn paint_tile(dc: HDC, rc: RECT, app: &(String, Vec<u16>), sel: bool, hot: bool, f_small: HFONT, f_txt: HFONT) {
+    if sel {
+        fill(dc, rc, mix(pal().bg, pal().accent, 0.14), sc(8));
+    }
+    glow(dc, rc.top * 4096 + rc.left + 1_000_000, hot, rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+    // the tiles load their own 32 px icons (Win11's tile size), not the taskbar's small ones
+    let px = sc(32);
+    let ic = PIN_ICONS.with_borrow_mut(|m| {
+        *m.entry(app.1.clone()).or_insert_with(|| {
+            let t = lnk_target(&app.1);
+            lnk_icon_px(&app.1, &t, px)
+        })
+    });
+    if !ic.is_null() {
+        DrawIconEx(dc, (rc.left + rc.right - px) / 2, rc.top + sc(4), ic, px, px, 0, null_mut(), DI_NORMAL);
+    }
+    SelectObject(dc, f_small);
+    // a long name wraps to two lines (DrawText will not break CJK by itself)
+    let avail = rc.right - rc.left - sc(4);
+    let measure = |s: &str| {
+        let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+        tr.right - tr.left
+    };
+    if measure(&app.0) <= avail {
+        text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+    } else {
+        let chars: Vec<char> = app.0.chars().collect();
+        // balanced break: the split whose wider line is narrowest (文件资源 / 管理器, not 文件资源管理 / 器)
+        let mut split = (chars.len() / 2).max(1);
+        let mut best = i32::MAX;
+        for n in 1..chars.len() {
+            let w = measure(&chars[..n].iter().collect::<String>()).max(measure(&chars[n..].iter().collect::<String>()));
+            if w < best { best = w; split = n; }
+        }
+        let (l1, l2): (String, String) = (chars[..split].iter().collect(), chars[split..].iter().collect());
+        text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(40), right: rc.right - sc(2), bottom: rc.top + sc(55) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+        text(dc, &l2, RECT { left: rc.left + sc(2), top: rc.top + sc(55), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+    }
+    SelectObject(dc, f_txt);
 }
 
 unsafe fn paint(hw: HWND, k: Kind) {
@@ -2036,9 +2366,11 @@ unsafe fn paint(hw: HWND, k: Kind) {
             SelectObject(dc, f_glyph);
             text(dc, "\u{E721}", r(28, 20, 56, 56), pal().dim, DT_CENTER);
             SelectObject(dc, f_txt);
-            let q = QUERY.with_borrow(|q| q.clone());
+            let renaming = RENAME.with_borrow(|r| r.as_ref().map(|(_, b)| b.clone()));
+            let q = renaming.clone().unwrap_or_else(|| QUERY.with_borrow(|q| q.clone()));
             if q.is_empty() {
-                text(dc, t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用"), r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
+                let hint = if renaming.is_some() { t!("Имя вкладки, Enter — готово", "Tab name, Enter to confirm", ja: "タブ名、Enterで確定", pt: "Nome da guia, Enter confirma", zh: "标签名称，Enter 确认") } else { t!("Введите для поиска", "Type to search apps", ja: "アプリを検索", pt: "Digite para pesquisar apps", zh: "输入以搜索应用") };
+                text(dc, hint, r(64, 20, w - 64, 56), pal().dim, DT_LEFT);
             } else {
                 text(dc, &q, r(64, 20, w - 64, 56), if SELALL.get() { pal().accent } else { pal().text }, DT_LEFT);
             }
@@ -2065,12 +2397,39 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, LIST_Y, w - 24, LIST_Y + 40), pal().dim, DT_LEFT);
                 }
             }
-            if q.is_empty() {
+            // the tab bar: built-in tabs, custom tabs, +
+            {
+                let labels = tab_labels();
+                for (trc, ta) in tab_rects() {
+                    match ta {
+                        Act::Tab(t) => {
+                            let act = t == active_tab();
+                            g(ta, trc, if act { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, if act { mix(pal().hover, pal().accent, 0.2) } else { pal().hover }, sc(8));
+                            if act {
+                                fill(dc, trc, mix(pal().bg, pal().accent, 0.16), sc(8));
+                            }
+                            SelectObject(dc, f_semi);
+                            text(dc, &labels[t], trc, if act { pal().text } else { pal().dim }, DT_CENTER);
+                        }
+                        Act::TabNew => {
+                            g(ta, trc, pal().bg, pal().hover, sc(8));
+                            SelectObject(dc, f_txt);
+                            text(dc, "+", trc, pal().dim, DT_CENTER);
+                        }
+                        _ => {}
+                    }
+                }
+                SelectObject(dc, f_txt);
+            }
+            if q.is_empty() && active_tab() == 0 {
                 SelectObject(dc, f_semi);
-                text(dc, t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定"), r(24, 64, w - 24, 88), pal().text, DT_LEFT);
+                text(dc, t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定"), r(24, 92, w - 24, 116), pal().text, DT_LEFT);
                 let pc = pinned_count().min(f.len());
                 text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "全部应用"), r(24, start_list_top(pc) - 26, w - 24, start_list_top(pc) - 2), pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
+            }
+            if q.is_empty() && active_tab() >= 2 && tab_apps(active_tab() - 2).is_empty() {
+                text(dc, t!("Здесь пока пусто: правый клик по приложению — «Добавить на вкладку»", "Nothing here yet: right-click an app → Add to tab", ja: "まだ空です：アプリを右クリック→「タブに追加」", pt: "Vazio: clique com o botão direito num app → Adicionar à guia", zh: "此标签还是空的：右键应用 → 添加到标签"), r(24, LIST_Y + 8, w - 24, LIST_Y + 36), pal().dim, DT_LEFT);
             }
             let rs = rects(k);
             let apps = APPS.lock().unwrap();
@@ -2079,46 +2438,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     Act::App(i) if q.is_empty() && i < pinned_count().min(f.len()).min(12) => {
                         // a pinned-grid cell: icon over the name, centered
                         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
-                        let sel = i == SEL.get();
-                        if sel {
-                            fill(dc, *rc, mix(pal().bg, pal().accent, 0.14), sc(8));
-                        }
-                        g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
-                        // the pinned grid loads its own 32 px icons (Win11's tile size), not the taskbar's small ones
-                        let px = sc(32);
-                        let ic = PIN_ICONS.with_borrow_mut(|m| {
-                            *m.entry(app.1.clone()).or_insert_with(|| {
-                                let t = lnk_target(&app.1);
-                                lnk_icon_px(&app.1, &t, px)
-                            })
-                        });
-                        if !ic.is_null() {
-                            DrawIconEx(dc, (rc.left + rc.right - px) / 2, rc.top + sc(4), ic, px, px, 0, null_mut(), DI_NORMAL);
-                        }
-                        SelectObject(dc, f_small);
-                        // a long pinned name wraps to two lines (DrawText will not break CJK by itself)
-                        let avail = rc.right - rc.left - sc(4);
-                        let measure = |s: &str| {
-                            let mut tr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-                            DrawTextW(dc, wide(s).as_ptr(), -1, &mut tr, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-                            tr.right - tr.left
-                        };
-                        if measure(&app.0) <= avail {
-                            text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
-                        } else {
-                            let chars: Vec<char> = app.0.chars().collect();
-                            // balanced break: the split whose wider line is narrowest (文件资源 / 管理器, not 文件资源管理 / 器)
-                            let mut split = (chars.len() / 2).max(1);
-                            let mut best = i32::MAX;
-                            for n in 1..chars.len() {
-                                let w = measure(&chars[..n].iter().collect::<String>()).max(measure(&chars[n..].iter().collect::<String>()));
-                                if w < best { best = w; split = n; }
-                            }
-                            let (l1, l2): (String, String) = (chars[..split].iter().collect(), chars[split..].iter().collect());
-                            text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(40), right: rc.right - sc(2), bottom: rc.top + sc(55) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
-                            text(dc, &l2, RECT { left: rc.left + sc(2), top: rc.top + sc(55), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
-                        }
-                        SelectObject(dc, f_txt);
+                        paint_tile(dc, *rc, app, i == SEL.get() && SEL_FOLDER.get().is_none(), hot(*a), f_small, f_txt);
                     }
                     Act::App(i) | Act::Child(i) => {
                         let ind = if matches!(*a, Act::Child(_)) { sc(24) } else { 0 }; // folder children sit indented
@@ -2154,6 +2474,10 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         let kind = if q.is_empty() { "" } else if sel { "Enter ↵" } else if apath.starts_with("micpe-settings:") { t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置") } else if apath.starts_with("shell:") { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else if std::path::Path::new(&apath).is_file() { t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
                         SelectObject(dc, f_txt);
+                    }
+                    Act::TabApp(ai) => {
+                        let Some(app) = apps.get(ai) else { continue };
+                        paint_tile(dc, *rc, app, SEL_TABAPP.get() == Some(ai), hot(*a), f_small, f_txt);
                     }
                     Act::Folder(fi) => {
                         let folders = FOLDERS.lock().unwrap();
@@ -2299,6 +2623,8 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
                 (Kind::Start, Some((_, Act::App(i) | Act::Child(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::TabApp(ai)))) => app_menu_app(hw, ai, x, y, active_tab().checked_sub(2)),
+                (Kind::Start, Some((_, Act::Tab(t)))) if t >= 2 => tab_menu(hw, t - 2, x, y),
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
@@ -2349,17 +2675,26 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             // arrows move what Enter opens: the pinned cells first, then the all-apps rows (folders included)
             let down = wp == VK_DOWN as usize;
             if QUERY.with_borrow(|q| q.is_empty()) {
-                let pc = pinned_count().min(filtered().len());
-                let grid = pc.min(12);
-                let rows = start_rows();
-                let total = grid + rows.len();
+                let h = size(Kind::Start).1;
+                // the sequence Enter walks: pinned cells + rows at home, rows on the all-apps tab, tiles on a custom tab
+                let (grid, rows, tiles) = match active_tab() {
+                    0 => (pinned_count().min(filtered().len()).min(12), start_rows(), Vec::new()),
+                    1 => (0, start_rows_all(), Vec::new()),
+                    t => (0, Vec::new(), tab_apps(t - 2)),
+                };
+                let total = grid + rows.len() + tiles.len();
                 if total > 0 {
                     let pos = if down { (SELPOS.get() + 1).min(total - 1) } else { SELPOS.get().saturating_sub(1) };
                     SELPOS.set(pos);
                     if pos < grid {
                         SEL.set(pos);
                         SEL_FOLDER.set(None);
+                        SEL_TABAPP.set(None);
                         SCROLL.set(0);
+                    } else if !tiles.is_empty() {
+                        SEL_TABAPP.set(Some(tiles[pos]));
+                        let (row, cap) = (pos / 6, tab_grid_cap(h).max(1));
+                        SCROLL.set(SCROLL.get().min(row).max((row + 1).saturating_sub(cap)));
                     } else {
                         let rp = pos - grid;
                         match rows[rp] {
@@ -2369,7 +2704,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                             }
                             StartRow::Folder(fi) => SEL_FOLDER.set(Some(fi)),
                         }
-                        let cap = start_list_cap(pc, size(Kind::Start).1).max(1);
+                        let cap = if active_tab() == 0 { start_list_cap(pinned_count().min(filtered().len()), h) } else { all_list_cap(h) }.max(1);
                         SCROLL.set(SCROLL.get().min(rp).max((rp + 1).saturating_sub(cap)));
                     }
                     InvalidateRect(hw, null(), 0);
@@ -2386,6 +2721,32 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_CHAR => {
             let c = wp as u32;
+            if k == Kind::Start && RENAME.with_borrow(|r| r.is_some()) {
+                // inline tab rename in the search field: Enter confirms, Esc cancels
+                let rn = RENAME.with_borrow_mut(|r| r.take());
+                if let Some((ci, mut buf)) = rn {
+                    match c {
+                        13 => {
+                            if tabs_rename(&mut TABS.lock().unwrap(), ci, &buf) {
+                                tabs_save();
+                            }
+                        }
+                        27 => {}
+                        8 => {
+                            buf.pop();
+                            RENAME.set(Some((ci, buf)));
+                        }
+                        _ => {
+                            if let Some(ch) = char::from_u32(c).filter(|_| c >= 32) {
+                                buf.push(ch);
+                            }
+                            RENAME.set(Some((ci, buf)));
+                        }
+                    }
+                }
+                InvalidateRect(hw, null(), 0);
+                return 0;
+            }
             if c == 27 {
                 if CTX.with_borrow(|c| c.is_some()) {
                     CTX.set(None);
@@ -2431,7 +2792,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    if let Some(fi) = SEL_FOLDER.get() {
+                    if active_tab() >= 2 && QUERY.with_borrow(|q| q.is_empty()) {
+                        if let Some(ai) = SEL_TABAPP.get() {
+                            if launch_app(ai) {
+                                close();
+                                return 0;
+                            }
+                        }
+                    } else if let Some(fi) = SEL_FOLDER.get() {
                         EXPANDED.with_borrow_mut(|s| {
                             if !s.remove(&fi) {
                                 s.insert(fi);
@@ -2484,6 +2852,28 @@ mod tile_glide_tests {
 #[cfg(test)]
 mod tests {
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+
+    #[test]
+    fn tabs_parse_serialize_and_edit() {
+        use super::{parse_tabs, serialize_tabs, tabs_add, tabs_create, tabs_delete, tabs_remove, tabs_rename};
+        let mut tabs = parse_tabs("[工具]\nC:\\a.lnk\nC:\\b.lnk\n[游戏]\nC:\\c.lnk\n");
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].1.len(), 2);
+        assert_eq!(parse_tabs(&serialize_tabs(&tabs)), tabs);
+        assert!(!tabs_add(&mut tabs, 0, "c:\\A.LNK")); // already there, case-insensitive
+        assert!(tabs_add(&mut tabs, 0, "C:\\d.lnk"));
+        assert!(tabs_remove(&mut tabs, 0, "C:\\b.lnk"));
+        assert!(!tabs_remove(&mut tabs, 9, "C:\\b.lnk"));
+        let ci = tabs_create(&mut tabs, "工具");
+        assert_eq!(tabs[ci].0, "工具2"); // unique-ified
+        assert!(!tabs_rename(&mut tabs, ci, "  "));
+        assert!(tabs_rename(&mut tabs, ci, "工作"));
+        assert_eq!(tabs[ci].0, "工作");
+        assert!(tabs_delete(&mut tabs, ci));
+        assert!(!tabs_delete(&mut tabs, ci));
+        assert!(parse_tabs("").is_empty());
+        assert!(parse_tabs("orphan.lnk").is_empty()); // items before any [tab] are ignored
+    }
 
     #[test]
     fn all_apps_folders_expand_in_place() {

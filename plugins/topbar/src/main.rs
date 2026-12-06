@@ -3840,7 +3840,8 @@ fn main() {
             thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);
             fly::PREVIEW_EXPAND_FIRST.store(p == "start-folder", Relaxed); // screenshot variant: first all-apps folder open
-            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
+            fly::PREVIEW_TAB.store(if p == "start-tab" { 2 } else { usize::MAX }, Relaxed); // screenshot variant: first custom tab active
+            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" | "start-tab" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

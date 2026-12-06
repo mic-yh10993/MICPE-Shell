@@ -213,19 +213,26 @@ try {
 }
 
 # Seed a Start Menu Programs folder so the all-apps list must show a folder row (and its expanded children)
-$progDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AAA工具'
+$progDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AAA Tools'
 New-Item -ItemType Directory -Force $progDir | Out-Null
 $ws = New-Object -ComObject WScript.Shell
-foreach ($spec in @(@('记事本', "$env:SystemRoot\System32\notepad.exe"), @('注册表编辑器', "$env:SystemRoot\regedit.exe"))) {
+foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Registry Editor', "$env:SystemRoot\regedit.exe"))) {
   $lnk = $ws.CreateShortcut((Join-Path $progDir ($spec[0] + '.lnk')))
   $lnk.TargetPath = $spec[1]
   $lnk.Save()
 }
 
+# Seed a custom Start tab holding the same two shortcuts, so start-tab.png shows a custom tab's tiles
+$tabCfg = Join-Path $env:APPDATA 'MICPE-Shell'
+New-Item -ItemType Directory -Force $tabCfg | Out-Null
+$tabsText = "[Tools]`r`n$progDir\Notepad.lnk`r`n$progDir\Registry Editor.lnk`r`n"
+Set-Content (Join-Path $tabCfg 'topbar-tabs.txt') $tabsText -Encoding UTF8
+
 # Taskbar, Start menu, quick settings, task manager (Ctrl+Alt+Del opens it directly; no security-options screen)
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @() 'topbar' 'taskbar.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start') 'topbar_fly' 'start.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-folder') 'topbar_fly' 'start-folder.png'
+Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-tab') 'topbar_fly' 'start-tab.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar_fly' 'quick.png'
 Shot-App (Join-Path $install 'MICPE-TaskMgr.exe') @() 'NativeWindowsGuiWindow' 'taskmgr.png' $true
 
