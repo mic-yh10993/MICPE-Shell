@@ -236,6 +236,102 @@ fn items_text(k: usize) -> String {
     }
 }
 
+thread_local! {
+    static TILE_ICONS: RefCell<HashMap<(String, i32), isize>> = RefCell::new(HashMap::new()); // shell icons at tile size, by path
+}
+
+/// The shell's own icon for `path` at exactly `px` (IShellItemImageFactory, the way Explorer renders
+/// the known folders and drives from shell32/imageres at runtime); SHGetFileInfo's large icon is the
+/// fallback, and 0 means the caller draws the small system icon scaled.
+fn tile_icon(path: &str, px: i32) -> isize {
+    if let Some(ic) = TILE_ICONS.with_borrow(|m| m.get(&(path.to_string(), px)).copied()) {
+        return ic;
+    }
+    let ic = shell_tile_icon(path, px).unwrap_or_else(|| unsafe {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        SHGetFileInfoW(crate::w(path).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        fi.hIcon as isize
+    });
+    TILE_ICONS.with_borrow_mut(|m| m.insert((path.to_string(), px), ic));
+    ic
+}
+
+fn shell_tile_icon(path: &str, px: i32) -> Option<isize> {
+    use windows::{core::Interface, Win32::{Foundation::SIZE, UI::Shell::{IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY}}};
+    let wp = crate::w(path);
+    let item = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(windows::core::PCWSTR(wp.as_ptr()), None) }.ok()?;
+    let f = item.cast::<IShellItemImageFactory>().ok()?;
+    let bmp = unsafe { f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_ICONONLY) }.ok()?;
+    let color = bmp.0 as HBITMAP;
+    let mask = unsafe { CreateBitmap(px, px, 1, 1, std::ptr::null()) }; // ignored: the 32-bit colour bitmap carries the alpha
+    let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+    let ic = unsafe { CreateIconIndirect(&mut ii) };
+    unsafe { DeleteObject(mask); DeleteObject(color); }
+    (!ic.is_null()).then_some(ic as isize)
+}
+
+/// One tile of the tiles view, painted by hand like the details rows: the shell icon at 48 px on the
+/// left, the name beside it, then the type (or a drive's capacity text and bar) under the name.
+unsafe fn tile_draw(dc: HDC, list: HWND, i: usize, r: &RECT, name: &str, path: &str, is_dir: bool, time: u64, size: u64, icon: i32, hdr: bool) -> LRESULT {
+    let b = CreateSolidBrush(listbg());
+    FillRect(dc, r, b);
+    DeleteObject(b);
+    if FONTS.get().0 == 0 { FONTS.set((font(14, 400, ui_face()), font(13, 400, ui_face()))); }
+    let (f_name, f_det) = FONTS.get();
+    SetBkMode(dc, TRANSPARENT as i32);
+    if hdr {
+        let of = SelectObject(dc, f_name as HFONT);
+        text(dc, &name[1..], rc(r.left + sc(8), r.top, r.right, r.bottom), pal().accent, DT_LEFT);
+        fill(dc, rc(r.left + sc(8), r.bottom - sc(10), r.right - sc(8), r.bottom - sc(10) + 1), pal().line, 0);
+        SelectObject(dc, of);
+        return CDRF_SKIPDEFAULT as isize;
+    }
+    let sel = SendMessageW(list, LVM_GETITEMSTATE, i, (LVIS_SELECTED | LVIS_DROPHILITED) as isize) as u32 & (LVIS_SELECTED | LVIS_DROPHILITED) != 0;
+    let hot = ROWHOT.get() == i as isize;
+    let focus = GetFocus() == list;
+    let pill = rc(r.left + sc(3), r.top + sc(3), r.right - sc(3), r.bottom - sc(3));
+    let bg = match (sel, focus) {
+        (true, true) => mix(listbg(), pal().accent, if hot { 0.26 } else { 0.20 }),
+        (true, false) => mix(listbg(), pal().text, 0.10),
+        _ if hot => mix(listbg(), pal().text, 0.055),
+        _ => listbg(),
+    };
+    if bg != listbg() { fill(dc, pill, bg, sc(10)); }
+    let px = sc(48);
+    let (ix, iy) = (r.left + sc(14), (r.top + r.bottom - px) / 2);
+    let ic = tile_icon(path, px);
+    if ic != 0 {
+        DrawIconEx(dc, ix, iy, ic as HICON, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
+    } else if icon >= 0 {
+        let himl = SendMessageW(list, LVM_GETIMAGELIST, LVSIL_SMALL as usize, 0);
+        ImageList_DrawEx(himl as _, icon, dc, ix, iy, px, px, CLR_NONE as u32, CLR_NONE as u32, ILD_TRANSPARENT);
+    }
+    let tx = r.left + sc(14) + px + sc(12);
+    let of = SelectObject(dc, f_name as HFONT);
+    let shown = crate::shown_name(name, crate::desk());
+    text(dc, &shown, rc(tx, r.top + sc(12), r.right - sc(10), r.top + sc(34)), pal().text, DT_LEFT);
+    SelectObject(dc, f_det as HFONT);
+    let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
+    let drive = crate::is_drive_root(name);
+    if drive {
+        let cap = crate::drive_capacity_text(size, time);
+        let kind = crate::drive_kind_text(name);
+        text(dc, if cap.is_empty() { &kind } else { &cap }, rc(tx, r.top + sc(34), r.right - sc(10), r.top + sc(54)), dim, DT_LEFT);
+        if size > 0 {
+            let (bl, br) = (tx, r.right - sc(14));
+            let (bt, bb) = (r.top + sc(58), r.top + sc(64));
+            fill(dc, rc(bl, bt, br, bb), mix(listbg(), pal().text, 0.14), sc(6));
+            let used = ((br - bl) as u64 * size.saturating_sub(time) / size) as i32;
+            if used > 0 { fill(dc, rc(bl, bt, bl + used, bb), pal().accent, sc(6)); }
+        }
+    } else {
+        text(dc, &type_text(name, is_dir), rc(tx, r.top + sc(34), r.right - sc(10), r.top + sc(54)), dim, DT_LEFT);
+        if !is_dir { text(dc, &size_text(size), rc(tx, r.top + sc(52), r.right - sc(10), r.top + sc(72)), dim, DT_LEFT); }
+    }
+    SelectObject(dc, of);
+    CDRF_SKIPDEFAULT as isize
+}
+
 /// The details rows, painted by hand (NM_CUSTOMDRAW of the list): a rounded accent pill with a marker for the selection,
 /// a soft one under the pointer, the name bright and the rest dimmed. The thumbnail view keeps the list's own drawing.
 pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
@@ -272,11 +368,15 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 let State { dir, rows, .. } = &mut *st;
                 let r = rows.get_mut(i)?;
                 if r.icon < 0 && !r.hdr { r.icon = icon_of(&dir.join(&r.name), r.dir); }
-                Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr))
+                let path = dir.join(&r.name).to_string_lossy().into_owned();
+                Some((r.name.clone(), r.dir, r.time, r.size, r.icon, r.hdr, path))
             });
-            let Some((name, is_dir, time, size, icon, hdr)) = row else { return CDRF_DODEFAULT as isize };
+            let Some((name, is_dir, time, size, icon, hdr, path)) = row else { return CDRF_DODEFAULT as isize };
             let mut r = RECT { left: LVIR_BOUNDS as i32, ..std::mem::zeroed() };
             SendMessageW(list, LVM_GETITEMRECT, i, &mut r as *mut _ as isize);
+            if crate::VIEW_MODE.load(Relaxed) == 5 {
+                return tile_draw(dc, list, i, &r, &name, &path, is_dir, time, size, icon, hdr);
+            }
             let row_r = rc(0, r.top, cr.right, r.bottom);
             let b = CreateSolidBrush(listbg());
             FillRect(dc, &row_r, b);

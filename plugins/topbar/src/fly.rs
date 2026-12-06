@@ -35,6 +35,8 @@ enum Act {
     Note(u32), // dismiss this notification
     NoteClear,
     App(usize), // index into the filtered list
+    Child(usize), // an app inside an expanded all-apps folder (filtered index, indented)
+    Folder(usize), // an all-apps folder row: click expands / collapses it
     Power(u8),  // 0 lock, 1 sleep, 2 restart, 3 shut down
     Media(u8),  // quick settings' player: 0 previous, 1 play / pause, 2 next
     Keyboard,   // the on-screen keyboard button in the Start search field
@@ -93,6 +95,8 @@ fn phy_name(t: i32) -> &'static str {
 }
 
 static APPS: Mutex<Vec<(String, Vec<u16>)>> = Mutex::new(Vec::new()); // Start menu shortcuts: (name, .lnk path)
+static FOLDERS: Mutex<Vec<(String, Vec<usize>)>> = Mutex::new(Vec::new()); // Start Menu Programs folders: (name, app indices), ProgramData + APPDATA merged
+pub static PREVIEW_EXPAND_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview start-folder`: first folder open, for screenshots
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 13;
@@ -113,6 +117,10 @@ thread_local! {
     static SCROLL: Cell<usize> = const { Cell::new(0) };
     static SELALL: Cell<bool> = const { Cell::new(false) }; // Ctrl+A in the search: the next key replaces the query
     static ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // by path: the app list is reloaded and reordered
+    static PIN_ICONS: RefCell<HashMap<Vec<u16>, HICON>> = RefCell::new(HashMap::new()); // the pinned grid's own 32 px icons
+    static EXPANDED: RefCell<std::collections::HashSet<usize>> = RefCell::new(std::collections::HashSet::new()); // all-apps folders currently open
+    static SEL_FOLDER: Cell<Option<usize>> = const { Cell::new(None) }; // keyboard selection on a folder row
+    static SELPOS: Cell<usize> = const { Cell::new(0) }; // keyboard position over grid cells + all-apps rows
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
     static OVER: Cell<Option<Act>> = const { Cell::new(None) };
     static DRAG: Cell<u8> = const { Cell::new(0) }; // 0 none, 1 volume slider, 2 brightness slider
@@ -167,23 +175,26 @@ fn weekday_initials() -> [&'static str; 7] {
 
 /// Background: collects the Start menu shortcuts once.
 pub fn load_apps() {
-    fn walk(dir: &std::path::Path, depth: u8, out: &mut Vec<(String, Vec<u16>)>) {
+    // the folder a shortcut sits in is kept (first level under Programs, like the official menu's
+    // expandable folders); deeper shortcuts belong to that same top folder
+    fn walk(dir: &std::path::Path, folder: Option<String>, depth: u8, out: &mut Vec<(String, Vec<u16>, Option<String>)>) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
             if p.is_dir() && depth < 4 {
-                walk(&p, depth + 1, out);
+                let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+                walk(&p, Some(folder.clone().unwrap_or(name)), depth + 1, out);
             } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
                 let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
                 if !name.to_lowercase().contains("uninstall") {
-                    out.push((name, wide(&p.to_string_lossy())));
+                    out.push((name, wide(&p.to_string_lossy()), folder.clone()));
                 }
             }
         }
     }
-    let mut v = Vec::new();
+    let mut v: Vec<(String, Vec<u16>, Option<String>)> = Vec::new();
     for (var, sub) in [("ProgramData", r"Microsoft\Windows\Start Menu\Programs"), ("APPDATA", r"Microsoft\Windows\Start Menu\Programs")] {
         if let Some(b) = std::env::var_os(var) {
-            walk(&PathBuf::from(b).join(sub), 0, &mut v);
+            walk(&PathBuf::from(b).join(sub), None, 0, &mut v);
         }
     }
     // Store apps (Settings, Calculator, Terminal, Photos...) have no .lnk: the shell's Apps folder lists them
@@ -191,7 +202,7 @@ pub fn load_apps() {
     for (name, id) in apps_folder() {
         let ok = id.contains('!') || id.to_lowercase().ends_with(".exe") || id.starts_with("Microsoft.Windows."); // apps, not docs / web links
         if ok && !have.contains(&name.to_lowercase()) && !name.to_lowercase().contains("uninstall") {
-            v.push((name, wide(&format!(r"shell:AppsFolder\{id}"))));
+            v.push((name, wide(&format!(r"shell:AppsFolder\{id}")), None));
         }
     }
     // the classic panels Windows' own search finds and neither list above has (#307)
@@ -203,7 +214,7 @@ pub fn load_apps() {
         (t!("Сетевые подключения", "Network Connections", ja: "ネットワーク接続", pt: "Conexões de Rede", zh: "网络连接"), "ncpa.cpl"),
         (t!("Свойства системы", "System Properties", ja: "システムのプロパティ", pt: "Propriedades do Sistema", zh: "系统属性"), "sysdm.cpl"),
     ] {
-        v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}"))));
+        v.push((name.to_string(), wide(&format!(r"{sys}\System32\{file}")), None));
     }
     // our own components, with proper names (the PE has no Start-menu shortcuts for them)
     let own = winrust_common::exe_dir();
@@ -218,7 +229,7 @@ pub fn load_apps() {
     ];
     for (name, path) in ours {
         let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { path.is_file() };
-        if ok { v.push((name.to_string(), wide(&path.to_string_lossy()))); }
+        if ok { v.push((name.to_string(), wide(&path.to_string_lossy()), None)); }
     }
     // settings pages and common files, so Start search covers apps, settings and files alike
     for (name, page) in [
@@ -229,7 +240,7 @@ pub fn load_apps() {
         (t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"), "personalization"),
         (t!("Параметры панели задач", "Taskbar settings", ja: "タスク バーの設定", pt: "Configurações da barra de tarefas", zh: "任务栏设置"), "taskbar"),
     ] {
-        v.push((name.to_string(), wide(&format!("micpe-settings:{page}"))));
+        v.push((name.to_string(), wide(&format!("micpe-settings:{page}")), None));
     }
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         let mut files = 0;
@@ -239,14 +250,26 @@ pub fn load_apps() {
                 let p = e.path();
                 if p.is_file() {
                     files += 1;
-                    v.push((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), wide(&p.to_string_lossy())));
+                    v.push((p.file_name().unwrap_or_default().to_string_lossy().into_owned(), wide(&p.to_string_lossy()), None));
                 }
             }
         }
     }
     v.sort_by_key(|a| a.0.to_lowercase());
     v.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
-    *APPS.lock().unwrap() = v;
+    // folders by name (the two Programs trees merge into one folder of that name), children in name order
+    let mut folders: Vec<(String, Vec<usize>)> = Vec::new();
+    for (i, e) in v.iter().enumerate() {
+        if let Some(f) = &e.2 {
+            match folders.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(f)) {
+                Some((_, kids)) => kids.push(i),
+                None => folders.push((f.clone(), vec![i])),
+            }
+        }
+    }
+    folders.sort_by_key(|f| f.0.to_lowercase());
+    *APPS.lock().unwrap() = v.into_iter().map(|(n, p, _)| (n, p)).collect();
+    *FOLDERS.lock().unwrap() = folders;
 }
 
 /// (display name, app id) of everything in the shell's Apps folder (what the Windows Start menu lists).
@@ -439,6 +462,52 @@ fn filtered() -> Vec<usize> {
         .collect();
     v.sort_unstable(); // best match, then most launched, then alphabetical (the list is sorted by name)
     v.into_iter().map(|x| x.2).collect()
+}
+
+/// One row of the all-apps list: an app, a folder, or an app inside an open folder.
+/// App/Child carry a filtered-list index, Folder a FOLDERS index.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum StartRow {
+    App(usize),
+    Folder(usize),
+    Child(usize),
+}
+
+/// Merges top-level apps and folders into one A-Z list; an expanded folder's apps follow it, indented.
+/// Pure, so the expansion logic is unit-tested without the shell.
+fn merge_rows(apps: &[(String, usize)], folders: &[(String, Vec<usize>)], expanded: &[bool]) -> Vec<StartRow> {
+    let mut items: Vec<(String, StartRow)> = Vec::new();
+    for (n, i) in apps {
+        items.push((n.to_lowercase(), StartRow::App(*i)));
+    }
+    for (fi, (n, _)) in folders.iter().enumerate() {
+        items.push((n.to_lowercase(), StartRow::Folder(fi)));
+    }
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = Vec::new();
+    for (_, row) in items {
+        out.push(row);
+        if let StartRow::Folder(f) = row {
+            if expanded.get(f).copied().unwrap_or(false) {
+                out.extend(folders[f].1.iter().map(|&c| StartRow::Child(c)));
+            }
+        }
+    }
+    out
+}
+
+/// The all-apps rows as they stand: top-level apps (not pinned, not in a folder) and folders, A-Z.
+fn start_rows() -> Vec<StartRow> {
+    let f = filtered();
+    let pc = pinned_count().min(f.len());
+    let apps = APPS.lock().unwrap();
+    let folders = FOLDERS.lock().unwrap();
+    let inv: HashMap<usize, usize> = f.iter().enumerate().map(|(fi, &ai)| (ai, fi)).collect();
+    let in_folder: std::collections::HashSet<usize> = folders.iter().flat_map(|(_, k)| k.iter().copied()).collect();
+    let top: Vec<(String, usize)> = f.iter().enumerate().skip(pc).filter(|(_, ai)| !in_folder.contains(ai)).filter_map(|(fi, &ai)| apps.get(ai).map(|a| (a.0.clone(), fi))).collect();
+    let frows: Vec<(String, Vec<usize>)> = folders.iter().map(|(n, kids)| (n.clone(), kids.iter().filter_map(|ai| inv.get(ai).copied()).collect())).collect();
+    let expanded: Vec<bool> = (0..folders.len()).map(|i| EXPANDED.with_borrow(|s| s.contains(&i)) || (PREVIEW_EXPAND_FIRST.load(Relaxed) && i == 0)).collect();
+    merge_rows(&top, &frows, &expanded)
 }
 
 /// The built-in panel through the video driver (`\\.\LCD`, what Windows' own slider talks to): needs no admin rights and no
@@ -879,12 +948,11 @@ fn start_list_cap(pc: usize, h: i32) -> usize {
 
 /// How far the Start list may scroll in its current mode.
 fn start_max_scroll() -> usize {
-    let f = filtered().len();
     if QUERY.with_borrow(|q| q.is_empty()) {
-        let pc = pinned_count().min(f);
-        f.saturating_sub(pc + start_list_cap(pc, size(Kind::Start).1))
+        let pc = pinned_count().min(filtered().len());
+        start_rows().len().saturating_sub(start_list_cap(pc, size(Kind::Start).1))
     } else {
-        f.saturating_sub(ROWS)
+        filtered().len().saturating_sub(ROWS)
     }
 }
 
@@ -943,8 +1011,16 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 }
                 let top = start_list_top(pc);
                 let cap = start_list_cap(pc, h);
-                let s = SCROLL.get().min(f.len().saturating_sub(pc + cap));
-                v.extend((0..cap).filter(|j| pc + s + j < f.len()).map(|j| (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), Act::App(pc + s + j))));
+                let rows = start_rows();
+                let s = SCROLL.get().min(rows.len().saturating_sub(cap));
+                v.extend(rows.iter().skip(s).take(cap).enumerate().map(|(j, row)| {
+                    let act = match row {
+                        StartRow::App(i) => Act::App(*i),
+                        StartRow::Child(i) => Act::Child(*i),
+                        StartRow::Folder(fi) => Act::Folder(*fi),
+                    };
+                    (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), act)
+                }));
             } else {
                 let s = SCROLL.get();
                 v.extend((0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))));
@@ -1184,7 +1260,7 @@ pub fn toggle(k: Kind) {
         QUERY.set(String::new());
         SELALL.set(false);
         SCROLL.set(0);
-        SEL.set(0);
+        SEL.set(0); SELPOS.set(0); SEL_FOLDER.set(None);
         PASS.set(None);
         NOTE.set(String::new());
         CONFIRM.set(-1);
@@ -1437,10 +1513,20 @@ unsafe fn run_act(a: Act, rect: RECT, x: i32) {
                 _ => {}
             }
         }
-        Act::App(i) => {
+        Act::App(i) | Act::Child(i) => {
             if launch(i) {
                 close();
             }
+        }
+        Act::Folder(fi) => {
+            // a folder row never launches: it opens / closes in place, like the official menu
+            EXPANDED.with_borrow_mut(|s| {
+                if !s.remove(&fi) {
+                    s.insert(fi);
+                }
+            });
+            SEL_FOLDER.set(Some(fi));
+            SCROLL.set(SCROLL.get().min(start_max_scroll()));
         }
         Act::Power(9) => {
             // the power submenu: Restart / Shut down (plus Lock / Sleep outside WinPE)
@@ -1998,14 +2084,16 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             fill(dc, *rc, mix(pal().bg, pal().accent, 0.14), sc(8));
                         }
                         g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
-                        let ic = ICONS.with_borrow_mut(|m| {
+                        // the pinned grid loads its own 32 px icons (Win11's tile size), not the taskbar's small ones
+                        let px = sc(32);
+                        let ic = PIN_ICONS.with_borrow_mut(|m| {
                             *m.entry(app.1.clone()).or_insert_with(|| {
                                 let t = lnk_target(&app.1);
-                                lnk_icon(&app.1, &t)
+                                lnk_icon_px(&app.1, &t, px)
                             })
                         });
                         if !ic.is_null() {
-                            DrawIconEx(dc, (rc.left + rc.right - icon_px()) / 2, rc.top + sc(8), ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                            DrawIconEx(dc, (rc.left + rc.right - px) / 2, rc.top + sc(4), ic, px, px, 0, null_mut(), DI_NORMAL);
                         }
                         SelectObject(dc, f_small);
                         // a long pinned name wraps to two lines (DrawText will not break CJK by itself)
@@ -2016,7 +2104,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             tr.right - tr.left
                         };
                         if measure(&app.0) <= avail {
-                            text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(44), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &app.0, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                         } else {
                             let chars: Vec<char> = app.0.chars().collect();
                             // balanced break: the split whose wider line is narrowest (文件资源 / 管理器, not 文件资源管理 / 器)
@@ -2027,12 +2115,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                                 if w < best { best = w; split = n; }
                             }
                             let (l1, l2): (String, String) = (chars[..split].iter().collect(), chars[split..].iter().collect());
-                            text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(42), right: rc.right - sc(2), bottom: rc.top + sc(57) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
-                            text(dc, &l2, RECT { left: rc.left + sc(2), top: rc.top + sc(57), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &l1, RECT { left: rc.left + sc(2), top: rc.top + sc(40), right: rc.right - sc(2), bottom: rc.top + sc(55) }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
+                            text(dc, &l2, RECT { left: rc.left + sc(2), top: rc.top + sc(55), right: rc.right - sc(2), bottom: rc.bottom }, pal().text, DT_CENTER | DT_END_ELLIPSIS);
                         }
                         SelectObject(dc, f_txt);
                     }
-                    Act::App(i) => {
+                    Act::App(i) | Act::Child(i) => {
+                        let ind = if matches!(*a, Act::Child(_)) { sc(24) } else { 0 }; // folder children sit indented
                         // the list is reloaded on a background thread: an index from a moment ago may be gone
                         let Some(app) = f.get(i).and_then(|&ai| apps.get(ai)) else { continue };
                         // the row that was just pinned pulses in the accent colour for a moment
@@ -2056,14 +2145,34 @@ unsafe fn paint(hw: HWND, k: Kind) {
                             })
                         });
                         if !ic.is_null() {
-                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
+                            DrawIconEx(dc, rc.left + sc(13) + ind, (rc.top + rc.bottom - icon_px()) / 2, ic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL); // at its loaded size: no stretching
                         }
                         let apath = wstr(&app.1);
                         // the kind label only earns its place in search results; the all-apps list is all apps
-                        text(dc, &app.0, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(if q.is_empty() { 14 } else { 110 }), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        text(dc, &app.0, RECT { left: rc.left + sc(52) + ind, top: rc.top, right: rc.right - sc(if q.is_empty() { 14 } else { 110 }), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_small);
                         let kind = if q.is_empty() { "" } else if sel { "Enter ↵" } else if apath.starts_with("micpe-settings:") { t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置") } else if apath.starts_with("shell:") { t!("Приложение", "App", ja: "アプリ", pt: "App", zh: "应用") } else if std::path::Path::new(&apath).is_file() { t!("Файл", "File", ja: "ファイル", pt: "Arquivo", zh: "文件") } else { "" };
                         text(dc, kind, RECT { left: rc.right - sc(110), top: rc.top, right: rc.right - sc(14), bottom: rc.bottom }, pal().dim, DT_RIGHT);
+                        SelectObject(dc, f_txt);
+                    }
+                    Act::Folder(fi) => {
+                        let folders = FOLDERS.lock().unwrap();
+                        let Some((name, _)) = folders.get(fi) else { continue };
+                        let open = EXPANDED.with_borrow(|s| s.contains(&fi)) || (PREVIEW_EXPAND_FIRST.load(Relaxed) && fi == 0);
+                        let sel = SEL_FOLDER.get() == Some(fi);
+                        if sel {
+                            fill(dc, *rc, mix(pal().bg, pal().accent, 0.14), sc(8));
+                        }
+                        g(*a, *rc, if sel { mix(pal().bg, pal().accent, 0.14) } else { pal().bg }, if sel { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
+                        if sel {
+                            fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
+                        }
+                        SelectObject(dc, f_glyph);
+                        text(dc, "\u{E8B7}", RECT { left: rc.left + sc(13), top: rc.top, right: rc.left + sc(45), bottom: rc.bottom }, pal().accent, DT_CENTER); // folder
+                        SelectObject(dc, f_txt);
+                        text(dc, name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(40), bottom: rc.bottom }, pal().text, DT_LEFT);
+                        SelectObject(dc, f_glyph);
+                        text(dc, if open { "\u{E70D}" } else { "\u{E76C}" }, RECT { left: rc.right - sc(40), top: rc.top, right: rc.right - sc(8), bottom: rc.bottom }, pal().dim, DT_CENTER); // chevron down / right
                         SelectObject(dc, f_txt);
                     }
                     Act::Power(_) => {
@@ -2189,7 +2298,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_RBUTTONUP => {
             match (k, act_at(k, x, y)) {
-                (Kind::Start, Some((_, Act::App(i)))) => app_menu(hw, i, x, y),
+                (Kind::Start, Some((_, Act::App(i) | Act::Child(i)))) => app_menu(hw, i, x, y),
                 (Kind::Wifi, Some((_, Act::Net(_) | Act::NetOff))) if PASS.with_borrow(|p| p.is_none()) => {
                     let i = if let Some((_, Act::Net(i))) = act_at(k, x, y) { i } else { NETS.with_borrow(|n| n.iter().position(|n| n.connected)).unwrap_or(0) };
                     if let Some(ssid) = NETS.with_borrow(|n| n.get(i).map(|n| n.ssid.clone())) {
@@ -2237,19 +2346,42 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
         }
         WM_KEYDOWN if k == Kind::Start && (wp == VK_DOWN as usize || wp == VK_UP as usize) => {
-            // arrows move the row Enter opens; the list scrolls to keep it in view
-            let n = filtered().len();
-            if n > 0 {
-                let s = if wp == VK_DOWN as usize { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
-                SEL.set(s);
-                if QUERY.with_borrow(|q| q.is_empty()) {
-                    let pc = pinned_count().min(n);
-                    let cap = start_list_cap(pc, size(Kind::Start).1).max(1);
-                    SCROLL.set(if s < pc { 0 } else { SCROLL.get().min(s - pc).max((s - pc + 1).saturating_sub(cap)) });
-                } else {
-                    SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+            // arrows move what Enter opens: the pinned cells first, then the all-apps rows (folders included)
+            let down = wp == VK_DOWN as usize;
+            if QUERY.with_borrow(|q| q.is_empty()) {
+                let pc = pinned_count().min(filtered().len());
+                let grid = pc.min(12);
+                let rows = start_rows();
+                let total = grid + rows.len();
+                if total > 0 {
+                    let pos = if down { (SELPOS.get() + 1).min(total - 1) } else { SELPOS.get().saturating_sub(1) };
+                    SELPOS.set(pos);
+                    if pos < grid {
+                        SEL.set(pos);
+                        SEL_FOLDER.set(None);
+                        SCROLL.set(0);
+                    } else {
+                        let rp = pos - grid;
+                        match rows[rp] {
+                            StartRow::App(i) | StartRow::Child(i) => {
+                                SEL.set(i);
+                                SEL_FOLDER.set(None);
+                            }
+                            StartRow::Folder(fi) => SEL_FOLDER.set(Some(fi)),
+                        }
+                        let cap = start_list_cap(pc, size(Kind::Start).1).max(1);
+                        SCROLL.set(SCROLL.get().min(rp).max((rp + 1).saturating_sub(cap)));
+                    }
+                    InvalidateRect(hw, null(), 0);
                 }
-                InvalidateRect(hw, null(), 0);
+            } else {
+                let n = filtered().len();
+                if n > 0 {
+                    let s = if down { (SEL.get() + 1).min(n - 1) } else { SEL.get().saturating_sub(1) };
+                    SEL.set(s);
+                    SCROLL.set(SCROLL.get().min(s).max((s + 1).saturating_sub(ROWS)));
+                    InvalidateRect(hw, null(), 0);
+                }
             }
         }
         WM_CHAR => {
@@ -2262,7 +2394,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 } else if k == Kind::Start && QUERY.with_borrow(|q| !q.is_empty()) {
                     QUERY.set(String::new()); // Esc clears the search first, the next one closes
                     SCROLL.set(0);
-                    SEL.set(0);
+                    SEL.set(0); SELPOS.set(0); SEL_FOLDER.set(None);
                 } else {
                     close();
                     return 0;
@@ -2299,7 +2431,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             } else if k == Kind::Start {
                 if c == 13 {
-                    if launch(SEL.get()) {
+                    if let Some(fi) = SEL_FOLDER.get() {
+                        EXPANDED.with_borrow_mut(|s| {
+                            if !s.remove(&fi) {
+                                s.insert(fi);
+                            }
+                        });
+                        SCROLL.set(SCROLL.get().min(start_max_scroll()));
+                    } else if launch(SEL.get()) {
                         close();
                         return 0;
                     }
@@ -2319,7 +2458,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         }
                     });
                     SCROLL.set(0);
-                    SEL.set(0);
+                    SEL.set(0); SELPOS.set(0); SEL_FOLDER.set(None);
                 }
             }
             InvalidateRect(hw, null(), 0);
@@ -2345,6 +2484,19 @@ mod tile_glide_tests {
 #[cfg(test)]
 mod tests {
     use super::{flip_layout, score, init, is_open, toggle, close_now, Kind, FLY, FH, GetModuleHandleW, SetProcessDPIAware, null, null_mut, DestroyWindow, IsWindow};
+
+    #[test]
+    fn all_apps_folders_expand_in_place() {
+        use super::{merge_rows, StartRow};
+        let apps = vec![("Alpha".to_string(), 0usize), ("Zeta".to_string(), 3usize)];
+        let folders = vec![("Middle".to_string(), vec![1usize, 2usize])];
+        assert_eq!(merge_rows(&apps, &folders, &[false]), vec![StartRow::App(0), StartRow::Folder(0), StartRow::App(3)]);
+        assert_eq!(
+            merge_rows(&apps, &folders, &[true]),
+            vec![StartRow::App(0), StartRow::Folder(0), StartRow::Child(1), StartRow::Child(2), StartRow::App(3)]
+        );
+        assert_eq!(merge_rows(&apps, &[], &[]), vec![StartRow::App(0), StartRow::App(3)]);
+    }
 
     #[test]
     fn layout_flip_both_ways() {

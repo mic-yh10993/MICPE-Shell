@@ -1160,17 +1160,26 @@ unsafe fn lnk_target(lnk: &[u16]) -> String {
 
 /// The target's own icon: SHGetFileInfo on the .lnk adds the shortcut arrow, so that is only the fallback.
 unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
-    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), icon_px());
+    lnk_icon_px(lnk, target, icon_px())
+}
+
+/// lnk_icon at an explicit size (the Start pinned grid loads 32 px icons of its own, so they stay crisp).
+unsafe fn lnk_icon_px(lnk: &[u16], target: &str, px: i32) -> HICON {
+    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
     if !ic.is_null() {
         return ic;
     }
     let mut icon: HICON = null_mut();
     if !target.is_empty() {
-        ExtractIconExW(wide(target).as_ptr(), 0, null_mut(), &mut icon, 1);
+        if px > 24 {
+            ExtractIconExW(wide(target).as_ptr(), 0, &mut icon, null_mut(), 1);
+        } else {
+            ExtractIconExW(wide(target).as_ptr(), 0, null_mut(), &mut icon, 1);
+        }
     }
     if icon.is_null() {
         let mut sfi: SHFILEINFOW = zeroed();
-        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_SMALLICON);
+        SHGetFileInfoW(lnk.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | if px > 24 { SHGFI_LARGEICON } else { SHGFI_SMALLICON });
         icon = sfi.hIcon;
     }
     icon
@@ -3830,7 +3839,8 @@ fn main() {
             fly::init(GetModuleHandleW(null()));
             thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);
-            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
+            fly::PREVIEW_EXPAND_FIRST.store(p == "start-folder", Relaxed); // screenshot variant: first all-apps folder open
+            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

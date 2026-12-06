@@ -236,7 +236,7 @@ unsafe fn bin_bg_menu(h: HWND) {
     menu::item(m, 1, "\u{E74D}", t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar a Lixeira", zh: "清空回收站"), false);
     menu::sep(m);
     let viewm = CreatePopupMenu();
-    for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6")] {
+    for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6"), (55, 5, t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺"), "Ctrl+Shift+7")] {
         menu::item_hint(viewm, id, "\u{E8A9}", lbl, hint, VIEW_MODE.load(Relaxed) == mode);
     }
     menu::submenu(m, "\u{E8FD}", t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), viewm);
@@ -249,7 +249,7 @@ unsafe fn bin_bg_menu(h: HWND) {
                 reload(h);
             }
         }
-        50..=54 => set_view_mode([1, 2, 3, 4, 0][id as usize - 50]),
+        50..=55 => set_view_mode([1, 2, 3, 4, 0, 5][id as usize - 50]),
         4 => reload(h),
         _ => {}
     }
@@ -763,7 +763,7 @@ unsafe fn bg_menu(h: HWND) {
     menu::sep(m);
     if !desk() {
         let viewm = CreatePopupMenu();
-        for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6")] {
+        for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6"), (55, 5, t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺"), "Ctrl+Shift+7")] {
             menu::item_hint(viewm, id, "\u{E8A9}", lbl, hint, VIEW_MODE.load(Relaxed) == mode);
         }
         menu::submenu(m, "\u{E8FD}", t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), viewm);
@@ -831,7 +831,7 @@ unsafe fn bg_menu(h: HWND) {
             if id != 11 { SORT_COL.store([0, 1, 3][id as usize - 8], Relaxed); SORT_ASC.store(true, Relaxed); }
             let _ = fs::remove_file(desk::pos_file());
         }
-        50..=54 => set_view_mode([1, 2, 3, 4, 0][id as usize - 50]),
+        50..=55 => set_view_mode([1, 2, 3, 4, 0, 5][id as usize - 50]),
         1 | 2 => {
             let made = if id == 1 { new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true) }
                 else { new_entry(&dir, t!("Новый текстовый документ.txt", "New text document.txt", ja: "新しいテキスト ドキュメント.txt", pt: "Novo documento de texto.txt", zh: "新建文本文档.txt"), false) };
@@ -982,8 +982,15 @@ fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     let own = !dir && matches!(ext.as_str(), "exe" | "lnk" | "ico" | "url" | "scr");
     let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
     let attr = if dir { 0x10 } else { 0x80 }; // DIRECTORY / NORMAL
-    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own { 0 } else { SHGFI_USEFILEATTRIBUTES };
-    unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
+    // a real directory asks the shell itself (no USEFILEATTRIBUTES): the known folders (Desktop, Downloads,
+    // Documents...) then carry their own Windows icons instead of the generic yellow folder
+    let real_dir = dir && p.is_dir();
+    let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | if own || real_dir { 0 } else { SHGFI_USEFILEATTRIBUTES };
+    let got = unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, flags) };
+    if got == 0 && real_dir {
+        // the shell had nothing for it: the generic folder by attributes
+        unsafe { SHGetFileInfoW(w(&p.to_string_lossy()).as_ptr(), attr, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) };
+    }
     fi.iIcon
 }
 
@@ -1069,13 +1076,12 @@ fn load(h: HWND, dir: PathBuf) {
     unsafe { SetWindowTextW(edit, w(&if is_thispc(&dir) || is_bin(&dir) { label(&dir) } else { dir.to_string_lossy().into_owned() }).as_ptr()) };
     if !desk() {
         set_bin_columns(list, is_bin(&dir));
-        if let Ok(t) = std::fs::read_to_string(view_file()) {
-            if let Ok(m) = t.trim().parse::<usize>() {
-                if m <= 4 && m != VIEW_MODE.load(Relaxed) {
-                    VIEW_MODE.store(m, Relaxed);
-                    apply_view(list);
-                }
-            }
+        // This PC defaults to tiles and remembers its own view; other folders keep the shared one
+        let (vf, dflt) = if is_thispc(&dir) { (thispc_view_file(), 5usize) } else { (view_file(), 0usize) };
+        let m = fs::read_to_string(&vf).ok().and_then(|t| t.trim().parse::<usize>().ok()).filter(|m| *m <= 5).unwrap_or(dflt);
+        if m != VIEW_MODE.load(Relaxed) {
+            VIEW_MODE.store(m, Relaxed);
+            apply_view(list);
         }
     }
     shellwin::navigated(&dir);
@@ -1261,33 +1267,42 @@ fn tab_close(h: HWND) { let a = ST.with_borrow(|st| st.active); tab_close_at(h, 
 /// Closes tab `i` (the last one stays). The listing changes only when the active tab was the one closed.
 fn tab_close_at(_h: HWND, _i: usize) {} // single window: nothing to close
 
-/// View modes of the list: 0 details, 1 large icons, 2 medium icons, 3 small icons, 4 list. Persisted in view.txt.
+/// View modes of the list: 0 details, 1 large icons, 2 medium icons, 3 small icons, 4 list, 5 tiles.
+/// Persisted in view.txt; This PC keeps its own in view-thispc.txt and defaults to tiles, like Explorer.
 static VIEW_MODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 fn view_file() -> PathBuf { winrust_common::config_dir().join("view.txt") }
+fn thispc_view_file() -> PathBuf { winrust_common::config_dir().join("view-thispc.txt") }
 fn apply_view(list: HWND) {
     let mode = VIEW_MODE.load(Relaxed);
-    let view = match mode { 1 | 2 => 0usize, 3 => 2, 4 => 3, _ => 1 }; // LV_VIEW_ICON / SMALLICON / LIST / DETAILS
+    let view = match mode { 1 | 2 => 0usize, 3 => 2, 4 => 3, 5 => 4, _ => 1 }; // LV_VIEW_ICON / SMALLICON / LIST / TILE / DETAILS
     put(list, LVM_SETVIEW, view, 0);
+    if mode == 5 {
+        // wide tiles like Explorer's This PC: icon left, name and capacity beside it (painted in ui::list_draw)
+        #[repr(C)]
+        struct TileViewInfo { cb_size: u32, dw_mask: u32, dw_flags: u32, size_tile: [i32; 2], c_lines: i32, rc_label_margin: [i32; 4] }
+        let tvi = TileViewInfo { cb_size: size_of::<TileViewInfo>() as u32, dw_mask: 0x1 | 0x2, dw_flags: 0x3, size_tile: [ui::sc(320), ui::sc(88)], c_lines: 2, rc_label_margin: [0; 4] }; // LVTVIM_TILESIZE|COLUMNS, LVTVIF_FIXEDSIZE
+        put(list, 0x10A2, 0, &tvi as *const _ as isize); // LVM_SETTILEVIEWINFO
+    }
     let spacing = match mode { 1 => (ui::sc(128) as isize) | ((ui::sc(120) as isize) << 16), 2 => (ui::sc(104) as isize) | ((ui::sc(96) as isize) << 16), _ => 0 };
     if spacing != 0 { put(list, 0x1035, 0, spacing); } // LVM_SETICONSPACING
     ui::row_height(list, mode == 0);
     THUMBS.store(mode == 1 || mode == 2, Relaxed);
-    ST.with_borrow_mut(|st| st.thumbs = mode != 0);
+    ST.with_borrow_mut(|st| st.thumbs = mode == 1 || mode == 2 || mode == 3 || mode == 4); // tiles paint by hand like details
 }
 fn set_view_mode(mode: usize) {
     VIEW_MODE.store(mode, Relaxed);
-    let f = view_file();
+    let f = if is_thispc(&cur_dir()) { thispc_view_file() } else { view_file() };
     if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); }
     let _ = fs::write(&f, mode.to_string());
     let list = ST.with_borrow(|st| st.list);
     if !list.is_null() { apply_view(list); }
 }
 fn init_view(list: HWND) {
-    if let Ok(t) = fs::read_to_string(view_file()) { if let Ok(m) = t.trim().parse::<usize>() { if m <= 4 { VIEW_MODE.store(m, Relaxed); } } }
+    if let Ok(t) = fs::read_to_string(view_file()) { if let Ok(m) = t.trim().parse::<usize>() { if m <= 5 { VIEW_MODE.store(m, Relaxed); } } }
     apply_view(list);
 }
 fn toggle_view(h: HWND) {
-    set_view_mode((VIEW_MODE.load(Relaxed) + 1) % 5);
+    set_view_mode((VIEW_MODE.load(Relaxed) + 1) % 6);
     reload(h);
 }
 
@@ -2656,7 +2671,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x48 if ctrl => { let on = !SHOW_HIDDEN.load(Relaxed); SHOW_HIDDEN.store(on, Relaxed); let f = winrust_common::config_dir().join("hidden.txt"); if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(f, if on { "1" } else { "0" }); } // Ctrl+H: hidden files
                             0x74 => {} // F5: just the reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
-                            0x31..=0x36 if ctrl && shift => { set_view_mode([1, 1, 2, 3, 4, 0][vk as usize - 0x31]); return 0; } // Ctrl+Shift+1..6: Explorer's view shortcuts (1 = extra large, our large)
+                            0x31..=0x37 if ctrl && shift => { set_view_mode([1, 1, 2, 3, 4, 0, 5][vk as usize - 0x31]); return 0; } // Ctrl+Shift+1..7: Explorer's view shortcuts (1 = extra large, our large; 7 = tiles)
                             0x54 if ctrl => return 0, // no tabs
                             0x57 if ctrl => return 0, // no tabs
                             0x09 if ctrl => return 0, // no tabs
