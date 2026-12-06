@@ -28,7 +28,7 @@ mod jobs; // our own copier (background, progress in the status line)
 mod shellwin; // registers the window as a shell window: "Show in folder" from other apps selects the file
 mod menu; // the folder's own menu, painted in our colours
 mod preview; // the picture next to the pointer over pictures and videos
-mod power; // the desktop's Alt+F4: shut down, restart, sleep, sign out
+mod power; // the desktop's Alt+F4: shut down, restart, sleep
 mod ui; // the look: palette, painted tabs / toolbar / address pill / status line, dark theme
 mod recycle; // rust-explorer --bin: the Recycle Bin window (restore, delete, empty) without Explorer
 
@@ -236,8 +236,8 @@ unsafe fn bin_bg_menu(h: HWND) {
     menu::item(m, 1, "\u{E74D}", t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar a Lixeira", zh: "清空回收站"), false);
     menu::sep(m);
     let viewm = CreatePopupMenu();
-    for (id, mode, lbl) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标")), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标")), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标")), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表")), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"))] {
-        menu::item(viewm, id, "\u{E8A9}", lbl, VIEW_MODE.load(Relaxed) == mode);
+    for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6")] {
+        menu::item_hint(viewm, id, "\u{E8A9}", lbl, hint, VIEW_MODE.load(Relaxed) == mode);
     }
     menu::submenu(m, "\u{E8FD}", t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), viewm);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
@@ -298,16 +298,34 @@ fn std_folders() -> &'static Vec<(String, &'static str)> {
 /// listed without asking their size, which can hang on a dead share).
 fn thispc_rows() -> Vec<Row> {
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
-    let mut rows: Vec<Row> = std_folders().iter().map(|(p, _)| Row { name: p.clone(), dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
+    // Explorer's grouping: a "Folders" heading, the standard folders, then "Devices and drives".
+    // A drive row keeps its total in `size` and its free bytes in `time` (drives have no date to show).
+    let folders: Vec<Row> = std_folders().iter().map(|(p, _)| Row { name: p.clone(), dir: true, size: 0, time: 0, icon: -1, thumb: -2, hdr: false }).collect();
+    let mut drives: Vec<Row> = vec![];
     let mask = unsafe { GetLogicalDrives() };
     for i in 0..26u32 {
         if mask & (1 << i) == 0 { continue; }
         let root = format!("{}:\\", (b'A' + i as u8) as char);
         let kind = unsafe { GetDriveTypeW(w(&root).as_ptr()) };
-        let size = if kind == 4 { 0 } else { let (mut free, mut total) = (0u64, 0u64); if unsafe { GetDiskFreeSpaceExW(w(&root).as_ptr(), &mut free, &mut total, ptr::null_mut()) } != 0 { total } else { 0 } };
-        rows.push(Row { name: root, dir: true, size, time: 0, icon: -1, thumb: -2, hdr: false });
+        let (size, free) = if kind == 4 { (0, 0) } else { let (mut free, mut total) = (0u64, 0u64); if unsafe { GetDiskFreeSpaceExW(w(&root).as_ptr(), &mut free, &mut total, ptr::null_mut()) } != 0 { (total, free) } else { (0, 0) } };
+        drives.push(Row { name: root, dir: true, size, time: free, icon: -1, thumb: -2, hdr: false });
+    }
+    let mut rows: Vec<Row> = vec![];
+    if !folders.is_empty() {
+        rows.push(Row { name: format!("?{} ({})", t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹"), folders.len()), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
+        rows.extend(folders);
+    }
+    if !drives.is_empty() {
+        rows.push(Row { name: format!("?{} ({})", t!("Устройства и диски", "Devices and drives", ja: "デバイスとドライブ", pt: "Dispositivos e unidades", zh: "设备和驱动器"), drives.len()), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
+        rows.extend(drives);
     }
     rows
+}
+
+/// "35.6 GB free of 69.1 GB" for a drive row (total, free); empty when the size is unknown.
+fn drive_capacity_text(total: u64, free: u64) -> String {
+    if total == 0 { return String::new(); }
+    tf!("{} свободно из {}", "{} free of {}", ja: "{} 空き / {}", pt: "{} livres de {}", zh: "{} 可用，共 {}", size_text(free), size_text(total))
 }
 /// Whether the bin holds anything: 0 not known yet, 1 empty, 2 full. Asked off the UI thread (a big bin is slow to count).
 static BIN_FULL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -745,8 +763,8 @@ unsafe fn bg_menu(h: HWND) {
     menu::sep(m);
     if !desk() {
         let viewm = CreatePopupMenu();
-        for (id, mode, lbl) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标")), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标")), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标")), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表")), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"))] {
-            menu::item(viewm, id, "\u{E8A9}", lbl, VIEW_MODE.load(Relaxed) == mode);
+        for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6")] {
+            menu::item_hint(viewm, id, "\u{E8A9}", lbl, hint, VIEW_MODE.load(Relaxed) == mode);
         }
         menu::submenu(m, "\u{E8FD}", t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"), viewm);
         let sort = CreatePopupMenu();
@@ -2509,7 +2527,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             let Some(i) = usize::try_from(it.iItem).ok() else { return };
                             let Some(r) = rows.get_mut(i) else { return };
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
-                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if is_bin(dir) { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => bin_item_of(&r.name).and_then(|b| b.orig.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default(), 3 => size_text(r.size), _ => bin_item_of(&r.name).map(|b| type_text(&b.orig.to_string_lossy(), r.dir)).unwrap_or_default() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
+                                let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if is_bin(dir) { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => bin_item_of(&r.name).and_then(|b| b.orig.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default(), 3 => size_text(r.size), _ => bin_item_of(&r.name).map(|b| type_text(&b.orig.to_string_lossy(), r.dir)).unwrap_or_default() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 if is_drive_root(&r.name) => drive_capacity_text(r.size, r.time), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();
                                 ptr::copy_nonoverlapping(u.as_ptr(), it.pszText, u.len());
                                 *it.pszText.add(u.len()) = 0;
@@ -2595,6 +2613,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     LVN_KEYDOWN => {
                         let vk = (*(lp as *const NMLVKEYDOWN)).wVKey as u32;
                         let ctrl = GetKeyState(VK_CONTROL as i32) < 0;
+                        let shift = GetKeyState(0x10) < 0; // VK_SHIFT
                         if desk() && matches!(vk, 0x08 | 0x46 | 0x4D | 0x54 | 0x57 | 0x09 | 0x4C | 0x73) { return 0; } // browsing keys make no sense on the desktop
                         let (list, dir, paths) = selected();
                         match vk {
@@ -2637,6 +2656,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             0x48 if ctrl => { let on = !SHOW_HIDDEN.load(Relaxed); SHOW_HIDDEN.store(on, Relaxed); let f = winrust_common::config_dir().join("hidden.txt"); if let Some(d) = f.parent() { let _ = fs::create_dir_all(d); } let _ = fs::write(f, if on { "1" } else { "0" }); } // Ctrl+H: hidden files
                             0x74 => {} // F5: just the reload below
                             0x4D if ctrl => { toggle_view(h); return 0; } // Ctrl+M: details <-> thumbnails
+                            0x31..=0x36 if ctrl && shift => { set_view_mode([1, 1, 2, 3, 4, 0][vk as usize - 0x31]); return 0; } // Ctrl+Shift+1..6: Explorer's view shortcuts (1 = extra large, our large)
                             0x54 if ctrl => return 0, // no tabs
                             0x57 if ctrl => return 0, // no tabs
                             0x09 if ctrl => return 0, // no tabs

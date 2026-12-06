@@ -734,3 +734,29 @@ pub fn win11_chrome(hwnd: isize) {
         DwmSetWindowAttribute(hwnd as _, DWMWA_SYSTEMBACKDROP_TYPE as u32, &backdrop as *const _ as _, 4);
     }
 }
+
+/// Final opacity of a flyout panel: translucent enough to see the desktop tint through it even where DWM
+/// composition is absent (WinPE, CI runners without a GPU), opaque enough to keep text readable.
+pub const PANEL_ALPHA: u8 = 232;
+
+/// Visible Win11 panel dressing that does not depend on DWM: a rounded window region plus layered-window
+/// translucency, with the DWM material layered on top when composition exists. `diameter` is the corner
+/// diameter in device px. The square styles stay square and opaque.
+pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
+    use windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowRgn, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
+    win11_chrome(hwnd);
+    unsafe {
+        let square = style().square();
+        let ex = GetWindowLongPtrW(hwnd as _, GWL_EXSTYLE);
+        if ex & WS_EX_LAYERED as isize == 0 {
+            SetWindowLongPtrW(hwnd as _, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+        }
+        SetLayeredWindowAttributes(hwnd as _, 0, if square { 255 } else { PANEL_ALPHA }, LWA_ALPHA);
+        if square || diameter <= 0 {
+            SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1);
+        } else {
+            SetWindowRgn(hwnd as _, CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter), 1);
+        }
+    }
+}

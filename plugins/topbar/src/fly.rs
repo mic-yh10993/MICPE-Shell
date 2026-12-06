@@ -898,7 +898,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                 let (tl, tt) = tile_at(i);
                 v.push((r(tl, tt, tl + 104, tt + 76), Act::Tile(i)));
                 if let Some(a) = more(i) {
-                    v.push((r(tl + 66, tt + 8, tl + 96, tt + 38), a));
+                    v.push((r(tl + 70, tt, tl + 104, tt + 48), a));
                 }
             }
             let y = SL_TOP;
@@ -1127,7 +1127,7 @@ unsafe fn anim_step(hw: HWND) {
     if hw == g {
         let t = (now.saturating_sub(gt0) as f32 / 150.0).min(1.0);
         let q = t * t;
-        SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * 255.0) as u8, LWA_ALPHA);
+        SetLayeredWindowAttributes(hw, 0, ((1.0 - q) * winrust_common::style::PANEL_ALPHA as f32) as u8, LWA_ALPHA);
         SetWindowPos(hw, null_mut(), gpos.0, gpos.1 + (q * sc(10) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
             kill_ghost();
@@ -1135,7 +1135,7 @@ unsafe fn anim_step(hw: HWND) {
     } else if hw == FH.get() {
         let t = (now.saturating_sub(T0.get()) as f32 / 220.0).min(1.0);
         let p = 1.0 - (1.0 - t).powi(3);
-        SetLayeredWindowAttributes(hw, 0, (p * 255.0) as u8, LWA_ALPHA);
+        SetLayeredWindowAttributes(hw, 0, (p * winrust_common::style::PANEL_ALPHA as f32) as u8, LWA_ALPHA);
         let (x, y) = FIN.get();
         SetWindowPos(hw, null_mut(), x, y + ((1.0 - p) * sc(14) as f32) as i32, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         if t >= 1.0 {
@@ -1222,7 +1222,8 @@ pub fn toggle(k: Kind) {
         let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
-        winrust_common::style::win11_chrome(hw as isize);
+        winrust_common::style::panel_chrome(hw as isize, w, h, rr(28));
+        SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // panel_chrome set the final alpha; the fade-in starts from invisible
         if k == Kind::Start {
             // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
             DragAcceptFiles(hw, 1);
@@ -1232,7 +1233,7 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(28), rr(28)), 1);
         FH.set(hw);
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);
@@ -1532,8 +1533,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
-    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(16));
-    fill(dc, inset(cr, 1), pal().bg, sc(16));
+    fill(dc, cr, if style().light() { mix(pal().bg, pal().dim, 0.3) } else { mix(pal().bg, pal().text, 0.12) }, sc(28));
+    fill(dc, inset(cr, 1), pal().bg, sc(28));
     winrust_common::style::backdrop(dc, inset(cr, 1), sc(100) as f32 / 100.0);
     SetBkMode(dc, TRANSPARENT as i32);
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
@@ -1586,31 +1587,36 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
                 }
                 let on = states[i];
-                let base = if on { mix(card, pal().accent, 0.12) } else { card };
-                surface(dc, full, base, sc(18));
-                g(Act::Tile(i as u8), inset(full, 1), base, mix(base, pal().text, 0.05), sc(16));
-                // the round icon badge: lit in the accent when on
-                let badge = r(tl + 12, tt + 12, tl + 44, tt + 44);
-                fill(dc, badge, if on { pal().accent } else { mix(card, pal().text, 0.08) }, sc(32));
+                // Win11 tile: a wide button with the glyph centred on it (no badge or plate behind the
+                // icon), accent-filled while on; the name and state sit under the button.
+                let button = r(tl, tt, tl + 104, tt + 48);
+                let base = if on { pal().accent } else { card };
+                surface(dc, button, base, sc(12));
+                g(Act::Tile(i as u8), inset(button, 1), base, mix(base, if on { on_accent() } else { pal().text }, 0.08), sc(10));
                 let ink = if on { on_accent() } else { pal().text };
+                let chev = more(i as u8).is_some() || i == 2;
+                let icon_r = if chev { r(tl, tt, tl + 70, tt + 48) } else { button };
                 if i == 0 {
                     // the same arcs as the bar: lit by the signal, a cross when not connected
-                    wifi_glyph(dc, (badge.left + badge.right) / 2, (badge.top + badge.bottom) / 2 - sc(1), sc(15), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, if on { pal().accent } else { card }, 0.55), if q < 0 { 1 } else { 0 });
+                    wifi_glyph(dc, (icon_r.left + icon_r.right) / 2, (icon_r.top + icon_r.bottom) / 2 - sc(1), sc(16), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, base, 0.55), if q < 0 { 1 } else { 0 });
                 } else {
                     SelectObject(dc, f_glyph);
-                    text(dc, glyph, badge, ink, DT_CENTER);
+                    text(dc, glyph, icon_r, ink, DT_CENTER);
                 }
-                if let Some(m) = more(i as u8) {
-                    let mr = r(tl + 66, tt + 8, tl + 96, tt + 38);
-                    g(m, mr, base, mix(base, pal().text, 0.1), sc(30));
+                if chev {
+                    let mr = r(tl + 70, tt, tl + 104, tt + 48);
+                    fill(dc, RECT { left: mr.left, top: mr.top + sc(8), right: mr.left + 1, bottom: mr.bottom - sc(8) }, mix(base, ink, 0.2), 0);
+                    if let Some(m) = more(i as u8) {
+                        g(m, inset(mr, sc(2)), base, mix(base, ink, 0.12), sc(8));
+                    }
                     SelectObject(dc, f_gs);
-                    text(dc, "\u{E76C}", mr, pal().dim, DT_CENTER);
+                    text(dc, "\u{E76C}", mr, if on { ink } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_label);
-                text(dc, label.as_str(), r(tl + 12, tt + 46, tl + 102, tt + 62), pal().text, DT_LEFT);
+                text(dc, label.as_str(), r(tl, tt + 50, tl + 104, tt + 66), pal().text, DT_CENTER);
                 if !sub.is_empty() {
                     SelectObject(dc, f_small);
-                    text(dc, sub, r(tl + 12, tt + 61, tl + 100, tt + 75), pal().dim, DT_LEFT);
+                    text(dc, sub, r(tl, tt + 66, tl + 104, tt + 82), pal().dim, DT_CENTER);
                 }
             }
             // the volume slider on its own card
@@ -1875,7 +1881,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             MHEAD.with_borrow(|hd| {
                 if let Some((ic, glyph, title, sub)) = hd {
                     let tile = r(14, 12, 48, 46);
-                    fill(dc, tile, mix(pal().bg, pal().accent, 0.16), sc(10));
+                    // the app's own icon only: no plate or border behind it
                     if !ic.is_null() {
                         DrawIconEx(dc, tile.left + sc(5), tile.top + sc(5), *ic, sc(24), sc(24), 0, null_mut(), DI_NORMAL);
                     } else {
@@ -2068,10 +2074,14 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     _ => {}
                 }
             }
+            // footer: a hairline, then the user (glyph only, no plate) on the left, power on the right
+            fill(dc, r(20, h - 64, w - 20, h - 63), pal().line, 0);
+            SelectObject(dc, f_glyph);
+            text(dc, "\u{E77B}", r(24, h - 52, 52, h - 12), pal().accent, DT_CENTER);
             SelectObject(dc, f_small);
             let note = NOTE.with_borrow(|n| n.clone());
             let hint = if !note.is_empty() { note } else { std::env::var("USERNAME").unwrap_or_else(|_| "MICPE".into()) };
-            text(dc, &hint, r(24, h - 52, w - 200, h - 12), pal().dim, DT_LEFT);
+            text(dc, &hint, r(56, h - 52, w - 200, h - 12), pal().text, DT_LEFT);
         }
     }
 
@@ -2140,7 +2150,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let y = pop_y(h);
                 FIN.set((x, y));
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(28), rr(28)), 1);
             }
             InvalidateRect(hw, null(), 0);
         }

@@ -327,7 +327,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             text(dc, &shown, rc(x[0] + sc(16) + iw + sc(12), r.top, x[1] - sc(8), r.bottom), pal().text, DT_LEFT);
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
-            text(dc, &friendly_date(time), rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
+            let drive = crate::is_drive_root(&name);
+            text(dc, if drive { &crate::drive_capacity_text(size, time) } else { &friendly_date(time) }, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
             let kind = if in_bin {
                 crate::bin_item_of(&name).and_then(|b| b.orig.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default()
             } else if hit_of_search {
@@ -338,7 +339,14 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
                 type_text(&name, is_dir)
             };
             text(dc, &kind, rc(x[2] + sc(10), r.top, x[3] - sc(8), r.bottom), dim, DT_LEFT | DT_PATH_ELLIPSIS);
-            if !is_dir || in_bin { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
+            if drive && size > 0 {
+                // the capacity bar: used share filled in the accent, like Explorer's This PC
+                let (bl, br) = (x[3] + sc(6), x[3] + cw[3] - sc(14));
+                let (bt, bb) = ((r.top + r.bottom) / 2 - sc(3), (r.top + r.bottom) / 2 + sc(3));
+                fill(dc, rc(bl, bt, br, bb), mix(listbg(), pal().text, 0.14), sc(6));
+                let used = ((br - bl) as u64 * size.saturating_sub(time) / size) as i32;
+                if used > 0 { fill(dc, rc(bl, bt, bl + used, bb), pal().accent, sc(6)); }
+            } else if !is_dir || in_bin { text(dc, &size_text(size), rc(x[3], r.top, x[3] + cw[3] - sc(14), r.bottom), dim, DT_RIGHT); }
             if in_bin {
                 let ty = crate::bin_item_of(&name).map(|b| type_text(&b.orig.to_string_lossy(), is_dir)).unwrap_or_default();
                 text(dc, &ty, rc(x[4] + sc(10), r.top, x[4] + cw[4] - sc(8), r.bottom), dim, DT_LEFT);

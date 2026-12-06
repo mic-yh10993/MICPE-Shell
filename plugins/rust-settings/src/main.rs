@@ -766,6 +766,18 @@ fn set_show_hidden(on: bool) {
     let _ = std::fs::write(f, if on { "1" } else { "0" });
 }
 
+/// The icon and one-line description of a Personalization row, like Windows 11's cards (glyph only, no plate).
+fn pers_meta(row: &Row) -> Option<(&'static str, String)> {
+    match row {
+        Row::Cycle(_, _, Op::Theme) => Some(("\u{E771}", t!("Светлая, тёмная и контрастные темы", "Light, dark and contrast themes", ja: "ライト、ダーク、コントラスト テーマ", pt: "Temas claro, escuro e de contraste", zh: "浅色、深色和对比度主题").into())),
+        Row::Cycle(_, _, Op::Accent) => Some(("\u{E790}", t!("Цвет темы, прозрачность, цветовая тема", "Accent colour, transparency effects, colour theme", ja: "テーマの色、透明効果、カラー テーマ", pt: "Cor do tema, transparência, tema de cores", zh: "主题色、透明效果、颜色主题").into())),
+        Row::Cycle(_, _, Op::UiLang) => Some(("\u{E774}", t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面显示语言").into())),
+        Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into())),
+        Row::Item(_, _, Cmd::Wallpaper) => Some(("\u{E8B9}", t!("Выбрать картинку фона", "Choose a background picture", ja: "背景画像を選ぶ", pt: "Escolher imagem de fundo", zh: "选择桌面背景图片").into())),
+        _ => None,
+    }
+}
+
 fn personalization_rows() -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     vec![
@@ -1073,12 +1085,8 @@ unsafe fn paint(hwnd: HWND) {
                 let (glyph, tile) = ICONS.get(i).copied().unwrap_or(("", t.dim));
                 let s = p(26);
                 let tr = RECT { left: r.left + p(8), top: (r.top + r.bottom - s) / 2, right: r.left + p(8) + s, bottom: (r.top + r.bottom + s) / 2 };
-                if t.square {
-                    text(mem, icon_s, glyph, tr, if sel { t.accent } else { t.dim }, DT_CENTER);
-                } else {
-                    shape(mem, tr, tile, p(14));
-                    text(mem, icon_s, glyph, tr, rgb(255, 255, 255), DT_CENTER);
-                }
+                // the Fluent glyph itself in its colour: no plate or border behind the icon
+                text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
             }
             let Some(pg) = a.pages.get(a.page) else { return };
@@ -1100,20 +1108,25 @@ unsafe fn paint(hwnd: HWND) {
                     text(mem, section, s, RECT { left: cl + p(16), top: r.bottom - p(30), right: cr, bottom: r.bottom - p(8) }, t.dim, DT_LEFT);
                     continue;
                 }
-                // grouped card: rounded at the top of a group and at its bottom, hairlines between its rows
+                // grouped card: rounded at the top of a group and at its bottom, hairlines between its rows;
+                // Personalization rows stand alone as separate cards, like Windows 11's page
                 let (first, last) = (i == 0 || is_head(i - 1), i + 1 == n || is_head(i + 1));
-                // each row paints only its own slot: a rounded half where the group starts or ends, a square half elsewhere
                 let (rad, mid) = (rd(12), (r.top + r.bottom) / 2);
-                shape(mem, RECT { bottom: mid + 1, ..r }, t.card, if first { rad * 2 } else { 0 });
-                shape(mem, RECT { top: mid, ..r }, t.card, if last { rad * 2 } else { 0 });
-                if first {
-                    shape(mem, RECT { top: r.top + rad, bottom: mid + 1, ..r }, t.card, 0); // squares the bottom corners of the top half
-                }
-                if last {
-                    shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
-                }
-                if !first {
-                    shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
+                if a.page == 4 {
+                    shape(mem, RECT { top: r.top + p(3), bottom: r.bottom - p(3), ..r }, t.card, rad * 2);
+                } else {
+                    // each row paints only its own slot: a rounded half where the group starts or ends, a square half elsewhere
+                    shape(mem, RECT { bottom: mid + 1, ..r }, t.card, if first { rad * 2 } else { 0 });
+                    shape(mem, RECT { top: mid, ..r }, t.card, if last { rad * 2 } else { 0 });
+                    if first {
+                        shape(mem, RECT { top: r.top + rad, bottom: mid + 1, ..r }, t.card, 0); // squares the bottom corners of the top half
+                    }
+                    if last {
+                        shape(mem, RECT { top: mid, bottom: r.bottom - rad, ..r }, t.card, 0);
+                    }
+                    if !first {
+                        shape(mem, RECT { left: r.left + p(16), top: r.top, right: r.right - p(16), bottom: r.top + 1 }, t.sep, 0);
+                    }
                 }
                 if a.hover == Some(i) {
                     shape(mem, inset(r, p(4)), t.hover, rd(9) * 2);
@@ -1137,7 +1150,15 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, value, RECT { left: inner.left + lw + p(16), ..inner }, t.dim, DT_RIGHT);
                     }
                     Row::Cycle(label, value, op) => {
-                        text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT);
+                        match if a.page == 4 { pers_meta(row) } else { None } {
+                            Some((glyph, desc)) => {
+                                text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
+                                text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, t.fg, DT_LEFT);
+                                text(mem, small, &desc, RECT { top: r.top + p(28), bottom: r.bottom - p(6), ..lr }, t.dim, DT_LEFT);
+                            }
+                            None => text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT),
+                        }
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
                         let vr = RECT { right: inner.right - if chev { p(22) } else { 0 }, ..inner };
                         let open = a.pick.as_ref().is_some_and(|pk| pk.row == i);
@@ -1196,7 +1217,15 @@ unsafe fn paint(hwnd: HWND) {
                     Row::Item(label, value, cmd) => {
                         let armed = a.armed.as_deref() == Some(label.as_str());
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
-                        text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+                        match if a.page == 4 { pers_meta(row) } else { None } {
+                            Some((glyph, desc)) => {
+                                text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
+                                text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
+                                text(mem, small, &desc, RECT { top: r.top + p(28), bottom: r.bottom - p(6), ..lr }, t.dim, DT_LEFT);
+                            }
+                            None => text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT),
+                        }
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { value.clone() };
                         let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);

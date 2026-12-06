@@ -12,6 +12,7 @@ struct Entry {
     msaa_text: *const u16,
     label: Vec<u16>,
     glyph: &'static str,
+    hint: &'static str, // a dim keyboard shortcut at the right end ("" = none)
     checked: bool,
     sep: bool,
     sub: bool,
@@ -22,8 +23,12 @@ thread_local! {
 }
 
 unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU) {
+    insert_hint(m, id, label, glyph, "", checked, sep, sub);
+}
+
+unsafe fn insert_hint(m: HMENU, id: usize, label: &str, glyph: &'static str, hint: &'static str, checked: bool, sep: bool, sub: HMENU) {
     let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
-    let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: std::ptr::null(), label, glyph, checked, sep, sub: !sub.is_null() });
+    let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: std::ptr::null(), label, glyph, hint, checked, sep, sub: !sub.is_null() });
     e.msaa_text = e.label.as_ptr();
     let mut mi: MENUITEMINFOW = std::mem::zeroed();
     mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
@@ -39,6 +44,11 @@ unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked:
 
 pub unsafe fn item(m: HMENU, id: usize, glyph: &'static str, label: &str, checked: bool) {
     insert(m, id, label, glyph, checked, false, std::ptr::null_mut());
+}
+
+/// An item with a dim keyboard shortcut shown at its right end, like Explorer's View submenu.
+pub unsafe fn item_hint(m: HMENU, id: usize, glyph: &'static str, label: &str, hint: &'static str, checked: bool) {
+    insert_hint(m, id, label, glyph, hint, checked, false, std::ptr::null_mut());
 }
 
 pub unsafe fn sep(m: HMENU) {
@@ -89,10 +99,17 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         let old = SelectObject(dc, f as _);
         let mut size: SIZE = std::mem::zeroed();
         GetTextExtentPoint32W(dc, e.label.as_ptr(), e.msaa_len as i32, &mut size);
+        let mut hint_w = 0;
+        if !e.hint.is_empty() {
+            let hw: Vec<u16> = e.hint.encode_utf16().collect();
+            let mut hs: SIZE = std::mem::zeroed();
+            GetTextExtentPoint32W(dc, hw.as_ptr(), hw.len() as i32, &mut hs);
+            hint_w = hs.cx + sc(24);
+        }
         SelectObject(dc, old);
         DeleteObject(f as _);
         ReleaseDC(h, dc);
-        (mi.itemWidth, mi.itemHeight) = ((size.cx + sc(76)) as u32, sc(34) as u32);
+        (mi.itemWidth, mi.itemHeight) = ((size.cx + hint_w + sc(76)) as u32, sc(34) as u32);
         return true;
     }
     let di = &*(lp as *const DRAWITEMSTRUCT);
@@ -119,6 +136,9 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         text(dc, "\u{E76C}", right, pal().dim, DT_CENTER);
     }
     SelectObject(dc, f_txt as _);
+    if !e.hint.is_empty() {
+        text(dc, e.hint, RECT { left: r.left + sc(44), right: r.right - sc(36), ..r }, pal().dim, DT_RIGHT);
+    }
     let label = String::from_utf16_lossy(&e.label[..e.msaa_len as usize]);
     text(dc, &label, RECT { left: r.left + sc(44), right: r.right - sc(30), ..r }, pal().text, DT_LEFT);
     SelectObject(dc, old);

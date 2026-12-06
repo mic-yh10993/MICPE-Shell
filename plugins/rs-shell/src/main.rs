@@ -1,11 +1,10 @@
 // MICPE-Shell.exe   the PE shell supervisor: PECMD starts it in the SYSTEM session (SHEL in PECMD.ini);
 //                   it starts the taskbar, desktop and hotkey helper and restarts the taskbar when it dies.
 //                   It never registers itself as a Winlogon shell and needs no registry state to start.
-// MICPE-Shell.exe --sas       show the security-options screen (also Ctrl+Alt+Del / Ctrl+Shift+Esc / Win+X)
 // MICPE-Shell.exe --dry-run   print what it would start, change nothing
 // MICPE-Shell.exe --overlay   run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive.
 // Put it in %WinDir%\System32\MICPE\MICPE-Shell next to MICPE-Taskbar.exe. Recovery from a black screen:
-// Ctrl+Shift+Esc -> Task Manager, or Win+X -> security options -> restart shell.
+// Ctrl+Alt+Del or Ctrl+Shift+Esc -> Task Manager.
 // Also: starts `MICPE-Explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
 // Win+E = file manager (MICPE-Explorer.exe in the component folder).
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
@@ -207,18 +206,17 @@ fn run_shell() {
 }
 
 /// Win+D (show desktop), Win+E (file manager) and Ctrl+Shift+Esc (task manager) for sessions where Explorer is not
-/// the shell. Also owns the SAS window. Never returns.
+/// the shell. Never returns.
 fn hotkey_loop() {
     HOTKEY_TID.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
-    sas_hook_thread();
+    taskmgr_hook_thread();
     unsafe {
         RegisterHotKey(ptr::null_mut(), 1, MOD_WIN | MOD_NOREPEAT, 'D' as u32);
         RegisterHotKey(ptr::null_mut(), 2, MOD_WIN | MOD_NOREPEAT, 'E' as u32);
         RegisterHotKey(ptr::null_mut(), 3, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x1B); // Ctrl+Shift+Esc
-        let sas_msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr());
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
-            if m.message == sas_msg || m.message == WM_SAS { show_sas(); continue; }
+            if m.message == WM_TASKMGR { open_task_manager(); continue; }
             match (m.message == WM_HOTKEY).then_some(m.wParam) {
                 Some(1) => winrust_common::desktop::toggle(),
                 Some(2) => { let _ = quiet(find_exe("MICPE-Explorer.exe")).spawn(); }
@@ -229,33 +227,30 @@ fn hotkey_loop() {
     }
 }
 
-const WM_SAS: u32 = WM_APP + 7;
+const WM_TASKMGR: u32 = WM_APP + 7;
 static HOTKEY_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-static SAS_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-
-fn sas_broadcast() {
-    unsafe {
-        let msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr());
-        PostMessageW(HWND_BROADCAST, msg, 0, 0);
-    }
-}
 
 fn open_task_manager() {
-    let tm = dir().join("MICPE-TaskMgr.exe");
+    let tm = find_exe("MICPE-TaskMgr.exe");
     let _ = quiet(if tm.exists() { tm } else { "taskmgr.exe".into() }).spawn();
 }
 
-/// Best-effort Ctrl+Alt+Del capture: a low-level keyboard hook watches for Delete while Ctrl+Alt are held. Winlogon
-/// owns the real secure attention sequence and may swallow it before any hook on some builds; the guaranteed entries
-/// are Ctrl+Shift+Esc, the Start power buttons and `rs-shell --sas`.
-fn sas_hook_thread() {
+/// True when a key-down is Delete with Ctrl+Alt held (the Ctrl+Alt+Del combination).
+fn cad_pressed(vk: u32, ctrl: bool, alt: bool) -> bool {
+    vk == 0x2E && ctrl && alt
+}
+
+/// Best-effort Ctrl+Alt+Del capture: a low-level keyboard hook watches for Delete while Ctrl+Alt are held and
+/// opens Task Manager directly. Winlogon owns the real secure attention sequence and may swallow it before
+/// any hook on some builds; Ctrl+Shift+Esc always works.
+fn taskmgr_hook_thread() {
     unsafe extern "system" fn hook(code: i32, wp: usize, lp: isize) -> isize {
         unsafe {
             if code >= 0 && (wp == WM_KEYDOWN as usize || wp == WM_SYSKEYDOWN as usize) {
                 let kb = &*(lp as *const KBDLLHOOKSTRUCT);
                 let down = |vk: i32| GetAsyncKeyState(vk) & 0x8000u16 as i16 != 0;
-                if kb.vkCode == 0x2E && down(0x11) && down(0x12) { // Delete with Ctrl+Alt
-                    PostThreadMessageW(HOTKEY_TID.load(std::sync::atomic::Ordering::Relaxed), WM_SAS, 0, 0);
+                if cad_pressed(kb.vkCode, down(0x11), down(0x12)) {
+                    PostThreadMessageW(HOTKEY_TID.load(std::sync::atomic::Ordering::Relaxed), WM_TASKMGR, 0, 0);
                 }
             }
             CallNextHookEx(ptr::null_mut(), code, wp, lp)
@@ -266,143 +261,6 @@ fn sas_hook_thread() {
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
     });
-}
-
-/// The SAS options, top to bottom.
-fn sas_options() -> [&'static str; 5] {
-    use winrust_common::t;
-    [
-        t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器"),
-        t!("Перезапуск оболочки (вместо выхода)", "Restart shell (instead of sign-out)", ja: "シェルの再起動 (サインアウトの代わり)", pt: "Reiniciar o shell (em vez de sair)", zh: "重启外壳（代替注销）"),
-        t!("Перезагрузка", "Restart", ja: "再起動", pt: "Reiniciar", zh: "重启"),
-        t!("Завершение работы", "Shut down", ja: "シャットダウン", pt: "Desligar", zh: "关机"),
-        t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"),
-    ]
-}
-
-fn sas_card(w: i32, h: i32) -> (RECT, [RECT; 5]) {
-    let (cw, ch) = (460.min(w - 40), 400.min(h - 40));
-    let card = RECT { left: (w - cw) / 2, top: (h - ch) / 2, right: (w + cw) / 2, bottom: (h + ch) / 2 };
-    let mut rows = [RECT { left: 0, top: 0, right: 0, bottom: 0 }; 5];
-    for (i, r) in rows.iter_mut().enumerate() {
-        let top = card.top + 92 + i as i32 * 56;
-        *r = RECT { left: card.left + 24, top, right: card.right - 24, bottom: top + 48 };
-    }
-    (card, rows)
-}
-
-fn sas_action(i: usize) {
-    match i {
-        0 => open_task_manager(),
-        1 => { // sign-out substitute: close the bar and the desktop, the supervisor brings both back
-            unsafe {
-                let bar = FindWindowW(wide("topbar").as_ptr(), ptr::null());
-                if !bar.is_null() { PostMessageW(bar, WM_CLOSE, 0, 0); }
-                let desk = FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr());
-                if !desk.is_null() { PostMessageW(desk, WM_CLOSE, 0, 0); }
-            }
-            log("sas: shell restart requested");
-        }
-        2 => { let _ = winrust_common::power::Action::Restart.run(); }
-        3 => { let _ = winrust_common::power::Action::ShutDown.run(); }
-        _ => {}
-    }
-}
-
-unsafe extern "system" fn sas_proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
-    use windows_sys::Win32::Graphics::Gdi::*;
-    unsafe {
-        match m {
-            WM_PAINT => {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let dc = BeginPaint(h, &mut ps);
-                let mut cr: RECT = std::mem::zeroed();
-                GetClientRect(h, &mut cr);
-                let pal = winrust_common::style::pal();
-                let bg = CreateSolidBrush(0x181818); // the security screen stays dark like Windows' own
-                FillRect(dc, &cr, bg);
-                DeleteObject(bg);
-                let (card, rows) = sas_card(cr.right, cr.bottom);
-                let card_brush = CreateSolidBrush(pal.bg);
-                let pen = CreatePen(0, 1, pal.line);
-                let (ob, op) = (SelectObject(dc, card_brush), SelectObject(dc, pen));
-                RoundRect(dc, card.left, card.top, card.right, card.bottom, 16, 16);
-                SelectObject(dc, ob); SelectObject(dc, op);
-                DeleteObject(card_brush); DeleteObject(pen);
-                let font = CreateFontW(-22, 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, wide("Segoe UI Variable Text").as_ptr());
-                let of = SelectObject(dc, font);
-                SetBkMode(dc, 1);
-                SetTextColor(dc, pal.text);
-                let title = RECT { left: card.left + 24, top: card.top + 24, right: card.right - 24, bottom: card.top + 64 };
-                let t = wide(winrust_common::t!("Безопасность", "Security options", ja: "セキュリティ オプション", pt: "Opções de segurança", zh: "安全选项"));
-                DrawTextW(dc, t.as_ptr(), -1, &mut { title }, 0);
-                let small = CreateFontW(-17, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 4, 0, wide("Segoe UI Variable Text").as_ptr());
-                SelectObject(dc, small);
-                for (i, r) in rows.iter().enumerate() {
-                    let b = CreateSolidBrush(pal.hover);
-                    let ob2 = SelectObject(dc, b);
-                    let op2 = SelectObject(dc, CreatePen(0, 1, pal.line));
-                    RoundRect(dc, r.left, r.top, r.right, r.bottom, 10, 10);
-                    SelectObject(dc, ob2);
-                    let pn = SelectObject(dc, op2);
-                    DeleteObject(b); DeleteObject(pn);
-                    let mut tr = RECT { left: r.left + 16, top: r.top, right: r.right - 16, bottom: r.bottom };
-                    let txt = wide(sas_options()[i]);
-                    DrawTextW(dc, txt.as_ptr(), -1, &mut tr, 0x24); // DT_VCENTER | DT_SINGLELINE
-                }
-                SelectObject(dc, of);
-                DeleteObject(font); DeleteObject(small);
-                EndPaint(h, &ps);
-                0
-            }
-            WM_LBUTTONUP => {
-                let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-                let mut cr: RECT = std::mem::zeroed();
-                GetClientRect(h, &mut cr);
-                let (_, rows) = sas_card(cr.right, cr.bottom);
-                for (i, r) in rows.iter().enumerate() {
-                    if x >= r.left && x < r.right && y >= r.top && y < r.bottom {
-                        DestroyWindow(h);
-                        sas_action(i);
-                        return 0;
-                    }
-                }
-                0
-            }
-            WM_KEYDOWN if wp == 0x1B => { DestroyWindow(h); 0 }
-            WM_DESTROY => { SAS_HWND.store(0, std::sync::atomic::Ordering::Relaxed); 0 }
-            _ => DefWindowProcW(h, m, wp, lp),
-        }
-    }
-}
-
-/// The Win11-style security screen: a dimmed full-screen overlay with a centered rounded card. Translucent through a
-/// layered window, so it also works where DWM composition is absent (WinPE).
-fn show_sas() {
-    let existing = SAS_HWND.load(std::sync::atomic::Ordering::Relaxed);
-    if existing != 0 { unsafe { SetForegroundWindow(existing as HWND); } return; }
-    unsafe {
-        let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null());
-        let cls = wide("MicpeSas");
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(sas_proc), hInstance: inst, lpszClassName: cls.as_ptr(), hCursor: LoadCursorW(ptr::null_mut(), IDC_ARROW), ..std::mem::zeroed() });
-        let (w, h) = (GetSystemMetrics(0), GetSystemMetrics(1)); // SM_CXSCREEN / SM_CYSCREEN
-        let win = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST, cls.as_ptr(), wide("MICPE-Shell").as_ptr(), WS_POPUP, 0, 0, w, h, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-        if win.is_null() { return; }
-        SetLayeredWindowAttributes(win, 0, 242, 2); // LWA_ALPHA
-        SAS_HWND.store(win as isize, std::sync::atomic::Ordering::Relaxed);
-        ShowWindow(win, SW_SHOW);
-        SetForegroundWindow(win);
-        SetFocus(win);
-    }
-}
-
-/// Standalone SAS screen for screenshots/QA: shows the security card without the supervisor.
-fn sas_preview() {
-    show_sas();
-    unsafe {
-        let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
-    }
 }
 
 /// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
@@ -606,8 +464,6 @@ fn main() {
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] => { run_shell(); 0 }
         ["--overlay"] => { overlay(); 0 }
-        ["--sas"] => { sas_broadcast(); 0 }
-        ["--sas-preview"] => { sas_preview(); 0 }
         ["--dry-run"] => {
             println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
             autostart().iter().for_each(|c| println!("autostart: {c}"));
@@ -615,15 +471,22 @@ fn main() {
             println!("explorer ran this session's autostart: {}", startup_run());
             0
         }
-        _ => { eprintln!("usage: MICPE-Shell [--overlay | --sas | --dry-run]"); 2 }
+        _ => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run]"); 2 }
     };
     std::process::exit(code);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{exe_path, may_end_explorer};
+    use super::{cad_pressed, exe_path, may_end_explorer};
     use std::time::Duration;
+    #[test]
+    fn ctrl_alt_del_opens_task_manager() {
+        assert!(cad_pressed(0x2E, true, true));
+        assert!(!cad_pressed(0x2E, true, false));
+        assert!(!cad_pressed(0x2E, false, true));
+        assert!(!cad_pressed(0x1B, true, true));
+    }
     #[test]
     fn ends_explorer_on_markers_or_after_grace() {
         let (s, q) = (Duration::from_secs, Duration::from_secs(8)); // q: Explorer has started nothing new for 8 s

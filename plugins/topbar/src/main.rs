@@ -378,7 +378,7 @@ unsafe fn fly_toggle() {
     let scr = GetSystemMetrics(SM_CXSCREEN);
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
-    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(12), rr(12)), 1);
+    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(20), rr(20)), 1);
     let (x, y) = if vert() { (side_x(fw), (cx - fh / 2).min(GetSystemMetrics(SM_CYSCREEN) - fh - sc(8)).max(sc(8))) } else { ((cx - fw / 2).min(scr - fw - sc(8)).max(sc(8)), pop_y(fh)) };
     TF_ANIM.set((now_ms(), x, y));
     SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA); // tf_step fades it in
@@ -707,7 +707,7 @@ unsafe fn sw_layout(sw: HWND) {
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
-    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
+    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(24), rr(24)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
@@ -1666,7 +1666,7 @@ fn power_off_marker() -> PathBuf {
 
 /// The buttons of the pill; none when switched off in the bar's settings (#208), and the pill takes no room then.
 fn power_keys() -> &'static [i32] {
-    // no Restart/Shut down on the bar: power lives in the Start menu's power submenu and in SAS
+    // no Restart/Shut down on the bar: power lives in the Start menu's power submenu
     if opt(Opt::Keyboard) != 0 { &[KEYB] } else { &[] }
 }
 
@@ -3234,7 +3234,6 @@ unsafe fn start_menu() {
         ("Управление компьютером", "Computer Management", "コンピューターの管理", "Gerenciamento do Computador", "计算机管理", "compmgmt.msc"),
         ("Терминал", "Terminal", "ターミナル", "Terminal", "终端", "!term"),
         ("Диспетчер задач", "Task Manager", "タスク マネージャー", "Gerenciador de Tarefas", "任务管理器", "!taskmgr"),
-        ("Безопасность", "Security options", "セキュリティ オプション", "Opções de segurança", "安全选项", "!sas"),
         ("Параметры", "Settings", "設定", "Configurações", "设置", "ms-settings:"),
         ("Проводник", "File Explorer", "エクスプローラー", "Explorador de Arquivos", "文件资源管理器", "!thispc"),
         ("Выполнить", "Run", "ファイル名を指定して実行", "Executar", "运行", "!run"),
@@ -3262,7 +3261,6 @@ unsafe fn start_menu() {
             }
             "!run" => run_box(),
             "!taskmgr" => { let tm = winrust_common::sibling("MICPE-TaskMgr.exe"); let p = if tm.is_file() { tm.to_string_lossy().into_owned() } else { "taskmgr.exe".to_string() }; open(&wide(&p)); }
-            "!sas" => { let msg = RegisterWindowMessageW(wide("MICPE_SAS").as_ptr()); PostMessageW(HWND_BROADCAST, msg, 0, 0); }
             "!thispc" => { let fm = winrust_common::sibling("MICPE-Explorer.exe"); let _ = Command::new(fm).arg("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").spawn(); }
             "!desktop" => winrust_common::desktop::toggle(),
             "!taskview" => keys(&[VK_LWIN, VK_TAB]), // virtual desktops (#83)
@@ -3274,7 +3272,7 @@ unsafe fn start_menu() {
         }
     });
     // Windows' own letters (#321): Win+X, U, U shuts down
-    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "n", "e", "r", "d", "", "", "us", "ur", "uu"]);
+    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "e", "r", "d", "", "us", "ur", "uu"]);
 }
 
 /// Puts the open, not minimized windows side by side in the work area.

@@ -44,7 +44,7 @@ fn dialog(parent: HWND, class: &str, title: &str, cw: i32, ch: i32, proc: WNDPRO
         RegisterClassW(&WNDCLASSW { lpfnWndProc: proc, hInstance: inst, lpszClassName: w(class).as_ptr(), hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW), hbrBackground: GetSysColorBrush(5), ..std::mem::zeroed() });
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let win = CreateWindowExW(WS_EX_DLGMODALFRAME, w(class).as_ptr(), w(title).as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, (sw - cw) / 2, (sh - ch) / 2, cw, ch, parent, std::ptr::null_mut(), inst, std::ptr::null());
-        winrust_common::style::win11_chrome(win as isize);
+        winrust_common::style::panel_chrome(win as isize, cw, ch, 16);
         SetForegroundWindow(win);
         win
     }

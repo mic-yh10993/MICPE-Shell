@@ -12,6 +12,8 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfo(int action, int param, string value, int flags);
   private delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int max);
@@ -59,6 +61,26 @@ $cfg = Join-Path $env:ProgramData 'MICPE-Shell'
 New-Item -ItemType Directory -Force $cfg | Out-Null
 Set-Content (Join-Path $cfg 'lang.txt') 'zh'
 
+# A high-contrast wallpaper, so the panels' rounded corners and translucency are visible in the shots
+$sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$wp = New-Object System.Drawing.Bitmap $sb.Width, $sb.Height
+$wg = [System.Drawing.Graphics]::FromImage($wp)
+$wg.Clear([System.Drawing.Color]::FromArgb(10, 60, 140))
+foreach ($band in @(@(0, 240, 120, 30), @(1, 20, 160, 200), @(2, 250, 200, 40))) {
+  $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb($band[1], $band[2], $band[3]))
+  $off = $band[0] * [int]($sb.Width / 3)
+  $wg.FillPolygon($brush, @((New-Object System.Drawing.Point $off, $sb.Height), (New-Object System.Drawing.Point ($off + [int]($sb.Width / 2)), 0), (New-Object System.Drawing.Point ($off + [int]($sb.Width / 2) + 180), 0), (New-Object System.Drawing.Point ($off + 180), $sb.Height)))
+  $brush.Dispose()
+}
+$wg.Dispose()
+$wpPath = Join-Path $env:RUNNER_TEMP 'micpe-wallpaper.bmp'
+$wp.Save($wpPath, [System.Drawing.Imaging.ImageFormat]::Bmp)
+$wp.Dispose()
+Set-ItemProperty 'HKCU:\Control Panel\Desktop' WallpaperStyle 10
+Set-ItemProperty 'HKCU:\Control Panel\Desktop' TileWallpaper 0
+[U32]::SystemParametersInfo(20, 0, $wpPath, 3) | Out-Null
+Start-Sleep -Seconds 2
+
 function Capture([string]$name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -94,7 +116,12 @@ function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, 
       Capture ($shot -replace '\.png$', '-timeout.png')
       return
     }
-    if ($maximize) { [U32]::ShowWindow($h, 3) | Out-Null }
+    if ($maximize) {
+      # framed windows sit centred at a fixed size (not maximised), so their rounded corners show
+      $sb2 = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $ww = [Math]::Min(1180, $sb2.Width - 120); $wh = [Math]::Min(780, $sb2.Height - 120)
+      [U32]::SetWindowPos($h, [IntPtr]::Zero, [int](($sb2.Width - $ww) / 2), [int](($sb2.Height - $wh) / 2), $ww, $wh, 0x0040) | Out-Null
+    }
     [U32]::SetForegroundWindow($h) | Out-Null
     Start-Sleep -Seconds 2
     Capture $shot
@@ -185,11 +212,11 @@ try {
   Start-Sleep -Seconds 1
 }
 
-# Taskbar, Start menu, quick settings, SAS
+# Taskbar, Start menu, quick settings, task manager (Ctrl+Alt+Del opens it directly; no security-options screen)
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @() 'topbar' 'taskbar.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start') 'topbar_fly' 'start.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar_fly' 'quick.png'
-Shot-App (Join-Path $install 'MICPE-Shell.exe') @('--sas-preview') 'MicpeSas' 'sas.png'
+Shot-App (Join-Path $install 'MICPE-TaskMgr.exe') @() 'NativeWindowsGuiWindow' 'taskmgr.png' $true
 
 Get-ChildItem $shots | ForEach-Object { Write-Host "$($_.Name)`t$($_.Length) bytes" }
 if ($script:missing.Count -gt 0) { throw "missing screenshots: $($script:missing -join ', ')" }

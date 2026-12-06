@@ -14,7 +14,7 @@ static OPEN: AtomicBool = AtomicBool::new(false); // one box at a time
 static BOX: AtomicIsize = AtomicIsize::new(0); // its window while it is on screen
 
 /// Top to bottom. The first one has the focus, like in Explorer's box: Alt+F4, Enter shuts down.
-const ACTIONS: [Action; 4] = [Action::ShutDown, Action::Restart, Action::Sleep, Action::SignOut];
+const ACTIONS: [Action; 3] = [Action::ShutDown, Action::Restart, Action::Sleep];
 const FIRST_ID: i32 = 101; // clear of the dialog's own ids (IDOK, IDCANCEL...)
 
 fn action_of(id: i32) -> Option<Action> {
@@ -27,7 +27,6 @@ fn label(a: Action) -> &'static str {
         Action::ShutDown => t!("&Завершение работы", "&Shut down", ja: "シャットダウン(&U)", pt: "&Desligar", zh: "关机(&U)"),
         Action::Restart => t!("&Перезагрузка", "&Restart", ja: "再起動(&R)", pt: "&Reiniciar", zh: "重启(&R)"),
         Action::Sleep => t!("&Сон", "S&leep", ja: "スリープ(&S)", pt: "&Suspender", zh: "睡眠(&S)"),
-        Action::SignOut => t!("&Выйти из системы", "Sign &out", ja: "サインアウト(&O)", pt: "S&air", zh: "注销(&O)"),
     }
 }
 

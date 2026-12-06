@@ -97,7 +97,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 /// Running in WinPE (the MiniNT key exists only there): no user profiles to speak of, no Windows Update, no
-/// sleep or sign-out; power actions go through wpeutil.
+/// sleep; power actions go through wpeutil.
 pub fn is_pe() -> bool {
     reg::exists(r"HKLM\SYSTEM\CurrentControlSet\Control\MiniNT", None)
 }

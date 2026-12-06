@@ -1,4 +1,4 @@
-//! Shut down, restart, sleep, sign out. Used by the topbar (sleep) and the desktop's Alt+F4 box (rust-explorer).
+//! Shut down, restart, sleep. Used by the topbar (sleep) and the desktop's Alt+F4 box (rust-explorer).
 use std::{
     io,
     os::windows::process::CommandExt,
@@ -18,7 +18,6 @@ pub enum Action {
     ShutDown,
     Restart,
     Sleep,
-    SignOut,
 }
 
 impl Action {
@@ -27,18 +26,17 @@ impl Action {
         match self {
             Action::ShutDown => Some(&["/s", "/t", "0"]),
             Action::Restart => Some(&["/r", "/t", "0"]),
-            Action::SignOut => Some(&["/l"]),
             Action::Sleep => None,
         }
     }
 
     /// Does it. Sleep returns only after wake-up: call from a thread that may block.
-    /// In WinPE there is no shutdown.exe contract to rely on and no sleep or sign-out: wpeutil does the power
-    /// actions, sleep and sign-out are no-ops there (the menus hide them, this is the backstop).
+    /// In WinPE there is no shutdown.exe contract to rely on and no sleep: wpeutil does the power
+    /// actions, sleep is a no-op there (the menus hide it, this is the backstop).
     pub fn run(self) -> io::Result<()> {
         if crate::is_pe() {
             let arg = match self {
-                Action::ShutDown | Action::SignOut => Some("shutdown"),
+                Action::ShutDown => Some("shutdown"),
                 Action::Restart => Some("reboot"),
                 Action::Sleep => None,
             };
@@ -92,7 +90,6 @@ mod tests {
     fn each_action_asks_for_the_right_thing() {
         assert_eq!(Action::ShutDown.shutdown_args(), Some(&["/s", "/t", "0"][..]));
         assert_eq!(Action::Restart.shutdown_args(), Some(&["/r", "/t", "0"][..]));
-        assert_eq!(Action::SignOut.shutdown_args(), Some(&["/l"][..]));
         assert_eq!(Action::Sleep.shutdown_args(), None);
     }
 }
