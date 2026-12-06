@@ -9,7 +9,7 @@ use windows_sys::Win32::{
 };
 
 thread_local! {
-    static CACHE: std::cell::RefCell<HashMap<String, isize>> = const { std::cell::RefCell::new(HashMap::new()) };
+    static CACHE: std::cell::RefCell<HashMap<String, isize>> = std::cell::RefCell::new(HashMap::new());
 }
 
 fn wide(s: &str) -> Vec<u16> {
