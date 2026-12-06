@@ -498,6 +498,9 @@ fn tabs_add(tabs: &mut Vec<(String, Vec<String>)>, ci: usize, path: &str) -> boo
     if ci >= tabs.len() {
         return false;
     }
+    if tabs[ci].1.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        return false;
+    }
     // Moving a pinned item to a label: it leaves every other label first.
     for (_, items) in tabs.iter_mut() {
         items.retain(|p| !p.eq_ignore_ascii_case(path));
