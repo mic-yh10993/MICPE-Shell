@@ -687,7 +687,7 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
-    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(label).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone(), SendMessageW(s.list, 0x1032, 0, 0)))));
+    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(label).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone(), SendMessageW(s.list, 0x1032, 0, 0))));
     let Some((labels, active, can_back, can_fwd, thumbs, edit, dir, seln)) = snap else { EndPaint(hwnd, &ps); return };
     let clip = windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable(15) != 0; // CF_HDROP
     BUSY.set(false);
