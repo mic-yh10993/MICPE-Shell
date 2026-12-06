@@ -274,7 +274,8 @@ pub fn set_dark_titlebar(h: winapi::shared::windef::HWND, dark: bool) {
         if lib.is_null() {
             return 0;
         }
-        GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr() as *const i8).map_or(0, |f| f as usize)
+        let f = GetProcAddress(lib, b"DwmSetWindowAttribute\0".as_ptr() as *const i8);
+        if f.is_null() { 0 } else { f as usize }
     });
     if proc != 0 {
         let v = dark as i32;
