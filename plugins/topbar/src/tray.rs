@@ -64,7 +64,9 @@ pub(crate) unsafe fn tray_msg(d: &[u8]) {
                     None => {
                         let exe = exe_of(h);
                         let n = exe.rsplit('\\').next().unwrap_or("");
-                        if (n == "explorer.exe" && own_icon(&guid)) || n == "MICPE-Taskbar.exe" || (n == "onedrive.exe" && hide_onedrive()) {
+                        // hosted, the bar's own icons come from this process (its exe name is the host's, not MICPE-Taskbar.exe)
+                        let own = if winrust_common::host::hosted() { let mut pid = 0u32; GetWindowThreadProcessId(h, &mut pid); pid == std::process::id() } else { n == "MICPE-Taskbar.exe" };
+                        if (n == "explorer.exe" && own_icon(&guid)) || own || (n == "onedrive.exe" && hide_onedrive()) {
                             return; // the system's own icons are drawn by the bar itself
                         }
                         t.push(TIcon { hwnd: h, uid, guid, icon: null_mut(), cb: 0, ver: 0, hidden: false, tip: String::new(), key: n.to_string() });

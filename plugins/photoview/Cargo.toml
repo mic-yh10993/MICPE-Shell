@@ -1,12 +1,12 @@
 [package]
 name = "micpe-photoview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [[bin]]
 name = "MICPE-PhotoView"
 path = "src/main.rs"
-version = "0.1.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
 
 [dependencies]
 winrust-common = { path = "../../common" }

@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "micpe-photoview"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "embed-resource",
  "windows",
@@ -136,8 +136,21 @@ name = "micpe-shell"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "micpe-explorer",
+ "micpe-hotkeys",
+ "micpe-photoview",
+ "micpe-settings",
+ "micpe-taskbar",
+ "micpe-taskmgr",
  "windows-sys",
  "winrust-common",
+]
+
+[[package]]
+name = "micpe-shellhook"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
 ]
 
 [[package]]

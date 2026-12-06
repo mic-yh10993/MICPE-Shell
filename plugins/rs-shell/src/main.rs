@@ -1,17 +1,24 @@
-// MICPE-Shell.exe   the PE shell supervisor: PECMD starts it in the SYSTEM session (SHEL in PECMD.ini);
-//                   it starts the taskbar, desktop and hotkey helper and restarts the taskbar when it dies.
-//                   It never registers itself as a Winlogon shell and needs no registry state to start.
-// MICPE-Shell.exe --dry-run   print what it would start, change nothing
-// MICPE-Shell.exe --overlay   run NEXT TO explorer.exe (it stays the shell): topbar + desktop + keep the bar alive.
-// Put it in %WinDir%\System32\MICPE\MICPE-Shell next to MICPE-Taskbar.exe. Recovery from a black screen:
+// MICPE-Shell.exe   the single-exe PE shell (v0.3.0): one process hosts every component on its own thread
+//                   (desktop, taskbar, start, file windows, settings, task manager, photo viewer, hotkeys)
+//                   plus MICPE-ShellHook.dll next to it for the cross-process window hook. PECMD starts it
+//                   in the SYSTEM session (SHEL in PECMD.ini); it never registers itself as a Winlogon
+//                   shell and needs no registry state to start.
+// MICPE-Shell.exe                      host mode: hidden "MICPE_ShellHost" window + component threads + supervision
+// MICPE-Shell.exe --overlay            host mode next to explorer.exe (it stays the shell): no autostart, Explorer
+//                                      is ended only under the replace switch once our surfaces are up (may_end_explorer)
+// MICPE-Shell.exe --dry-run            print the built-in components and the autostart list, change nothing
+// MICPE-Shell.exe --component <name> [args...]   run one component (taskbar/explorer/desktop/settings/taskmgr/
+//                                      photoview/hotkeys); when a host is already running, explorer/settings/
+//                                      taskmgr/photoview requests are forwarded to it and this process exits
+// explorer.exe / taskmgr.exe (hard links to this exe) behave as --component explorer / --component taskmgr.
+// Put it in %WinDir%\System32\MICPE\MICPE-Shell with MICPE-ShellHook.dll beside it. Recovery from a black screen:
 // Ctrl+Alt+Del or Ctrl+Shift+Esc -> Task Manager.
-// Also: starts `MICPE-Explorer.exe --desktop` (desktop icons), Win+D = show desktop / bring the windows back (winrust-common),
-// Win+E = file manager (MICPE-Explorer.exe in the component folder).
 // shortcuts: Win+D only minimizes ordinary top-level windows (no per-monitor / virtual-desktop logic),
 // Run/Startup entries are started through `cmd /c start` (no RunOnce, no startup-delay rules, no disabled-list in
-// StartupApproved), topbar's "open" still shells out to explorer.exe for /select; upgrade when those matter.
-use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, thread, time::{Duration, Instant}};
-use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, RECT}, UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SetFocus}, WindowsAndMessaging::*}}};
+// StartupApproved); upgrade when those matter.
+use std::{os::windows::process::CommandExt, path::PathBuf, process::Command, ptr, sync::{Mutex, OnceLock, atomic::{AtomicU32, AtomicUsize, Ordering}}, thread, time::{Duration, Instant}};
+use windows_sys::{core::BOOL, Win32::{Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM}, System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW}, UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey}, WindowsAndMessaging::*}}};
+use winrust_common::host::{self, Comp};
 use winrust_common::reg;
 
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -96,10 +103,10 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 fn dir() -> PathBuf { winrust_common::exe_dir() }
 
-/// A sibling component exe in the real component folder (never resolved through a System32 link).
-fn find_exe(name: &str) -> PathBuf { winrust_common::sibling(name) }
-
 fn bar_up() -> bool { unsafe { !FindWindowW(wide("topbar").as_ptr(), std::ptr::null()).is_null() } }
+
+/// The rust-explorer desktop: class "Progman" (so Wallpaper Engine finds it), title "rs-desktop" (explorer's is "Program Manager").
+fn desktop_up() -> bool { unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() } }
 
 /// Explorer is not the shell, so the dialogs it normally places (Windows' "How do you want to open this file?" chooser,
 /// Properties, ...) can be created at (0,0) or off the monitor and get clipped (#191). Pull a shown top-level window back
@@ -172,67 +179,313 @@ fn log(msg: &str) {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log.txt")) { let _ = writeln!(f, "[{t}] {msg}"); }
 }
 
-fn run_shell() {
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
-    log("start");
-    start_app_runtime();
-    watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
-    // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
-    // --minimized left grey rectangles over the icons): hide them, the bar lists the windows anyway
-    let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE as i32 };
-    unsafe { SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as _, 0) };
-    // the desktop is blank without explorer: repaint the user's wallpaper (again below, once the session has settled)
-    thread::spawn(set_wallpaper); // the first conversion takes a second or two; do not hold up autostart
-    let list = autostart();
-    log(&format!("autostart: {} entries", list.len()));
-    for c in list {
-        let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
-        log(&format!("start {c} -> {:?}", r.map(|_| ())));
+// ---------------------------------------------------------------- components
+
+fn comp_name(comp: Comp) -> &'static str {
+    match comp {
+        Comp::Taskbar => "taskbar",
+        Comp::Explorer => "explorer",
+        Comp::Desktop => "desktop",
+        Comp::Settings => "settings",
+        Comp::TaskMgr => "taskmgr",
+        Comp::PhotoView => "photoview",
+        Comp::Hotkeys => "hotkeys",
     }
-    thread::sleep(Duration::from_secs(4)); // topbar may already have been started by its own Run entry
-    set_wallpaper();
-    // no bar yet (its logon task is gone in user mode): start it and its hotkey helper from our folder, with our normal rights
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("MICPE-Taskbar.exe")).spawn().map(|_| ()))); }
-    let hotkeys = find_exe("MICPE-Hotkeys.exe"); // lives in topbar's folder, not ours
-    if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
-    let desktop = dir().join("MICPE-Explorer.exe");
-    // the rust-explorer desktop: class "Progman" (so Wallpaper Engine finds it), title "rs-desktop" (explorer's is "Program Manager")
-    let desktop_up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
-    log(&format!("desktop exe {} exists={} up={}", desktop.display(), desktop.exists(), desktop_up()));
-    if desktop.exists() && !desktop_up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
-    // the supervisor runs on its own thread; this one owns the hotkeys (RegisterHotKey needs the thread's message loop)
-    thread::spawn(supervise);
-    hotkey_loop();
 }
 
-/// Win+D (show desktop), Win+E (file manager) and Ctrl+Shift+Esc (task manager) for sessions where Explorer is not
-/// the shell. Never returns.
-fn hotkey_loop() {
-    HOTKEY_TID.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, std::sync::atomic::Ordering::Relaxed);
-    taskmgr_hook_thread();
-    unsafe {
-        RegisterHotKey(ptr::null_mut(), 1, MOD_WIN | MOD_NOREPEAT, 'D' as u32);
-        RegisterHotKey(ptr::null_mut(), 2, MOD_WIN | MOD_NOREPEAT, 'E' as u32);
-        RegisterHotKey(ptr::null_mut(), 3, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x1B); // Ctrl+Shift+Esc
-        let mut m: MSG = std::mem::zeroed();
-        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
-            if m.message == WM_TASKMGR { open_task_manager(); continue; }
-            match (m.message == WM_HOTKEY).then_some(m.wParam) {
-                Some(1) => winrust_common::desktop::toggle(),
-                Some(2) => { let _ = quiet(find_exe("MICPE-Explorer.exe")).spawn(); }
-                Some(3) => open_task_manager(),
-                _ => { TranslateMessage(&m); DispatchMessageW(&m); }
+fn parse_comp(name: &str) -> Option<Comp> {
+    match name.to_ascii_lowercase().as_str() {
+        "taskbar" => Some(Comp::Taskbar),
+        "explorer" => Some(Comp::Explorer),
+        "desktop" => Some(Comp::Desktop),
+        "settings" => Some(Comp::Settings),
+        "taskmgr" => Some(Comp::TaskMgr),
+        "photoview" => Some(Comp::PhotoView),
+        "hotkeys" => Some(Comp::Hotkeys),
+        _ => None,
+    }
+}
+
+/// WM_HOST_OPEN carries the component id in wparam: the `Comp` discriminant.
+fn comp_from_id(id: usize) -> Option<Comp> {
+    match id {
+        x if x == Comp::Taskbar as usize => Some(Comp::Taskbar),
+        x if x == Comp::Explorer as usize => Some(Comp::Explorer),
+        x if x == Comp::Desktop as usize => Some(Comp::Desktop),
+        x if x == Comp::Settings as usize => Some(Comp::Settings),
+        x if x == Comp::TaskMgr as usize => Some(Comp::TaskMgr),
+        x if x == Comp::PhotoView as usize => Some(Comp::PhotoView),
+        x if x == Comp::Hotkeys as usize => Some(Comp::Hotkeys),
+        _ => None,
+    }
+}
+
+/// The desktop is the explorer component in its `--desktop` mode.
+fn desktop_args(args: Vec<String>) -> Vec<String> {
+    if args.iter().any(|a| a == "--desktop") { args } else { let mut v = vec!["--desktop".to_string()]; v.extend(args); v }
+}
+
+/// Runs one component on the current thread. Explorer's (and hotkeys') return code is the result.
+fn run_component(comp: Comp, args: Vec<String>) -> i32 {
+    host::set_args(args.clone());
+    match comp {
+        Comp::Taskbar => { micpe_taskbar::run_with_args(args); 0 }
+        Comp::Explorer => micpe_explorer::run_with_args(args),
+        Comp::Desktop => micpe_explorer::run_with_args(desktop_args(args)),
+        Comp::Settings => { micpe_settings::run_with_args(args); 0 }
+        Comp::TaskMgr => { micpe_taskmgr::run_with_args(args); 0 }
+        Comp::PhotoView => { micpe_photoview::run_with_args(args); 0 }
+        Comp::Hotkeys => micpe_hotkeys::run_with_args(args),
+    }
+}
+
+/// Starts one component on its own thread (the host's way of "launching" a component).
+fn spawn_component(comp: Comp, args: Vec<String>) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new().name(format!("micpe-{}", comp_name(comp))).spawn(move || { run_component(comp, args); })
+}
+
+const HOST_CLASS: &str = "MICPE_ShellHost";
+
+fn host_window_exists() -> bool { unsafe { !FindWindowW(wide(HOST_CLASS).as_ptr(), ptr::null()).is_null() } }
+
+/// Component mode (`--component`, or an explorer.exe/taskmgr.exe link): forward to a running host when there is
+/// one, else run the component right here (not hosted, so its own single-instance logic applies).
+fn component_mode(comp: Comp, args: Vec<String>) -> i32 {
+    if matches!(comp, Comp::Explorer | Comp::Settings | Comp::TaskMgr | Comp::PhotoView) && host_window_exists() {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        host::open(comp, &refs);
+        return 0;
+    }
+    run_component(comp, args)
+}
+
+// ---------------------------------------------------------------- host
+
+const WM_TASKMGR: u32 = WM_APP + 7;
+/// Window created/destroyed notice from MICPE-ShellHook.dll (wparam = window, lparam = WM_CREATE/WM_DESTROY).
+/// Placeholder for now: the taskbar polls windows itself, so the host does nothing with it yet.
+const WM_HOOK_NOTIFY: u32 = WM_APP + 0x5A1;
+static HOST_HWND: AtomicUsize = AtomicUsize::new(0);
+static MAIN_TID: AtomicU32 = AtomicU32::new(0);
+
+fn host_hwnd() -> HWND { HOST_HWND.load(Ordering::Relaxed) as HWND }
+
+struct HostState {
+    taskbar: Option<thread::JoinHandle<()>>,
+    desktop: Option<thread::JoinHandle<()>>,
+    hotkeys: Option<thread::JoinHandle<()>>,
+    starts: u32,     // taskbar restarts inside the current 120 s window
+    since: Instant,  // when that window began
+    overlay: bool,
+    replace: bool,
+    tick: u64,
+    stable: u32,     // overlay replace: consecutive looks with both our surfaces up
+    killed: bool,    // overlay replace: the shell Explorer has been ended
+    runtime: bool,   // overlay replace: ShellAppRuntime started after Explorer went
+    began: Instant,
+    expected: Vec<String>,
+    untracked: usize,
+    kids: Vec<u32>,
+    last: Instant,
+}
+
+static STATE: OnceLock<Mutex<HostState>> = OnceLock::new();
+
+fn state() -> &'static Mutex<HostState> {
+    STATE.get_or_init(|| Mutex::new(HostState {
+        taskbar: None,
+        desktop: None,
+        hotkeys: None,
+        starts: 0,
+        since: Instant::now(),
+        overlay: false,
+        replace: false,
+        tick: 0,
+        stable: 0,
+        killed: false,
+        runtime: false,
+        began: Instant::now(),
+        expected: vec![],
+        untracked: 0,
+        kids: vec![],
+        last: Instant::now(),
+    }))
+}
+
+fn finished(h: &Option<thread::JoinHandle<()>>) -> bool { h.as_ref().is_none_or(|h| h.is_finished()) }
+
+/// (Re)starts a supervised component thread and keeps its handle. False: the thread could not be spawned.
+fn start_supervised(st: &mut HostState, comp: Comp, args: Vec<String>) -> bool {
+    match spawn_component(comp, args) {
+        Ok(h) => {
+            match comp {
+                Comp::Taskbar => st.taskbar = Some(h),
+                Comp::Desktop => st.desktop = Some(h),
+                Comp::Hotkeys => st.hotkeys = Some(h),
+                _ => {}
             }
+            true
+        }
+        Err(e) => { log(&format!("{} thread spawn failed: {e}", comp_name(comp))); false }
+    }
+}
+
+fn start_supervised_now(comp: Comp, args: Vec<String>) {
+    let mut st = state().lock().unwrap();
+    start_supervised(&mut st, comp, args);
+}
+
+/// Opens a component inside the host: window components get a fresh thread per request (their own
+/// single-instance logic forwards to an already-open window); the supervised three are left alone while running.
+fn open_component(comp: Comp, args: Vec<String>) {
+    match comp {
+        Comp::Taskbar | Comp::Desktop | Comp::Hotkeys => {
+            let mut st = state().lock().unwrap();
+            let running = match comp {
+                Comp::Taskbar => !finished(&st.taskbar),
+                Comp::Desktop => !finished(&st.desktop),
+                _ => !finished(&st.hotkeys),
+            };
+            if !running { start_supervised(&mut st, comp, args); }
+        }
+        _ => { let _ = spawn_component(comp, args); }
+    }
+}
+
+/// One supervision pass (the host window's 1 s timer, or the fallback thread): park minimized stubs,
+/// restart supervised threads that ended, and (overlay replace) end Explorer once it is safe.
+fn supervise_tick() {
+    unsafe { EnumWindows(Some(park), 0) };
+    let mut st = state().lock().unwrap();
+    st.tick += 1;
+    if finished(&st.taskbar) {
+        if st.since.elapsed() > Duration::from_secs(120) { (st.starts, st.since) = (0, Instant::now()); }
+        st.starts += 1;
+        let mut give_up = st.starts > 3;
+        if !give_up && !start_supervised(&mut st, Comp::Taskbar, vec![]) { give_up = true; }
+        if give_up {
+            // the bar will not stay up: give the system's taskbar back (topbar's `--restore`, as a lib call)
+            log("taskbar keeps dying: restoring the system taskbar");
+            micpe_taskbar::restore();
+            if st.overlay {
+                if st.replace { start_shell_explorer(); }
+                log("overlay: topbar keeps dying, system shell restored");
+                std::process::exit(0);
+            }
+            // hand the session to explorer so the user is never left with nothing; in WinPE there is no
+            // explorer.exe: then keep supervising instead of leaving a shell-less session
+            if !winrust_common::is_pe() && quiet("explorer.exe").spawn().is_ok() { std::process::exit(0); }
+            log("no explorer.exe to fall back to: keep restarting topbar");
+            st.starts = 0;
+            start_supervised(&mut st, Comp::Taskbar, vec![]);
+        }
+    }
+    if finished(&st.desktop) {
+        // after we ended Explorer, a shell Explorer is back only because Settings needs it (common/src/settings.rs
+        // ends our desktop for that and brings it back when Settings closes): a desktop raised under it leaves
+        // Store apps cloaked, so wait until the loan is over
+        let lent = st.overlay && (winrust_common::settings::explorer_lent() || (st.replace && st.killed && !winrust_common::proc::shell_explorers().is_empty()));
+        if !lent {
+            log("desktop thread ended: restarting");
+            start_supervised(&mut st, Comp::Desktop, vec!["--desktop".to_string()]);
+        }
+    }
+    if finished(&st.hotkeys) {
+        log("hotkeys thread ended: restarting");
+        start_supervised(&mut st, Comp::Hotkeys, vec![]);
+    }
+    if st.overlay && st.replace && st.tick % 3 == 0 {
+        if !st.killed {
+            // both our surfaces must be on screen before the system's one goes away
+            st.stable = if bar_up() && desktop_up() { st.stable + 1 } else { 0 };
+            let missing: Vec<String> = missing_autostart(&st.expected, &winrust_common::proc::list()).into_iter().map(str::to_string).collect();
+            let prev_last = st.last;
+            st.last = last_start(&mut st.kids, winrust_common::proc::children(&winrust_common::proc::shell_explorers()), prev_last, Instant::now());
+            if st.stable >= 3 && may_end_explorer(startup_run(), st.began.elapsed(), missing.is_empty(), st.untracked, st.last.elapsed()) {
+                log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), st.began.elapsed().as_secs(), st.last.elapsed().as_secs(), missing));
+                kill_shell_explorer();
+                st.killed = true;
+            }
+        }
+        // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
+        if !st.runtime && unsafe { GetShellWindow().is_null() } {
+            start_app_runtime();
+            st.runtime = true;
         }
     }
 }
 
-const WM_TASKMGR: u32 = WM_APP + 7;
-static HOTKEY_TID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == host::WM_HOST_OPEN {
+            // lparam is a Box<Vec<String>> the sender leaked for us (see common::host::open)
+            let args: Vec<String> = if lp != 0 { *Box::from_raw(lp as *mut Vec<String>) } else { vec![] };
+            match comp_from_id(wp) {
+                Some(comp) => open_component(comp, args),
+                None => log(&format!("host open: unknown component id {wp}")),
+            }
+            return 0;
+        }
+        match msg {
+            WM_TIMER => { supervise_tick(); 0 }
+            WM_HOTKEY => {
+                match wp {
+                    1 => winrust_common::desktop::toggle(),
+                    2 => open_component(Comp::Explorer, vec![]),
+                    3 => open_component(Comp::TaskMgr, vec![]),
+                    _ => {}
+                }
+                0
+            }
+            WM_TASKMGR => { open_component(Comp::TaskMgr, vec![]); 0 }
+            WM_HOOK_NOTIFY => 0, // window created/destroyed: nothing to do (the taskbar polls)
+            WM_DESTROY => { PostQuitMessage(0); 0 }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
 
-fn open_task_manager() {
-    let tm = find_exe("MICPE-TaskMgr.exe");
-    let _ = quiet(if tm.exists() { tm } else { "taskmgr.exe".into() }).spawn();
+fn create_host_window() -> HWND {
+    unsafe {
+        let hinst = GetModuleHandleW(ptr::null());
+        let class = wide(HOST_CLASS);
+        let mut wc: WNDCLASSEXW = std::mem::zeroed();
+        wc.cbSize = size_of::<WNDCLASSEXW>() as u32;
+        wc.lpfnWndProc = Some(host_proc);
+        wc.hInstance = hinst;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassExW(&wc);
+        let title = wide("MICPE Shell Host");
+        CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, ptr::null_mut(), ptr::null_mut(), hinst, ptr::null())
+    }
+}
+
+/// Loads MICPE-ShellHook.dll from beside the exe and installs its window hook. Any failure is silent:
+/// the shell runs without cross-process window notices (the taskbar still polls).
+fn load_hook_dll() {
+    type Install = unsafe extern "system" fn() -> i32;
+    unsafe {
+        for name in ["MICPE-ShellHook.dll", "MICPE_ShellHook.dll"] {
+            let m = LoadLibraryW(wide(&dir().join(name).to_string_lossy()).as_ptr());
+            if m.is_null() { continue; }
+            if let Some(p) = GetProcAddress(m, b"MicpeInstallWindowHook\0".as_ptr()) {
+                let install: Install = std::mem::transmute(p);
+                log(&format!("window hook dll {name}: install -> {}", install()));
+                return; // the module stays loaded: the hook proc lives in it
+            }
+        }
+    }
+    log("window hook dll not loaded: continuing without it");
+}
+
+/// Win+D (show desktop), Win+E (file manager) and Ctrl+Shift+Esc (task manager) for sessions where Explorer
+/// is not the shell, registered on the host window.
+fn register_hotkeys(hwnd: HWND) {
+    unsafe {
+        RegisterHotKey(hwnd, 1, MOD_WIN | MOD_NOREPEAT, 'D' as u32);
+        RegisterHotKey(hwnd, 2, MOD_WIN | MOD_NOREPEAT, 'E' as u32);
+        RegisterHotKey(hwnd, 3, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x1B); // Ctrl+Shift+Esc
+    }
 }
 
 /// True when a key-down is Delete with Ctrl+Alt held (the Ctrl+Alt+Del combination).
@@ -250,49 +503,124 @@ fn taskmgr_hook_thread() {
                 let kb = &*(lp as *const KBDLLHOOKSTRUCT);
                 let down = |vk: i32| GetAsyncKeyState(vk) & 0x8000u16 as i16 != 0;
                 if cad_pressed(kb.vkCode, down(0x11), down(0x12)) {
-                    PostThreadMessageW(HOTKEY_TID.load(std::sync::atomic::Ordering::Relaxed), WM_TASKMGR, 0, 0);
+                    let h = host_hwnd();
+                    if h.is_null() {
+                        PostThreadMessageW(MAIN_TID.load(Ordering::Relaxed), WM_TASKMGR, 0, 0);
+                    } else {
+                        PostMessageW(h, WM_TASKMGR, 0, 0);
+                    }
                 }
             }
             CallNextHookEx(ptr::null_mut(), code, wp, lp)
         }
     }
     thread::spawn(|| unsafe {
-        SetWindowsHookExW(13, Some(hook), windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null()), 0); // WH_KEYBOARD_LL
+        SetWindowsHookExW(13, Some(hook), GetModuleHandleW(ptr::null()), 0); // WH_KEYBOARD_LL
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
     });
 }
 
-/// Keeps topbar alive; if it will not stay up, hands the session to explorer.exe and ends the shell.
-fn supervise() {
-    let (mut starts, mut since, mut misses, mut dmisses) = (0, Instant::now(), 0, 0);
-    loop {
-        unsafe { EnumWindows(Some(park), 0) };
-        let desktop = dir().join("MICPE-Explorer.exe");
-        let desktop_up = unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
-        if desktop.exists() && !desktop_up { dmisses += 1; } else { dmisses = 0; }
-        if dmisses >= 3 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmisses = 0; }
-        if bar_up() { misses = 0; } else { misses += 1; }
-        if misses >= 6 { // ~6 s: the loop ticks every second now
-            if since.elapsed() > Duration::from_secs(120) { (starts, since) = (0, Instant::now()); }
-            starts += 1;
-            if starts > 3 || quiet(find_exe("MICPE-Taskbar.exe")).spawn().is_err() {
-                // topbar will not stay up: hand the session to explorer so the user is never left with nothing.
-                // In WinPE there is no explorer.exe: then keep supervising instead of leaving a shell-less session.
-                let _ = quiet(find_exe("MICPE-Taskbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                if !winrust_common::is_pe() && quiet("explorer.exe").spawn().is_ok() { std::process::exit(0); }
-                log("no explorer.exe to fall back to: keep restarting topbar");
-                starts = 0;
-            }
-            misses = 0;
-        }
-        thread::sleep(Duration::from_secs(1));
+/// The host's message loop: supervision rides the window's 1 s timer.
+fn host_loop(hwnd: HWND) {
+    unsafe {
+        SetTimer(hwnd, 1, 1000, None);
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 { TranslateMessage(&m); DispatchMessageW(&m); }
     }
 }
 
-/// `rs-shell --overlay`: runs next to explorer.exe, which stays the real shell (Win+D / Win+E / wallpaper / Run keys are
-/// its job). Starts topbar and the rust-explorer desktop on top of it and keeps the bar alive. Started from the user's
-/// Run key, so it can live in a folder the user owns (Windows stopped starting our own shell at logon).
+/// No host window could be created: supervise from a thread and take the hotkeys on this one, like the
+/// pre-host shell did, so the session still has a working shell.
+fn fallback_loop(take_hotkeys: bool) {
+    thread::spawn(|| loop { supervise_tick(); thread::sleep(Duration::from_secs(1)); });
+    if take_hotkeys { register_hotkeys(ptr::null_mut()); }
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, ptr::null_mut(), 0, 0) > 0 {
+            if m.message == WM_TASKMGR { open_component(Comp::TaskMgr, vec![]); continue; }
+            match (m.message == WM_HOTKEY).then_some(m.wParam) {
+                Some(1) => winrust_common::desktop::toggle(),
+                Some(2) => open_component(Comp::Explorer, vec![]),
+                Some(3) => open_component(Comp::TaskMgr, vec![]),
+                _ => { TranslateMessage(&m); DispatchMessageW(&m); }
+            }
+        }
+    }
+}
+
+/// Host mode. Shell (`overlay_mode` false): the full shell — autostart, wallpaper, hotkeys, supervision.
+/// Overlay: next to explorer.exe, which stays the real shell (Win+D / Win+E / wallpaper / Run keys are its
+/// job) — no autostart, and Explorer is ended only under the replace switch once our surfaces are up.
+fn run_host(overlay_mode: bool) {
+    host::set_hosted();
+    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+    MAIN_TID.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Relaxed);
+    let replace = overlay_mode && replace_on();
+    {
+        let mut st = state().lock().unwrap();
+        st.overlay = overlay_mode;
+        st.replace = replace;
+        st.began = Instant::now();
+        st.last = st.began;
+        if replace {
+            // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
+            let (expected, untracked) = expected_autostart(&autostart());
+            log(&format!("autostart to wait for: {} exe(s) {:?}, {} other entr(ies)", expected.len(), expected, untracked));
+            st.expected = expected;
+            st.untracked = untracked;
+        }
+    }
+    if overlay_mode {
+        log(&format!("overlay start (replace explorer: {replace})"));
+        if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
+    } else {
+        log("start");
+        start_app_runtime();
+        watch_stray_windows(); // Explorer is gone here: keep its dialogs (the "open this file" chooser) on screen (#191)
+        // without explorer a minimized window is drawn as a little caption stub on the desktop (apps started with
+        // --minimized left grey rectangles over the icons): hide them, the bar lists the windows anyway
+        let mut mm = MINIMIZEDMETRICS { cbSize: size_of::<MINIMIZEDMETRICS>() as u32, iWidth: 0, iHorzGap: 0, iVertGap: 0, iArrange: ARW_HIDE as i32 };
+        unsafe { SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, mm.cbSize, &mut mm as *mut _ as _, 0) };
+    }
+    let hwnd = create_host_window();
+    HOST_HWND.store(hwnd as usize, Ordering::Relaxed);
+    if hwnd.is_null() { log("host window creation failed: falling back to thread supervision"); }
+    let take_hotkeys = !overlay_mode || replace;
+    if take_hotkeys {
+        taskmgr_hook_thread();
+        if !hwnd.is_null() { register_hotkeys(hwnd); }
+    }
+    load_hook_dll();
+    if overlay_mode {
+        let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
+        start_supervised_now(Comp::Taskbar, vec![]);
+        // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
+        // fails once the shell is gone. A second copy exits at once (one hook per session).
+        start_supervised_now(Comp::Hotkeys, vec![]);
+        let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
+        start_supervised_now(Comp::Desktop, vec!["--desktop".to_string()]);
+    } else {
+        // the desktop is blank without explorer: repaint the user's wallpaper (again below, once the session has settled)
+        thread::spawn(set_wallpaper); // the first conversion takes a second or two; do not hold up autostart
+        let list = autostart();
+        log(&format!("autostart: {} entries", list.len()));
+        for c in list {
+            let r = quiet("cmd").raw_arg(format!("/c start \"\" {c}")).creation_flags(NO_WINDOW).spawn();
+            log(&format!("start {c} -> {:?}", r.map(|_| ())));
+        }
+        set_wallpaper();
+        start_supervised_now(Comp::Taskbar, vec![]);
+        start_supervised_now(Comp::Hotkeys, vec![]);
+        start_supervised_now(Comp::Desktop, vec!["--desktop".to_string()]);
+    }
+    if hwnd.is_null() { fallback_loop(take_hotkeys); } else { host_loop(hwnd); }
+}
+
+fn run_shell() { run_host(false) }
+
+fn overlay() { run_host(true) }
+
 /// The rust-explorer plugin's "replace Explorer" switch (HKCU\Software\rs-shell\ReplaceExplorer = 1).
 fn replace_on() -> bool {
     winrust_common::reg::get_dword(r"HKCU\Software\rs-shell", "ReplaceExplorer") == Some(1)
@@ -383,95 +711,41 @@ fn start_shell_explorer() {
     log(&format!("explorer shell started -> {:?}", r.map(|_| ())));
 }
 
-fn overlay() {
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
-    let replace = replace_on();
-    log(&format!("overlay start (replace explorer: {replace})"));
-    if replace { watch_stray_windows(); } // Explorer is ended below: keep its dialogs on screen (#191)
-    let wp = thread::spawn(|| winrust_common::wallpaper::bmp(false)); // the BMP the desktop window paints; the system wallpaper stays Explorer's
-    if !bar_up() { log(&format!("topbar spawn -> {:?}", quiet(find_exe("MICPE-Taskbar.exe")).spawn().map(|_| ()))); }
-    // Win+I / Win+E / Win+D live in reshell: its Run entry may be missing (another account's HKCU), and without it Explorer's own Win+I
-    // fails once the shell is gone. A second copy exits at once (one hook per session).
-    let hk = find_exe("MICPE-Hotkeys.exe");
-    if hk.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hk).spawn().map(|_| ()))); }
-    let _ = wp.join(); // the BMP conversion (only on a fresh install or a new wallpaper) finishes before the desktop paints it
-    let desktop = dir().join("MICPE-Explorer.exe");
-    let up = || unsafe { !FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()).is_null() };
-    if desktop.exists() && !up() { log(&format!("desktop spawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); }
-    if replace {
-        // Explorer is being replaced: this thread watches, the main one owns Win+D / Win+E
-        thread::spawn(move || overlay_watch(replace, desktop, up));
-        hotkey_loop();
-    } else {
-        overlay_watch(replace, desktop, up);
+fn dry_run() {
+    println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
+    for (name, lib) in [("taskbar", "micpe_taskbar"), ("explorer", "micpe_explorer"), ("desktop", "micpe_explorer --desktop"), ("settings", "micpe_settings"), ("taskmgr", "micpe_taskmgr"), ("photoview", "micpe_photoview"), ("hotkeys", "micpe_hotkeys")] {
+        println!("component: {name} ({lib})");
     }
+    let dll = dir().join("MICPE-ShellHook.dll");
+    println!("hook dll: {} ({})", dll.display(), if dll.exists() { "found" } else { "MISSING" });
+    autostart().iter().for_each(|c| println!("autostart: {c}"));
+    println!("explorer ran this session's autostart: {}", startup_run());
 }
-
-/// Keeps topbar and the desktop alive. With `replace` it also ends the shell Explorer once both are up, and gives it back
-/// (so the user is never left without a shell) if the bar will not stay up.
-fn overlay_watch(replace: bool, desktop: PathBuf, up: impl Fn() -> bool) {
-    let (mut starts, mut misses, mut dmiss, mut stable, mut killed, mut runtime) = (0, 0, 0, 0, false, false);
-    let began = Instant::now();
-    // newer builds write no markers: watch for the autostart programs themselves instead of always waiting the full grace
-    let (expected, untracked) = if replace { expected_autostart(&autostart()) } else { (vec![], 0) };
-    if replace { log(&format!("autostart to wait for: {} exe(s) {:?}, {} other entr(ies)", expected.len(), expected, untracked)); }
-    // what the shell Explorer has started so far, and when it last started something (Startup folder shortcuts and Store
-    // apps' startup tasks are its children too, even though we cannot name them in advance)
-    let (mut kids, mut last) = (vec![], began);
-    loop {
-        thread::sleep(Duration::from_secs(3));
-        if replace && !killed {
-            // both our surfaces must be on screen before the system's one goes away
-            stable = if bar_up() && up() { stable + 1 } else { 0 };
-            let missing = missing_autostart(&expected, &winrust_common::proc::list());
-            last = last_start(&mut kids, winrust_common::proc::children(&winrust_common::proc::shell_explorers()), last, Instant::now());
-            if stable >= 3 && may_end_explorer(startup_run(), began.elapsed(), missing.is_empty(), untracked, last.elapsed()) {
-                log(&format!("autostart done (markers: {}, after {} s, last start {} s ago, not running: {:?})", startup_run(), began.elapsed().as_secs(), last.elapsed().as_secs(), missing));
-                kill_shell_explorer();
-                killed = true;
-            }
-        }
-        // once Explorer's shell window is really gone (TerminateProcess is asynchronous), also when an earlier rs-shell ended it
-        if replace && !runtime && unsafe { GetShellWindow().is_null() } {
-            start_app_runtime();
-            runtime = true;
-        }
-        // after we ended Explorer, a shell Explorer is back only because Settings needs it (common/src/settings.rs ends our
-        // desktop for that and brings it back when Settings closes): a desktop raised under it leaves Store apps cloaked
-        // asked only when the desktop is missing: a process snapshot plus a PEB read per explorer.exe every 3 s was for nothing
-        // the marker first: Settings sets it before it ends our desktop, so the gap until Explorer shows up is covered too
-        let lent = || winrust_common::settings::explorer_lent() || (replace && killed && !winrust_common::proc::shell_explorers().is_empty());
-        dmiss = if desktop.exists() && !up() && !lent() { dmiss + 1 } else { 0 };
-        if dmiss >= 2 { log(&format!("desktop respawn -> {:?}", quiet(&desktop).arg("--desktop").spawn().map(|_| ()))); dmiss = 0; }
-        if bar_up() { misses = 0; continue; }
-        misses += 1;
-        if misses < 2 { continue; }
-        starts += 1;
-        if starts > 3 || quiet(find_exe("MICPE-Taskbar.exe")).spawn().is_err() {
-            // the bar will not stay up: give the system's taskbar (and, if we ended it, Explorer) back and stop
-            let _ = quiet(find_exe("MICPE-Taskbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-            if replace { start_shell_explorer(); }
-            log("overlay: topbar keeps dying, system shell restored");
-            return;
-        }
-        misses = 0;
-    }
-}
-
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => { run_shell(); 0 }
-        ["--overlay"] => { overlay(); 0 }
-        ["--dry-run"] => {
-            println!("wallpaper: {:?}", reg::get_text(r"HKCU\Control Panel\Desktop", "WallPaper"));
-            autostart().iter().for_each(|c| println!("autostart: {c}"));
-            println!("topbar: {} ({})", find_exe("MICPE-Taskbar.exe").display(), if find_exe("MICPE-Taskbar.exe").exists() { "found" } else { "MISSING" });
-            println!("explorer ran this session's autostart: {}", startup_run());
-            0
+    let raw: Vec<String> = std::env::args().collect();
+    let argv0 = raw.first().cloned().unwrap_or_default();
+    let file = std::path::Path::new(&argv0).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let args: Vec<String> = raw.into_iter().skip(1).collect();
+    // hard-call links: started under a system name, this exe is that component
+    let code = if file == "explorer.exe" {
+        component_mode(Comp::Explorer, args)
+    } else if file == "taskmgr.exe" {
+        component_mode(Comp::TaskMgr, args)
+    } else {
+        match args.split_first() {
+            None => { run_shell(); 0 }
+            Some((f, rest)) if f == "--overlay" && rest.is_empty() => { overlay(); 0 }
+            Some((f, rest)) if f == "--dry-run" && rest.is_empty() => { dry_run(); 0 }
+            Some((f, rest)) if f == "--component" => match rest.split_first() {
+                Some((name, cargs)) => match parse_comp(name) {
+                    Some(comp) => component_mode(comp, cargs.to_vec()),
+                    None => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run | --component <taskbar|explorer|desktop|settings|taskmgr|photoview|hotkeys> [args...]]"); 2 }
+                },
+                None => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run | --component <taskbar|explorer|desktop|settings|taskmgr|photoview|hotkeys> [args...]]"); 2 }
+            },
+            _ => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run | --component <taskbar|explorer|desktop|settings|taskmgr|photoview|hotkeys> [args...]]"); 2 }
         }
-        _ => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run]"); 2 }
     };
     std::process::exit(code);
 }
@@ -551,5 +825,17 @@ mod tests {
         let off = super::parse_disabled(&out);
         assert!(off.contains("discord") && off.contains("spotify web"));
         assert!(!off.contains("onedrive") && !off.contains("odd") && !off.contains("junk"));
+    }
+    #[test]
+    fn component_names_round_trip() {
+        for name in ["taskbar", "explorer", "desktop", "settings", "taskmgr", "photoview", "hotkeys"] {
+            let comp = super::parse_comp(name).unwrap();
+            assert_eq!(super::comp_name(comp), name);
+            assert_eq!(super::comp_from_id(comp as usize).map(super::comp_name), Some(name));
+        }
+        assert!(super::parse_comp("nope").is_none());
+        assert!(super::comp_from_id(999).is_none());
+        assert_eq!(super::desktop_args(vec![]), ["--desktop"]);
+        assert_eq!(super::desktop_args(vec!["--desktop".into()]), ["--desktop"]);
     }
 }

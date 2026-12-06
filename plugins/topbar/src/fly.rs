@@ -242,7 +242,9 @@ pub fn load_apps() {
         (t!("Редактор реестра", "Registry Editor", ja: "レジストリ エディター", pt: "Editor do Registro", zh: "注册表编辑器"), sys32.join("regedit.exe")),
     ];
     for (name, path) in ours {
-        let ok = if path.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { path.is_file() };
+        // hosted, our components live in this process: they exist even with no sibling exe on disk
+        let s = path.to_string_lossy();
+        let ok = if winrust_common::host::hosted() && (s.starts_with("::{") || s.ends_with("MICPE-Explorer.exe") || s.ends_with("MICPE-Settings.exe") || s.ends_with("MICPE-TaskMgr.exe")) { true } else if s.starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { path.is_file() };
         if ok { v.push((name.to_string(), wide(&path.to_string_lossy()), None)); }
     }
     // settings pages and common files, so Start search covers apps, settings and files alike
@@ -364,7 +366,9 @@ fn pinned_load() {
         let own = winrust_common::exe_dir();
         let sys32 = PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32");
         for cand in [own.join("MICPE-Explorer.exe"), PathBuf::from("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), own.join("MICPE-Settings.exe"), own.join("MICPE-TaskMgr.exe"), sys32.join("cmd.exe"), sys32.join("regedit.exe")] {
-            let ok = if cand.as_os_str().to_string_lossy().starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { cand.is_file() };
+            // hosted, our components live in this process: they exist even with no sibling exe on disk
+            let s = cand.to_string_lossy();
+            let ok = if winrust_common::host::hosted() && (s.starts_with("::{") || s.ends_with("MICPE-Explorer.exe") || s.ends_with("MICPE-Settings.exe") || s.ends_with("MICPE-TaskMgr.exe")) { true } else if s.starts_with("::{") { own.join("MICPE-Explorer.exe").is_file() } else { cand.is_file() };
             if ok { p.push(cand.to_string_lossy().into_owned()); }
         }
         let _ = std::fs::write(pin_file(), p.join("\n"));
@@ -1389,8 +1393,12 @@ pub fn context_menu(x: i32) {
     menu(x, None, items, move |i| unsafe {
         match i {
             0 => {
-                let tm = Some(winrust_common::sibling("MICPE-TaskMgr.exe")).filter(|p| p.is_file());
-                open(&wide(&tm.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))));
+                if winrust_common::host::hosted() {
+                    winrust_common::host::open(winrust_common::host::Comp::TaskMgr, &[]);
+                } else {
+                    let tm = Some(winrust_common::sibling("MICPE-TaskMgr.exe")).filter(|p| p.is_file());
+                    open(&wide(&tm.map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| format!(r"{}\System32\taskmgr.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())))));
+                }
             }
             _ => winrust_common::settings::open("ms-settings:taskbar"),
         }
@@ -1528,7 +1536,7 @@ pub fn toggle(k: Kind) {
         let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
         let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
-        winrust_common::style::panel_chrome(hw as isize, w, h, rr(28));
+        winrust_common::style::panel_chrome(hw as isize, w, h, rr(16));
         SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // panel_chrome set the final alpha; the fade-in starts from invisible
         if k == Kind::Start {
             // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
@@ -1539,7 +1547,7 @@ pub fn toggle(k: Kind) {
         }
         FIN.set((x, fy));
         T0.set(now_ms());
-        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(28), rr(28)), 1);
+        SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
         FH.set(hw);
         FLY.set(Some(k));
         ShowWindow(hw, SW_SHOW);
@@ -1589,9 +1597,22 @@ unsafe fn launch_app(ai: usize) -> bool {
     }
     if path.starts_with("::{") {
         // a namespace address (This PC): our file manager shows it, explorer.exe is not there to ask
-        let fm = winrust_common::sibling("MICPE-Explorer.exe");
-        let _ = std::process::Command::new(fm).arg(&path).spawn();
+        if winrust_common::host::hosted() {
+            winrust_common::host::open(winrust_common::host::Comp::Explorer, &[&path]);
+        } else {
+            let fm = winrust_common::sibling("MICPE-Explorer.exe");
+            let _ = std::process::Command::new(fm).arg(&path).spawn();
+        }
         return true;
+    }
+    // hosted, our own components are threads of this process, not sibling exes to start
+    if winrust_common::host::hosted() {
+        let low = path.to_lowercase();
+        let comp = if low.ends_with("micpe-explorer.exe") { Some(winrust_common::host::Comp::Explorer) } else if low.ends_with("micpe-settings.exe") { Some(winrust_common::host::Comp::Settings) } else if low.ends_with("micpe-taskmgr.exe") { Some(winrust_common::host::Comp::TaskMgr) } else { None };
+        if let Some(comp) = comp {
+            winrust_common::host::open(comp, &[]);
+            return true;
+        }
     }
     if path.starts_with("shell:") {
         bump_name(&app.0); // open() counts only .lnk files
@@ -2671,7 +2692,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let y = pop_y(h);
                 FIN.set((x, y));
                 SetWindowPos(hw, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(28), rr(28)), 1);
+                SetWindowRgn(hw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
             }
             InvalidateRect(hw, null(), 0);
         }

@@ -8,6 +8,7 @@ members = [
     "plugins/rs-shell",
     "plugins/rust-settings",
     "plugins/photoview",
+    "hookdll",
 ]
 
 [profile.release]

@@ -180,8 +180,13 @@ pub fn open_file(parent: HWND, path: &Path) -> bool {
         }
         // pictures open in our Photos-style viewer by default (when the component is present)
         if ["jpg", "jpeg", "jfif", "png", "bmp", "gif", "tif", "tiff", "webp", "heic", "avif"].contains(&ext.as_str()) {
-            let viewer = winrust_common::sibling("MICPE-PhotoView.exe");
-            if viewer.is_file() && launch(&viewer, path) { return true; }
+            if winrust_common::host::hosted() {
+                let p = path.to_string_lossy().into_owned();
+                if winrust_common::host::open(winrust_common::host::Comp::PhotoView, &[&p]) { return true; }
+            } else {
+                let viewer = winrust_common::sibling("MICPE-PhotoView.exe");
+                if viewer.is_file() && launch(&viewer, path) { return true; }
+            }
         }
     }
     let dir = path.parent().map(|d| w(&d.to_string_lossy()));

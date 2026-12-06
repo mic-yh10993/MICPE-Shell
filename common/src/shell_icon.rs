@@ -8,10 +8,10 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows_sys::Win32::{
-    Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetObjectW, SelectObject, BITMAP, BITMAPINFO, BI_RGB, DIB_RGB_COLORS},
+    Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, Ellipse, GetObjectW, LineTo, MoveToEx, Polygon, Rectangle, SelectObject, BITMAP, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBRUSH, HPEN, PS_SOLID},
     Storage::FileSystem::GetDriveTypeW,
     UI::Shell::*,
-    UI::WindowsAndMessaging::{CopyImage, DestroyIcon, DrawIconEx, GetIconInfo, PrivateExtractIconsW, DI_NORMAL, ICONINFO, IMAGE_ICON},
+    UI::WindowsAndMessaging::{CopyImage, CreateIconIndirect, DestroyIcon, DrawIconEx, GetIconInfo, PrivateExtractIconsW, DI_NORMAL, ICONINFO, IMAGE_ICON},
 };
 
 thread_local! {
@@ -219,7 +219,11 @@ fn file_uncached(path: &str, px: i32) -> isize {
         if ic != 0 {
             return ic;
         }
-        return unsafe { stock(SIID_DRIVEFIXED as u32, px) };
+        let ic = unsafe { stock(SIID_DRIVEFIXED as u32, px) };
+        if ic != 0 {
+            return ic;
+        }
+        return unsafe { glyph_icon("drive", px) };
     }
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if matches!(ext.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
@@ -243,9 +247,18 @@ fn file_uncached(path: &str, px: i32) -> isize {
         return ic;
     }
     if std::path::Path::new(path).is_dir() {
-        return unsafe { dll(&sys32("shell32.dll"), 3, px) };
+        let ic = unsafe { dll(&sys32("shell32.dll"), 3, px) };
+        if ic != 0 {
+            return ic;
+        }
+        return unsafe { glyph_icon("folder", px) };
     }
-    0
+    let kind = match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "heic" | "avif" => "photo",
+        "exe" | "dll" | "com" | "scr" | "msi" => "app",
+        _ => "file",
+    };
+    unsafe { glyph_icon(kind, px) }
 }
 
 /// The shell's icon for a real path (file, folder, drive root, exe, shell parsing name).
@@ -255,10 +268,12 @@ pub unsafe fn file(path: &str, px: i32) -> isize {
 
 /// System32\Taskmgr.exe is our own MICPE-TaskMgr behind PECMD's hard link (same size as the
 /// sibling component), or missing: its icon would be our generic exe icon, not Task Manager's.
+/// Hosted, the link points at the single host exe, so compare against the current exe instead.
 fn taskmgr_native() -> Option<String> {
     let native = sys32("Taskmgr.exe");
     let native_len = std::fs::metadata(&native).ok()?.len();
-    let ours_len = std::fs::metadata(crate::sibling("MICPE-TaskMgr.exe")).map(|m| m.len()).unwrap_or(0);
+    let ours = if crate::host::hosted() { std::env::current_exe().unwrap_or_default() } else { crate::sibling("MICPE-TaskMgr.exe") };
+    let ours_len = std::fs::metadata(ours).map(|m| m.len()).unwrap_or(0);
     (native_len != ours_len).then_some(native)
 }
 
@@ -269,7 +284,7 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
     unsafe {
         let imageres = sys32("imageres.dll");
         let shell32 = sys32("shell32.dll");
-        match name {
+        let ic = match name {
             "explorer" => first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))),
             "thispc" => first(dll(&imageres, -109, px), first(dll(&shell32, 15, px), stock(SIID_DESKTOPPC as u32, px))),
             "settings" => first(dll(&imageres, -27, px), first(dll(&sys32("control.exe"), 0, px), stock(SIID_SETTINGS as u32, px))),
@@ -306,7 +321,10 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
             "wallpaper" => first(dll(&imageres, -113, px), dll(&imageres, -70, px)),
             "app" => first(dll(&shell32, 2, px), stock(SIID_APPLICATION as u32, px)),
             _ => 0,
-        }
+        };
+        // Extreme-slim PE: imageres/shell32 resources and stock icons may all be missing or blank.
+        // Core icons must still be visible, so the last resort is our own drawn glyph icon.
+        if ic != 0 { ic } else { glyph_icon(name, px) }
     }
 }
 
@@ -332,6 +350,175 @@ unsafe fn shell_folder(name: &str, px: i32) -> isize {
             if ic != 0 { return ic; }
         }
         stock(SIID_FOLDER as u32, px)
+    }
+}
+
+/// A self-drawn icon for `name`, built with plain GDI shapes: the last resort when a slim PE has
+/// no usable imageres/shell32 resources and no stock icons. Nothing is bundled; the shapes are
+/// simple enough to stay recognisable at 16-48 px.
+pub unsafe fn glyph_icon(name: &str, px: i32) -> isize {
+    cached(format!("glyph:{name}:{px}"), || glyph_uncached(name, px))
+}
+
+fn glyph_uncached(name: &str, px: i32) -> isize {
+    let px = px.clamp(12, 64);
+    unsafe {
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return 0;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = px;
+        bmi.bmiHeader.biHeight = -px;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(dc);
+            return 0;
+        }
+        let old = SelectObject(dc, bmp as _);
+        draw_glyph(dc, name, px);
+        // GDI writes RGB with a zero alpha byte: make drawn pixels opaque, keep the rest clear.
+        let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
+        for p in pixels.iter_mut() {
+            if *p & 0x00FF_FFFF != 0 {
+                *p |= 0xFF00_0000;
+            }
+        }
+        SelectObject(dc, old);
+        // 1bpp mask, all zero (opaque): the colour bitmap's alpha carries the shape.
+        let mask_bits = vec![0u8; (((px + 15) / 16 * 2) * px) as usize];
+        let mask = windows_sys::Win32::Graphics::Gdi::CreateBitmap(px, px, 1, 1, mask_bits.as_ptr() as *const c_void);
+        let mut ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: bmp };
+        let icon = CreateIconIndirect(&mut ii);
+        DeleteObject(bmp as _);
+        if !mask.is_null() {
+            DeleteObject(mask as _);
+        }
+        DeleteDC(dc);
+        accept(icon as isize, px)
+    }
+}
+
+fn draw_glyph(dc: windows_sys::Win32::Graphics::Gdi::HDC, name: &str, px: i32) {
+    use windows_sys::Win32::Foundation::POINT;
+    let u = |v: i32| v * px / 32;
+    let rgb = |r: u32, g: u32, b: u32| r | g << 8 | b << 16;
+    let brush = |c: u32| unsafe { CreateSolidBrush(c) };
+    let pen = |c: u32| unsafe { CreatePen(PS_SOLID, (px / 16).max(1), c) };
+    let rect = |l: i32, t: i32, r: i32, b: i32, fill: u32, line: u32| unsafe {
+        let (br, pn) = (brush(fill), pen(line));
+        let (ob, op) = (SelectObject(dc, br as _), SelectObject(dc, pn as _));
+        Rectangle(dc, u(l), u(t), u(r), u(b));
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br as _);
+        DeleteObject(pn as _);
+    };
+    let ellipse = |l: i32, t: i32, r: i32, b: i32, fill: u32, line: u32| unsafe {
+        let (br, pn) = (brush(fill), pen(line));
+        let (ob, op) = (SelectObject(dc, br as _), SelectObject(dc, pn as _));
+        Ellipse(dc, u(l), u(t), u(r), u(b));
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br as _);
+        DeleteObject(pn as _);
+    };
+    let poly = |pts: &[(i32, i32)], fill: u32, line: u32| unsafe {
+        let (br, pn) = (brush(fill), pen(line));
+        let (ob, op) = (SelectObject(dc, br as _), SelectObject(dc, pn as _));
+        let pts: Vec<POINT> = pts.iter().map(|&(x, y)| POINT { x: u(x), y: u(y) }).collect();
+        Polygon(dc, pts.as_ptr(), pts.len() as i32);
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(br as _);
+        DeleteObject(pn as _);
+    };
+    let lines = |pts: &[(i32, i32)], color: u32| unsafe {
+        let pn = pen(color);
+        let op = SelectObject(dc, pn as _);
+        if let Some(&(x, y)) = pts.first() {
+            MoveToEx(dc, u(x), u(y), std::ptr::null_mut());
+            for &(x, y) in &pts[1..] {
+                LineTo(dc, u(x), u(y));
+            }
+        }
+        SelectObject(dc, op);
+        DeleteObject(pn as _);
+    };
+    let (yellow, amber) = (rgb(255, 202, 40), rgb(214, 154, 0));
+    let (blue, deep) = (rgb(0, 120, 215), rgb(0, 84, 160));
+    let (grey, dark) = (rgb(160, 166, 175), rgb(90, 96, 106));
+    let white = rgb(245, 245, 245);
+    match name {
+        "folder" | "explorer" | "home" | "desktop" | "downloads" | "documents" | "music" | "videos" | "taskbar" => {
+            rect(4, 8, 15, 13, yellow, amber);
+            rect(3, 12, 29, 27, yellow, amber);
+        }
+        "thispc" | "display" => {
+            rect(5, 6, 27, 22, blue, deep);
+            rect(8, 9, 24, 19, rgb(120, 190, 240), deep);
+            rect(14, 22, 18, 26, dark, dark);
+            rect(9, 26, 23, 28, dark, dark);
+        }
+        "recycle" | "recycle_full" => {
+            rect(6, 8, 26, 11, dark, dark);
+            poly(&[(8, 12), (24, 12), (22, 27), (10, 27)], grey, dark);
+            if name == "recycle_full" {
+                ellipse(12, 3, 17, 8, rgb(120, 190, 240), deep);
+                ellipse(18, 4, 23, 9, yellow, amber);
+            }
+        }
+        "settings" => {
+            rect(14, 4, 18, 28, grey, dark);
+            rect(4, 14, 28, 18, grey, dark);
+            ellipse(8, 8, 24, 24, grey, dark);
+            ellipse(13, 13, 19, 19, white, dark);
+        }
+        "taskmgr" => {
+            rect(4, 6, 28, 26, white, deep);
+            lines(&[(7, 18), (12, 18), (15, 11), (19, 22), (22, 18), (26, 18)], blue);
+        }
+        "drive" => {
+            rect(5, 11, 27, 23, grey, dark);
+            ellipse(22, 16, 25, 19, rgb(48, 209, 88), dark);
+        }
+        "cmd" => {
+            rect(4, 6, 28, 26, rgb(32, 32, 32), dark);
+            lines(&[(8, 12), (14, 16), (8, 20)], white);
+            lines(&[(16, 21), (23, 21)], white);
+        }
+        "photo" | "pictures" | "personalization" | "wallpaper" | "theme" => {
+            rect(4, 6, 28, 26, rgb(170, 215, 250), deep);
+            ellipse(19, 9, 25, 15, yellow, amber);
+            poly(&[(5, 25), (14, 15), (20, 21), (24, 17), (27, 25)], rgb(70, 170, 90), rgb(40, 120, 60));
+        }
+        "sound" => {
+            poly(&[(6, 13), (12, 13), (19, 8), (19, 24), (12, 19), (6, 19)], blue, deep);
+            lines(&[(22, 12), (25, 16), (22, 20)], blue);
+        }
+        "network" | "language" | "about" => {
+            ellipse(5, 5, 27, 27, rgb(170, 215, 250), deep);
+            lines(&[(5, 16), (27, 16)], deep);
+            lines(&[(16, 5), (16, 27)], deep);
+        }
+        "bluetooth" => {
+            lines(&[(16, 5), (16, 27), (23, 20), (9, 12), (23, 12), (16, 19)], blue);
+        }
+        "accent" | "accent_custom" => {
+            ellipse(7, 7, 25, 25, blue, deep);
+            ellipse(13, 13, 19, 19, white, deep);
+        }
+        _ => {
+            rect(8, 4, 24, 28, white, grey);
+            lines(&[(17, 4), (24, 11)], grey);
+            lines(&[(11, 15), (21, 15)], grey);
+            lines(&[(11, 20), (21, 20)], grey);
+        }
     }
 }
 

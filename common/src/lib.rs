@@ -14,6 +14,7 @@ pub mod desktop;
 pub mod dynapi;
 pub mod eco;
 pub mod fg;
+pub mod host;
 pub mod launch;
 pub mod mem;
 pub mod power;
@@ -105,7 +106,11 @@ pub fn is_pe() -> bool {
 }
 
 /// The installed file manager: the copy in the component folder (the MICPE layout keeps every exe in one folder).
+/// Hosted, the file manager is a thread of this exe, so the current exe stands in for the sibling.
 pub fn file_manager() -> Option<PathBuf> {
+    if host::hosted() {
+        return std::env::current_exe().ok();
+    }
     let p = sibling("MICPE-Explorer.exe");
     p.is_file().then_some(p)
 }
@@ -113,8 +118,12 @@ pub fn file_manager() -> Option<PathBuf> {
 /// "Show in folder": opens `path`'s folder with the file selected in the installed rust-explorer, else in Windows Explorer.
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
+    let select = format!("/select,\"{path}\"");
+    if host::open(host::Comp::Explorer, &[&select]) {
+        return;
+    }
     if let Some(rx) = file_manager() {
-        let _ = Command::new(rx).raw_arg(format!("/select,\"{path}\"")).spawn();
+        let _ = Command::new(rx).raw_arg(select).spawn();
     }
 }
 

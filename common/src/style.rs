@@ -290,6 +290,49 @@ pub const PALS: [Pal; 8] = [
     Pal { bg: rgb(31, 58, 96), line: rgb(72, 108, 154), hover: rgb(58, 92, 138), active: rgb(74, 112, 160), accent: rgb(120, 190, 255), text: rgb(255, 255, 255), dim: rgb(176, 198, 226) },
 ];
 
+/// Fluent-style design tokens shared by every surface, in logical px at 96 dpi (callers scale by
+/// their own DPI factor). Spacing follows the 4 px ramp; corner radii are tiered so controls stay
+/// near-square (4-6 px) while windows and panels get the larger Win11 radius. The square styles
+/// (terminal, Win98) collapse every radius to 0 through the `radius_*` helpers.
+pub mod token {
+    pub const SPACE_XS: i32 = 4;
+    pub const SPACE_S: i32 = 8;
+    pub const SPACE_M: i32 = 12;
+    pub const SPACE_L: i32 = 16;
+    pub const SPACE_XL: i32 = 24;
+    pub const SPACE_XXL: i32 = 32;
+    /// Window and large-card corner radius.
+    pub const RADIUS_WINDOW: i32 = 8;
+    /// Flyout panel corner radius.
+    pub const RADIUS_PANEL: i32 = 8;
+    /// Card / tile corner radius.
+    pub const RADIUS_CARD: i32 = 8;
+    /// Button, input and list-item corner radius.
+    pub const RADIUS_CONTROL: i32 = 4;
+    /// Navigation row height.
+    pub const ROW_NAV: i32 = 36;
+    /// Settings / list row height.
+    pub const ROW_LIST: i32 = 40;
+    /// Command-bar height.
+    pub const BAR_COMMAND: i32 = 48;
+    /// Standard content padding.
+    pub const PAD_CONTENT: i32 = 16;
+    /// Compact content padding.
+    pub const PAD_COMPACT: i32 = 8;
+}
+
+/// Tiered corner radius for the current style (0 in the square styles).
+pub fn radius_window() -> i32 { if style().square() { 0 } else { token::RADIUS_WINDOW } }
+pub fn radius_panel() -> i32 { if style().square() { 0 } else { token::RADIUS_PANEL } }
+pub fn radius_card() -> i32 { if style().square() { 0 } else { token::RADIUS_CARD } }
+pub fn radius_control() -> i32 { if style().square() { 0 } else { token::RADIUS_CONTROL } }
+
+/// Pressed-state surface (WinUI's subtle pressed fill sits one step past hover).
+pub fn pressed() -> u32 { pal().active }
+
+/// Card stroke colour (the palette line colour).
+pub fn stroke() -> u32 { pal().line }
+
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
 pub const GOOD: u32 = rgb(48, 209, 88);
 pub const WARN: u32 = rgb(255, 214, 10);
@@ -560,10 +603,22 @@ fn font_file(name: &str) -> bool {
     std::env::var_os("WINDIR").is_some_and(|w| PathBuf::from(w).join("Fonts").join(name).is_file())
 }
 
-/// The proportional UI font: Windows 11's Segoe UI Variable where it is installed, else Segoe UI.
+/// The proportional UI font: Segoe UI Variable where installed, then Segoe UI, then Microsoft
+/// YaHei UI (the Chinese PE fallback), then Tahoma. A slim PE may lack the Segoe files; GDI would
+/// substitute silently, but naming a face that exists keeps metrics predictable.
 pub fn sans_face() -> &'static str {
     static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_file("SegUIVar.ttf") { "Segoe UI Variable Text" } else { "Segoe UI" })
+    F.get_or_init(|| {
+        if font_file("SegUIVar.ttf") {
+            "Segoe UI Variable Text"
+        } else if font_file("segoeui.ttf") {
+            "Segoe UI"
+        } else if font_file("msyh.ttc") || font_file("msyhl.ttc") {
+            "Microsoft YaHei UI"
+        } else {
+            "Tahoma"
+        }
+    })
 }
 
 /// The UI font of the current style.
@@ -576,9 +631,24 @@ pub fn ui_face() -> &'static str {
 }
 
 /// The icon font: Segoe Fluent Icons (Windows 11, same code points) or Segoe MDL2 Assets.
+/// Empty when neither file exists (a slim PE): callers must not draw private-use glyphs then —
+/// they fall back to self-drawn icons (`shell_icon` glyph icons and GDI shapes).
 pub fn icon_face() -> &'static str {
     static F: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
-    F.get_or_init(|| if font_file("SegoeIcons.ttf") { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" })
+    F.get_or_init(|| {
+        if font_file("SegoeIcons.ttf") {
+            "Segoe Fluent Icons"
+        } else if font_file("segmdl2.ttf") {
+            "Segoe MDL2 Assets"
+        } else {
+            ""
+        }
+    })
+}
+
+/// True when an icon-glyph font is installed and private-use glyphs will render.
+pub fn icon_glyphs() -> bool {
+    !icon_face().is_empty()
 }
 
 #[cfg(test)]

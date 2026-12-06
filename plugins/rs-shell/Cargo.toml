@@ -10,6 +10,12 @@ path = "src/main.rs"
 
 [dependencies]
 winrust-common = { path = "../../common" }
+micpe-taskbar = { path = "../topbar" }
+micpe-explorer = { path = "../rust-explorer" }
+micpe-settings = { path = "../rust-settings" }
+micpe-taskmgr = { path = "../rtaskmgr-win32" }
+micpe-photoview = { path = "../photoview" }
+micpe-hotkeys = { path = "../../ReShell" }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_System_Console", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

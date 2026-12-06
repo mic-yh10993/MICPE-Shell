@@ -56,7 +56,10 @@ pub fn run() {
         let (bar, tray) = unsafe { (FindWindowW(wide("topbar").as_ptr(), std::ptr::null()), FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null())) };
         let broke = broken(!bar.is_null(), !tray.is_null(), !tray.is_null() && unsafe { IsWindowVisible(tray) } != 0);
         if g.step(!bar.is_null(), broke) == Act::Recover {
-            if let Ok(exe) = std::env::current_exe() {
+            if winrust_common::host::hosted() {
+                // the bar is a thread of this same process: ask the host for it again, no --restore run under it
+                winrust_common::host::open(winrust_common::host::Comp::Taskbar, &[]);
+            } else if let Ok(exe) = std::env::current_exe() {
                 let topbar = exe.with_file_name("MICPE-Taskbar.exe");
                 let _ = Command::new(&topbar).arg("--restore").creation_flags(0x0800_0000).status();
                 let _ = Command::new(&topbar).creation_flags(0x0800_0000).spawn(); // detached: the bar outlives this call

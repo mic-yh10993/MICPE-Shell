@@ -33,20 +33,19 @@ jobs:
         run: |
           $dist = "dist/MICPE-Shell"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          $exes = @("MICPE-Taskbar.exe","MICPE-Explorer.exe","MICPE-Shell.exe","MICPE-Hotkeys.exe","MICPE-Settings.exe","MICPE-TaskMgr.exe","MICPE-PhotoView.exe")
-          foreach ($e in $exes) {
-            $p = "target/release/$e"
-            if (-not (Test-Path $p)) { throw "missing $p" }
-            Copy-Item $p $dist
-            $size = (Get-Item $p).Length
-            Write-Host "$e`t$size bytes"
+          # single component + dll: the host exe carries every component, the dll only the window hook
+          $exe = "target/release/MICPE-Shell.exe"
+          if (-not (Test-Path $exe)) { throw "missing $exe" }
+          Copy-Item $exe $dist
+          Write-Host "MICPE-Shell.exe`t$((Get-Item $exe).Length) bytes"
+          $dll = "target/release/MICPE_ShellHook.dll"
+          if (-not (Test-Path $dll)) { throw "missing $dll" }
+          Copy-Item $dll (Join-Path $dist "MICPE-ShellHook.dll")
+          Write-Host "MICPE-ShellHook.dll`t$((Get-Item $dll).Length) bytes"
+          foreach ($f in @("packaging/PECMD.ini","packaging/startnet.cmd","packaging/说明文档.md","LICENSE-MIT","LICENSE-APACHE","README.md")) {
+            if (-not (Test-Path $f)) { throw "missing $f" }
+            Copy-Item $f $dist
           }
-          Copy-Item packaging/PECMD.ini $dist
-          Copy-Item packaging/startnet.cmd $dist
-          Copy-Item packaging/说明文档.md $dist
-          Copy-Item LICENSE-MIT $dist
-          Copy-Item LICENSE-APACHE $dist
-          Copy-Item README.md $dist
           $zip = "dist/MICPE-Shell.zip"
           Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
           $zsize = (Get-Item $zip).Length

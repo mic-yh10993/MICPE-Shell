@@ -1,6 +1,6 @@
 //! Wi-Fi through the documented WLAN API (wlanapi.dll): visible networks of the first adapter, connect (a new network gets a
 //! profile built here from the password typed in the window; Windows keeps it, encrypted, like its own page does), disconnect,
-//! forget, radio on/off (Windows.Devices.Radios, which needs no admin). Events (scan done, connection result) come as messages.
+//! forget, radio on/off (the WLAN software radio switch; no WinRT). Events (scan done, connection result) come as messages.
 //! Every Wi-Fi adapter is used (a network is listed once, with the adapter that sees it best). 802.1X networks (WPA/WPA2-Enterprise,
 //! PEAP with MSCHAPv2: user name and password) get a profile with the credentials stored for the user.
 // shortcut: PEAP-MSCHAPv2 only; EAP-TLS (certificates) is not offered. The server certificate is checked against the trusted roots.
@@ -9,7 +9,7 @@ use windows_sys::{
     Win32::{Foundation::*, NetworkManagement::WiFi::*, UI::WindowsAndMessaging::PostMessageW},
     core::GUID,
 };
-use winrust_common::dynapi::wlan::{WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanReasonCodeToString, WlanRegisterNotification, WlanScan, WlanSetProfile, WlanSetProfileEapXmlUserData};
+use winrust_common::dynapi::wlan::{WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory, WlanGetAvailableNetworkList, WlanOpenHandle, WlanQueryInterface, WlanReasonCodeToString, WlanRegisterNotification, WlanScan, WlanSetInterface, WlanSetProfile, WlanSetProfileEapXmlUserData};
 
 /// The message a WLAN event posts to the window: wParam = the ACM notification code.
 /// For `wlan_notification_acm_connection_complete` lParam is a `Box<(u32 reason, String profile)>` the window takes back.
@@ -215,14 +215,13 @@ pub fn radio() -> Option<(bool, bool)> {
     any.then_some((soft, hard))
 }
 
-/// Turns the Wi-Fi radio on or off, in a thread (the WinRT call waits). The window sees the change on its next refresh.
+/// Turns the Wi-Fi software radio on or off on every adapter, in a thread. The window sees the change on its next refresh.
 pub fn set_radio(on: bool) {
     std::thread::spawn(move || {
-        use windows::Devices::Radios::{Radio, RadioKind, RadioState};
-        let _ = Radio::RequestAccessAsync().and_then(|a| a.join());
-        let Ok(radios) = Radio::GetRadiosAsync().and_then(|a| a.join()) else { return };
-        for r in radios.into_iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::WiFi)) {
-            let _ = r.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).and_then(|a| a.join());
+        let Some((c, guids)) = open_all() else { return };
+        let state = WLAN_PHY_RADIO_STATE { dwPhyIndex: 0, dot11SoftwareRadioState: if on { dot11_radio_state_on } else { dot11_radio_state_off }, dot11HardwareRadioState: dot11_radio_state_on };
+        for guid in guids {
+            unsafe { WlanSetInterface(c.0, &guid, wlan_intf_opcode_radio_state, size_of::<WLAN_PHY_RADIO_STATE>() as u32, &state as *const _ as *const _, null()) };
         }
     });
 }

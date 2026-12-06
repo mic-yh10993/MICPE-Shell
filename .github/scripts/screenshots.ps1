@@ -1,5 +1,6 @@
 # MICPE-Shell CI screenshots: run the built components on the Windows runner, capture each surface,
-# and verify hard-call link launches (explorer.exe/taskmgr.exe -> MICPE components) start cleanly.
+# and verify hard-call link launches (explorer.exe/taskmgr.exe -> MICPE-Shell.exe) start cleanly.
+# Single component + dll: every surface is MICPE-Shell.exe --component <name> in its own process.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
@@ -64,8 +65,9 @@ $log = Join-Path $shots 'link-launch.log'
 
 $install = Join-Path $env:SystemRoot 'System32\MICPE\MICPE-Shell'
 New-Item -ItemType Directory -Force $install | Out-Null
-$exes = @('MICPE-Taskbar.exe','MICPE-Explorer.exe','MICPE-Shell.exe','MICPE-Hotkeys.exe','MICPE-Settings.exe','MICPE-TaskMgr.exe','MICPE-PhotoView.exe')
-foreach ($e in $exes) { Copy-Item "target/release/$e" $install -Force }
+Copy-Item 'target/release/MICPE-Shell.exe' $install -Force
+Copy-Item 'target/release/MICPE_ShellHook.dll' (Join-Path $install 'MICPE-ShellHook.dll') -Force
+$shell = Join-Path $install 'MICPE-Shell.exe'
 
 # Chinese UI + light theme defaults for the captures
 $cfg = Join-Path $env:ProgramData 'MICPE-Shell'
@@ -154,12 +156,12 @@ function Shot-App([string]$exe, [string[]]$argv, [string]$class, [string]$shot, 
 }
 
 # File manager: This PC, then the Recycle Bin view in the same window logic
-Shot-App (Join-Path $install 'MICPE-Explorer.exe') @() 'RustExplorer' 'explorer-thispc.png' $true
-Shot-App (Join-Path $install 'MICPE-Explorer.exe') @('--bin') 'RustExplorer' 'explorer-recycle.png' $true
+Shot-App $shell @('--component','explorer') 'RustExplorer' 'explorer-thispc.png' $true
+Shot-App $shell @('--component','explorer','--bin') 'RustExplorer' 'explorer-recycle.png' $true
 
 # Desktop icons: This PC / Recycle Bin must show icons, not bare text (the PE blank-icon failure).
 # Our desktop window is titled rs-desktop; raise it over the runner's own desktop for the shot.
-$p = Start-Process -FilePath (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList @('--desktop') -PassThru -RedirectStandardError (Join-Path $shots 'desktop-stderr.log')
+$p = Start-Process -FilePath $shell -ArgumentList @('--component','desktop') -PassThru -RedirectStandardError (Join-Path $shots 'desktop-stderr.log')
 try {
   $h = Wait-Title 'rs-desktop'
   if ($h -eq [IntPtr]::Zero) {
@@ -179,7 +181,7 @@ try {
 }
 
 # Settings: personalization page
-Shot-App (Join-Path $install 'MICPE-Settings.exe') @('personal') 'WinRustSettings' 'settings-personal.png' $true
+Shot-App $shell @('--component','settings','personal') 'WinRustSettings' 'settings-personal.png' $true
 
 # Photo viewer with sample pictures (Win11 Photos layout: command bar + filmstrip)
 $pics = Join-Path $env:RUNNER_TEMP 'micpe-pics'
@@ -193,15 +195,15 @@ foreach ($spec in @(@('sample1.png', 30, 120, 220), @('sample2.png', 220, 90, 40
   $bmp.Save((Join-Path $pics $spec[0]), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
 }
-Shot-App (Join-Path $install 'MICPE-PhotoView.exe') @((Join-Path $pics 'sample1.png')) 'MicpePhoto' 'photoview.png' $true
+Shot-App $shell @('--component','photoview',(Join-Path $pics 'sample1.png')) 'MicpePhoto' 'photoview.png' $true
 
 # Archive self-test through the same code the menus call (7-Zip present, then forced absent)
 $selftestDir = Join-Path $env:RUNNER_TEMP 'micpe-selftest'
 New-Item -ItemType Directory -Force $selftestDir | Out-Null
-& (Join-Path $install 'MICPE-Explorer.exe') --archive-selftest $selftestDir | Tee-Object (Join-Path $shots 'archive-selftest.log')
+& $shell --component explorer --archive-selftest $selftestDir | Tee-Object (Join-Path $shots 'archive-selftest.log')
 if ($LASTEXITCODE -ne 0) { throw 'archive selftest failed' }
 $env:MICPE_NO_7Z = '1'
-& (Join-Path $install 'MICPE-Explorer.exe') --archive-selftest $selftestDir | Tee-Object -Append (Join-Path $shots 'archive-selftest.log')
+& $shell --component explorer --archive-selftest $selftestDir | Tee-Object -Append (Join-Path $shots 'archive-selftest.log')
 Remove-Item Env:MICPE_NO_7Z
 if ($LASTEXITCODE -ne 0) { throw 'archive selftest (no 7-Zip) failed' }
 
@@ -215,7 +217,7 @@ $fsi.FileSystemsToCreate = 3
 $fsi.Root.AddTree($isoDir, $false)
 $result = $fsi.CreateResultImage()
 [U32]::SaveStream($result.ImageStream, $isoPath)
-$p = Start-Process -FilePath (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList @('--open-iso', $isoPath) -PassThru
+$p = Start-Process -FilePath $shell -ArgumentList @('--component','explorer','--open-iso', $isoPath) -PassThru
 try {
   Start-Sleep -Seconds 6
   Capture 'iso-open.png'
@@ -231,10 +233,10 @@ try {
 $links = Join-Path $env:SystemRoot 'Temp\micpe-links'
 New-Item -ItemType Directory -Force $links | Out-Null
 Remove-Item "$links\explorer.exe", "$links\taskmgr.exe" -Force -ErrorAction SilentlyContinue
-cmd /c mklink /H "$links\explorer.exe" "$install\MICPE-Explorer.exe" | Out-Null
-if (-not (Test-Path "$links\explorer.exe")) { cmd /c mklink "$links\explorer.exe" "$install\MICPE-Explorer.exe" | Out-Null }
-cmd /c mklink /H "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null
-if (-not (Test-Path "$links\taskmgr.exe")) { cmd /c mklink "$links\taskmgr.exe" "$install\MICPE-TaskMgr.exe" | Out-Null }
+cmd /c mklink /H "$links\explorer.exe" "$install\MICPE-Shell.exe" | Out-Null
+if (-not (Test-Path "$links\explorer.exe")) { cmd /c mklink "$links\explorer.exe" "$install\MICPE-Shell.exe" | Out-Null }
+cmd /c mklink /H "$links\taskmgr.exe" "$install\MICPE-Shell.exe" | Out-Null
+if (-not (Test-Path "$links\taskmgr.exe")) { cmd /c mklink "$links\taskmgr.exe" "$install\MICPE-Shell.exe" | Out-Null }
 if (-not (Test-Path "$links\explorer.exe")) { throw 'explorer link missing' }
 if (-not (Test-Path "$links\taskmgr.exe")) { throw 'taskmgr link missing' }
 Shot-App "$links\explorer.exe" @("/e,/root,$env:SystemRoot") 'RustExplorer' 'link-explorer.png' $true
@@ -272,13 +274,13 @@ foreach ($n in 2..12) { $tabsText += "[Tab{0:d2}]`r`n$progDir\Notepad.lnk`r`n" -
 Set-Content (Join-Path $tabCfg 'topbar-tabs.txt') $tabsText -Encoding UTF8
 
 # Taskbar, Start menu, quick settings, task manager (Ctrl+Alt+Del opens it directly; no security-options screen)
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @() 'topbar' 'taskbar.png'
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start') 'topbar_fly' 'start.png'
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-folder') 'topbar_fly' 'start-folder.png'
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-tab') 'topbar_fly' 'start-tab.png'
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-tabs') 'topbar_fly' 'start-tabs.png'
-Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar_fly' 'quick.png'
-Shot-App (Join-Path $install 'MICPE-TaskMgr.exe') @() 'NativeWindowsGuiWindow' 'taskmgr.png' $true
+Shot-App $shell @('--component','taskbar') 'topbar' 'taskbar.png'
+Shot-App $shell @('--component','taskbar','--preview','start') 'topbar_fly' 'start.png'
+Shot-App $shell @('--component','taskbar','--preview','start-folder') 'topbar_fly' 'start-folder.png'
+Shot-App $shell @('--component','taskbar','--preview','start-tab') 'topbar_fly' 'start-tab.png'
+Shot-App $shell @('--component','taskbar','--preview','start-tabs') 'topbar_fly' 'start-tabs.png'
+Shot-App $shell @('--component','taskbar','--preview','quick') 'topbar_fly' 'quick.png'
+Shot-App $shell @('--component','taskmgr') 'NativeWindowsGuiWindow' 'taskmgr.png' $true
 
 Get-ChildItem $shots | ForEach-Object { Write-Host "$($_.Name)`t$($_.Length) bytes" }
 if ($script:missing.Count -gt 0) { throw "missing screenshots: $($script:missing -join ', ')" }

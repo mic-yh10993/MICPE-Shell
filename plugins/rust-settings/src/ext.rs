@@ -279,9 +279,11 @@ pub fn set_night(k: u32) {
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
         if let Ok(exe) = std::env::current_exe() {
-            sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" --nightlight", exe.display()));
+            // hosted, the main exe dispatches by component: the helper needs the component switch too
+            let helper: &[&str] = if winrust_common::host::hosted() { &["--component", "settings", "--nightlight"] } else { &["--nightlight"] };
+            sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" {}", exe.display(), helper.join(" ")));
             use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new(exe).arg("--nightlight").creation_flags(0x0800_0000).spawn();
+            let _ = std::process::Command::new(exe).args(helper).creation_flags(0x0800_0000).spawn();
         }
     } else {
         sys::set_hkcu_string(RUN, "WinRustNightLight", "");
