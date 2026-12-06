@@ -2752,6 +2752,8 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 SelectObject(dc, f_txt);
             }
             let rs = rects(k);
+            let empty_groups: std::collections::HashSet<Option<usize>> = pinned_groups().into_iter().filter(|(_, _, apps)| apps.is_empty()).map(|(_, ci, _)| ci).collect();
+            let group_names: std::collections::HashMap<usize, String> = TABS.lock().unwrap().iter().enumerate().map(|(i, (n, _))| (i, n.clone())).collect();
             let apps = APPS.lock().unwrap();
             for (rc, a) in &rs {
                 match *a {
@@ -2798,9 +2800,9 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         // Label header, styled like an all-apps letter header but carrying the label name.
                         let name = match ci {
                             None => t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定").to_string(),
-                            Some(i) => TABS.lock().unwrap().get(i).map(|(n, _)| n.clone()).unwrap_or_default(),
+                            Some(i) => group_names.get(&i).cloned().unwrap_or_default(),
                         };
-                        let empty = pinned_groups().into_iter().find(|(_, g, _)| *g == ci).is_some_and(|(_, _, apps)| apps.is_empty());
+                        let empty = empty_groups.contains(&ci);
                         SelectObject(dc, f_semi);
                         text(dc, &name, RECT { left: rc.left + sc(8), top: rc.top, right: rc.right - sc(8), bottom: rc.bottom }, pal().text, DT_LEFT);
                         if empty {
