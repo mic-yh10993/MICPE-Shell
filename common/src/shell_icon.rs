@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetObjectW, SelectObject, BITMAP, BITMAPINFO, BI_RGB, DIB_RGB_COLORS},
     Storage::FileSystem::GetDriveTypeW,
     UI::Shell::*,
-    UI::WindowsAndMessaging::{CopyImage, DestroyIcon, DrawIconEx, GetIconInfo, DI_NORMAL, ICONINFO, IMAGE_ICON},
+    UI::WindowsAndMessaging::{CopyImage, DestroyIcon, DrawIconEx, GetIconInfo, PrivateExtractIconsW, DI_NORMAL, ICONINFO, IMAGE_ICON},
 };
 
 thread_local! {
