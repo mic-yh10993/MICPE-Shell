@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -15,6 +17,9 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfo(int action, int param, string value, int flags);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  public struct RECT { public int Left, Top, Right, Bottom; }
   private delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int max);
@@ -46,6 +51,19 @@ public static class U32 {
       if (sb.ToString() == cls) { ShowWindow(h, 6); } // SW_MINIMIZE: keep runner terminals out of desktop/taskbar shots
       return true;
     }, IntPtr.Zero);
+  }
+  public static void CaptureWindow(IntPtr h, string path) {
+    RECT r;
+    GetWindowRect(h, out r);
+    int w = Math.Max(1, r.Right - r.Left), ht = Math.Max(1, r.Bottom - r.Top);
+    using (var bmp = new Bitmap(w, ht)) {
+      using (var g = Graphics.FromImage(bmp)) {
+        IntPtr dc = g.GetHdc();
+        PrintWindow(h, dc, 2); // PW_RENDERFULLCONTENT: the window's own pixels, even under runner terminals
+        g.ReleaseHdc(dc);
+      }
+      bmp.Save(path, ImageFormat.Png);
+    }
   }
   public static void SaveStream(object stream, string path) {
     var s = (IStream)stream;
@@ -182,7 +200,8 @@ try {
     [U32]::MinimizeByClass('ConsoleWindowClass')
     [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
     Start-Sleep -Seconds 2
-    Capture 'desktop.png'
+    [U32]::CaptureWindow($h, (Join-Path $shots 'desktop.png'))
+    Write-Host 'shot desktop.png'
     Add-Content $log 'OK desktop.png'
   }
 } finally {
