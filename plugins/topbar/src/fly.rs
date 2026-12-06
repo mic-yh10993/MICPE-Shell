@@ -624,12 +624,24 @@ fn ensure_app(path: &str) -> Option<usize> {
     if let Some(ai) = apps.iter().position(|a| a.1 == w) {
         return Some(ai);
     }
-    let ok = path.starts_with("shell:") || path.starts_with("::{") || path.starts_with("micpe-settings:") || std::path::Path::new(path).is_file();
+    let low = path.to_lowercase();
+    let own = low.ends_with("micpe-explorer.exe") || low.ends_with("micpe-settings.exe") || low.ends_with("micpe-taskmgr.exe");
+    let ok = path.starts_with("shell:") || path.starts_with("::{") || path.starts_with("micpe-settings:") || (own && winrust_common::host::hosted()) || std::path::Path::new(path).is_file();
     if !ok {
         return None;
     }
-    let stem = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_string();
-    let name: String = stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect();
+    let name = if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
+        t!("Этот компьютер", "This PC", ja: "PC", pt: "Este PC", zh: "此电脑").to_string()
+    } else if low.ends_with("micpe-explorer.exe") {
+        t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器").to_string()
+    } else if low.ends_with("micpe-settings.exe") {
+        t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置").to_string()
+    } else if low.ends_with("micpe-taskmgr.exe") {
+        t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器").to_string()
+    } else {
+        let stem = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().to_string();
+        stem.chars().take(1).flat_map(char::to_uppercase).chain(stem.chars().skip(1)).collect()
+    };
     apps.push((name, w));
     Some(apps.len() - 1)
 }

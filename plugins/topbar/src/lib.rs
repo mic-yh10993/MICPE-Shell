@@ -3900,6 +3900,7 @@ pub fn run_with_args(args: Vec<String>) {
             let (mut tok, mut inp): (usize, GdiplusStartupInput) = (0, zeroed());
             inp.GdiplusVersion = 1;
             GdiplusStartup(&mut tok, &inp, null_mut());
+            winrust_common::host::set_hosted(); // preview runs inside the single exe: own components exist for the screenshot
             fly::init(GetModuleHandleW(null()));
             thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);

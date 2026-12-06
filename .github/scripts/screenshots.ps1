@@ -304,6 +304,7 @@ Set-Content (Join-Path $tabCfg 'topbar-tabs.txt') $tabsText -Encoding UTF8
 [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
 [U32]::MinimizeByClass('ConsoleWindowClass')
 Shot-App $shell @('--component','taskbar') 'topbar' 'taskbar.png'
+Remove-Item (Join-Path $tabCfg 'topbar-start.txt') -Force -ErrorAction SilentlyContinue
 Shot-App $shell @('--component','taskbar','--preview','start') 'topbar_fly' 'start.png'
 Shot-App $shell @('--component','taskbar','--preview','start-folder') 'topbar_fly' 'start-folder.png'
 Shot-App $shell @('--component','taskbar','--preview','start-tab') 'topbar_fly' 'start-tab.png'
