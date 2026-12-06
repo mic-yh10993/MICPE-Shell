@@ -1180,7 +1180,7 @@ unsafe fn paint_nav(hwnd: HWND) {
                 SelectObject(dc, f_glyph);
                 text(dc, if NAVEXPANDED.get() { "\u{E70D}" } else { "\u{E76C}" }, rc(r.left + sc(2), line.top, r.left + sc(18), line.bottom), pal().dim, DT_CENTER);
             }
-            let ic = winrust_common::shell_icon::known(it.icon, sc(20)) as HICON;
+            let ic = (if it.indent { winrust_common::shell_icon::file(&it.path.to_string_lossy(), sc(20)) } else { winrust_common::shell_icon::known(it.icon, sc(20)) }) as HICON;
             if !ic.is_null() {
                 DrawIconEx(dc, ix, (line.top + line.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, ptr::null_mut(), DI_NORMAL);
             } else {

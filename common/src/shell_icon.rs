@@ -80,7 +80,10 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
                 if ic != 0 { ic } else { stock(SIID_FOLDER as u32, px) }
             }
             "thispc" => stock(SIID_DESKTOPPC as u32, px),
-            "settings" => stock(SIID_SETTINGS as u32, px),
+            "settings" => {
+                let ic = file(&sys32("control.exe"), px);
+                if ic != 0 { ic } else { stock(SIID_SETTINGS as u32, px) }
+            }
             "taskmgr" => {
                 let ic = file(&sys32("Taskmgr.exe"), px);
                 if ic != 0 { ic } else { stock(SIID_APPLICATION as u32, px) }
@@ -104,11 +107,15 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
             "network" => stock(SIID_NETWORKCONNECT as u32, px),
             "bluetooth" => stock(SIID_INTERNET as u32, px),
             "personalization" => stock(SIID_IMAGEFILES as u32, px),
-            "taskbar" => stock(SIID_SETTINGS as u32, px),
+            "taskbar" => {
+                let exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()));
+                let ic = file(&exe, px);
+                if ic != 0 { ic } else { stock(SIID_SETTINGS as u32, px) }
+            }
             "about" => stock(SIID_INFO as u32, px),
             "language" => stock(SIID_WORLD as u32, px),
             "theme" => stock(SIID_IMAGEFILES as u32, px),
-            "accent" => stock(SIID_SETTINGS as u32, px),
+            "accent" => stock(SIID_IMAGEFILES as u32, px),
             "wallpaper" => stock(SIID_IMAGEFILES as u32, px),
             "app" => stock(SIID_APPLICATION as u32, px),
             _ => 0,
@@ -116,10 +123,29 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
     }
 }
 
-/// A known folder's own shell icon (Desktop, Downloads, ...), by its shell parsing name.
+/// A known folder's own shell icon (Desktop, Downloads, ...), by its real path.
 unsafe fn shell_folder(name: &str, px: i32) -> isize {
-    let ic = unsafe { file(&format!("shell:{name}"), px) };
-    if ic != 0 { ic } else { unsafe { stock(SIID_FOLDER as u32, px) } }
+    use windows_sys::core::GUID;
+    let guid = match name {
+        "Desktop" => GUID::from_values(0xB4BFCC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41]),
+        "Downloads" => GUID::from_values(0x374DE290, 0x123F, 0x4565, [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B]),
+        "Personal" => GUID::from_values(0xFDD39AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7]),
+        "My Pictures" => GUID::from_values(0x33E28130, 0x4E1E, 0x4676, [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB]),
+        "My Music" => GUID::from_values(0x4BD8D571, 0x6D19, 0x48D3, [0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43]),
+        _ => GUID::from_values(0x18989B1D, 0x99B5, 0x455B, [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC]),
+    };
+    unsafe {
+        let mut ptr: *mut u16 = std::ptr::null_mut();
+        if SHGetKnownFolderPath(&guid, 0, std::ptr::null_mut(), &mut ptr) >= 0 && !ptr.is_null() {
+            let mut n = 0;
+            while *ptr.add(n) != 0 { n += 1; }
+            let path = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, n));
+            windows_sys::Win32::System::Com::CoTaskMemFree(ptr as *const std::ffi::c_void);
+            let ic = file(&path, px);
+            if ic != 0 { return ic; }
+        }
+        stock(SIID_FOLDER as u32, px)
+    }
 }
 
 /// Draws the named Windows icon (see `known`) into the square at (x, y) of side `px`. False when there is none.

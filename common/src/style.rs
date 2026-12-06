@@ -737,7 +737,7 @@ pub fn win11_chrome(hwnd: isize) {
 
 /// Final opacity of a flyout panel: translucent enough to see the desktop tint through it even where DWM
 /// composition is absent (WinPE, CI runners without a GPU), opaque enough to keep text readable.
-pub const PANEL_ALPHA: u8 = 240;
+pub const PANEL_ALPHA: u8 = 248;
 
 /// Visible Win11 panel dressing that does not depend on DWM: a rounded window region plus layered-window
 /// translucency, with the DWM material layered on top when composition exists. `diameter` is the corner
