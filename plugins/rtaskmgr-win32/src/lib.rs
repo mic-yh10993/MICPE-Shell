@@ -250,14 +250,14 @@ pub fn run_with_args(args: Vec<String>) {
         match msg {
             WM_NCPAINT => {
                 unsafe { DefWindowProcW(hwnd, msg, w, l) };
-                winrust_common::style::caption::paint(hwnd as isize);
+                unsafe { winrust_common::style::caption::paint(hwnd as isize) };
                 return Some(0);
             }
             WM_NCHITTEST => {
-                if let Some(r) = winrust_common::style::caption::hit(hwnd as isize, l) { return Some(r); }
+                if let Some(r) = unsafe { winrust_common::style::caption::hit(hwnd as isize, l) } { return Some(r); }
             }
             WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
-                if let Some(r) = winrust_common::style::caption::mouse(hwnd as isize, msg, w, l) { return Some(r); }
+                if let Some(r) = unsafe { winrust_common::style::caption::mouse(hwnd as isize, msg, w, l) } { return Some(r); }
             }
             _ => {}
         }
