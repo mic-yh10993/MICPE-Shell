@@ -23,7 +23,12 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn cached(key: String, make: impl FnOnce() -> isize) -> isize {
-    CACHE.with_borrow_mut(|c| *c.entry(key).or_insert_with(make))
+    // never hold the borrow across `make`: building one icon may build another (file -> known -> dll)
+    if let Some(v) = CACHE.with_borrow(|c| c.get(&key).copied()) {
+        return v;
+    }
+    let v = make();
+    CACHE.with_borrow_mut(|c| *c.entry(key).or_insert(v))
 }
 
 /// True when `icon` really draws something at `px`: the icon is rendered over a magenta DIB and
@@ -297,7 +302,7 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
             // one shared generic document icon when the resources are missing
             "theme" => first(dll(&imageres, -183, px), dll(&shell32, 15, px)),
             "accent" => dll(&imageres, -115, px),
-            "accent_custom" => dll(&imageres, -18, px),
+            "accent_custom" => 0, // no distinct Windows resource: the row's edit glyph is the visible fallback
             "wallpaper" => first(dll(&imageres, -113, px), dll(&imageres, -70, px)),
             "app" => first(dll(&shell32, 2, px), stock(SIID_APPLICATION as u32, px)),
             _ => 0,
