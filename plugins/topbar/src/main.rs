@@ -3223,7 +3223,7 @@ unsafe fn on_drop(hwnd: HWND, hd: HDROP) {
 unsafe fn start_menu() {
     let bar = BAR.load(Relaxed) as HWND;
     // (label in ru/en/ja/pt/zh, target); "!" targets are actions of ours, the rest goes through `open`
-    let tools: [(&str, &str, &str, &str, &str, &str); 16] = [
+    let tools: [(&str, &str, &str, &str, &str, &str); 15] = [
         ("Приложения и возможности", "Apps and Features", "アプリと機能", "Aplicativos e Recursos", "应用和功能", "ms-settings:appsfeatures"),
         ("Электропитание", "Power Options", "電源オプション", "Opções de Energia", "电源选项", "powercfg.cpl"),
         ("Просмотр событий", "Event Viewer", "イベント ビューアー", "Visualizador de Eventos", "事件查看器", "eventvwr.msc"),
@@ -3272,7 +3272,7 @@ unsafe fn start_menu() {
         }
     });
     // Windows' own letters (#321): Win+X, U, U shuts down
-    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "e", "r", "d", "", "us", "ur", "uu"]);
+    fly::menu_keys(&["f", "o", "v", "y", "m", "w", "k", "g", "i", "t", "e", "r", "d", "", "", "ur", "uu"]);
 }
 
 /// Puts the open, not minimized windows side by side in the work area.

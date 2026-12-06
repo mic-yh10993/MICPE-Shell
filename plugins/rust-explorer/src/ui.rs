@@ -328,7 +328,8 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
             SelectObject(dc, f_det as HFONT);
             let dim = if sel { mix(pal().dim, pal().text, 0.45) } else { pal().dim };
             let drive = crate::is_drive_root(&name);
-            text(dc, if drive { &crate::drive_capacity_text(size, time) } else { &friendly_date(time) }, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
+            let date_text = if drive { crate::drive_capacity_text(size, time) } else { friendly_date(time) };
+            text(dc, &date_text, rc(x[1] + sc(10), r.top, x[2] - sc(8), r.bottom), dim, DT_LEFT);
             let kind = if in_bin {
                 crate::bin_item_of(&name).and_then(|b| b.orig.parent().map(|d| d.to_string_lossy().into_owned())).unwrap_or_default()
             } else if hit_of_search {
