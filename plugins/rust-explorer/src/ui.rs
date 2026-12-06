@@ -14,7 +14,7 @@ pub fn listbg() -> u32 { if winrust_common::style::style().light() { winrust_com
 pub fn pill() -> u32 { if winrust_common::style::style().light() { mix(pal().bg, pal().text, 0.06) } else { mix(pal().bg, 0, 0.35) } }
 pub fn off() -> u32 { mix(pal().dim, pal().bg, 0.45) }
 
-pub const CHROME_H: i32 = 52; // one toolbar row: no tab strip (single-window navigation)
+pub const CHROME_H: i32 = 96; // address row + Win11 command bar row (no tab strip)
 pub const STATUS_H: i32 = 26;
 pub const WM_UI: u32 = WM_APP + 4; // chrome -> window: wp = action (see Hit), lp = tab index
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
@@ -29,8 +29,23 @@ const SEARCH: i32 = 5;
 const VIEW: i32 = 6;
 const PLUS: i32 = 7;
 const MORE: i32 = 8; // the folder menu
-const CMD: i32 = 10; // + 0..5: cut, copy, paste, rename, delete (Windows 11 command buttons)
-const CMD_GLYPHS: [&str; 5] = ["\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}"];
+const CMD: i32 = 10; // + kind: 0 new, 1 cut, 2 copy, 3 paste, 4 rename, 5 delete, 6 sort, 7 view, 8 more
+const CMD_GLYPHS: [&str; 9] = ["\u{E710}", "\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}", "\u{E8CB}", "\u{E8FD}", "\u{E712}"];
+const CMD_W: [i32; 9] = [84, 68, 68, 72, 84, 76, 68, 68, 40];
+
+fn cmd_label(kind: i32) -> String {
+    match kind {
+        0 => t!("Создать", "New", ja: "新規", pt: "Novo", zh: "新建").into(),
+        1 => t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切").into(),
+        2 => t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制").into(),
+        3 => t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴").into(),
+        4 => t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名").into(),
+        5 => t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除").into(),
+        6 => t!("Сортировка", "Sort", ja: "並べ替え", pt: "Classificar", zh: "排序").into(),
+        7 => t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看").into(),
+        _ => String::new(),
+    }
+}
 const TAB: i32 = 100; // + index
 const CLOSE: i32 = 200; // + index
 const CRUMB: i32 = 400; // + index: a part of the path in the address pill
@@ -544,7 +559,7 @@ unsafe extern "system" fn list_sub(h: HWND, m: u32, wp: WPARAM, lp: LPARAM, _id:
 
 // ---------- layout and hit testing ----------
 
-struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, pill: RECT, search: RECT, view: RECT, more: RECT, cmds: Vec<RECT> }
+struct Layout { tabs: Vec<RECT>, close: Vec<RECT>, plus: RECT, back: RECT, fwd: RECT, up: RECT, reload: RECT, pill: RECT, search: RECT, view: RECT, more: RECT, cmds: Vec<RECT>, cmdk: Vec<i32> }
 
 fn rc(l: i32, t: i32, r: i32, b: i32) -> RECT { RECT { left: l, top: t, right: r, bottom: b } }
 
@@ -555,14 +570,28 @@ fn layout(cw: i32, _n: usize) -> Layout {
     let plus = rc(-100, -100, -90, -90);
     let (by0, by1, bs) = (sc(8), sc(44), sc(36));
     let btn = |i: i32| rc(sc(12) + i * (bs + sc(4)), by0, sc(12) + i * (bs + sc(4)) + bs, by1);
-    let more = rc(cw - sc(12) - bs, by0, cw - sc(12), by1);
-    let view = rc(more.left - sc(4) - bs, by0, more.left - sc(4), by1);
-    let search = rc(view.left - sc(4) - bs, by0, view.left - sc(4), by1);
+    let view = rc(-100, -100, -90, -90); // View lives in the command bar now
+    let more = rc(-100, -100, -90, -90);
+    let search = rc(cw - sc(12) - bs, by0, cw - sc(12), by1);
     let reload = btn(3);
-    // command buttons only while the address pill keeps a usable width
-    let cmds: Vec<RECT> = if cw >= sc(900) { (4..9).map(btn).collect() } else { vec![] };
-    let pill = rc(cmds.last().unwrap_or(&reload).right + sc(8), by0, search.left - sc(8), by1);
-    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, more, cmds }
+    // the Win11 command bar row: always present; narrow windows fold Sort/View into More
+    let mut cmdk: Vec<i32> = vec![0, 1, 2, 3, 4, 5];
+    if cw >= sc(700) { cmdk.extend([6, 7]); }
+    cmdk.push(8);
+    let (cy0, cy1) = (sc(54), sc(90));
+    let mut cmds = Vec::new();
+    let mut x = sc(12);
+    for &k in &cmdk {
+        if k == 8 {
+            cmds.push(rc(cw - sc(12) - sc(CMD_W[8]), cy0, cw - sc(12), cy1));
+        } else {
+            if k == 1 || k == 6 { x += sc(8); } // group separator gap
+            cmds.push(rc(x, cy0, x + sc(CMD_W[k as usize]), cy1));
+            x += sc(CMD_W[k as usize]) + sc(4);
+        }
+    }
+    let pill = rc(reload.right + sc(8), by0, search.left - sc(8), by1);
+    Layout { tabs, close, plus, back: btn(0), fwd: btn(1), up: btn(2), reload, pill, search, view, more, cmds, cmdk }
 }
 
 fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.right && y >= r.top && y < r.bottom }
@@ -573,7 +602,7 @@ fn hit(l: &Layout, x: i32, y: i32) -> i32 {
     for (k, r) in [(BACK, &l.back), (FWD, &l.fwd), (UP, &l.up), (RELOAD, &l.reload), (SEARCH, &l.search), (VIEW, &l.view), (MORE, &l.more), (PLUS, &l.plus)] {
         if inside(r, x, y) { return k; }
     }
-    for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + i as i32; } }
+    for (i, r) in l.cmds.iter().enumerate() { if inside(r, x, y) { return CMD + l.cmdk[i]; } }
     NONE
 }
 
@@ -658,8 +687,9 @@ unsafe fn paint_chrome(hwnd: HWND) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
     // everything painting needs from the window state, copied out so nothing is borrowed while drawing
-    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(label).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone())));
-    let Some((labels, active, can_back, can_fwd, thumbs, edit, dir)) = snap else { EndPaint(hwnd, &ps); return };
+    let snap = ST.with(|c| c.try_borrow().ok().map(|s| (s.tabs.iter().map(label).collect::<Vec<_>>(), s.active, s.hist.pos > 0, s.hist.pos + 1 < s.hist.v.len(), s.thumbs, s.edit, s.dir.clone(), SendMessageW(s.list, 0x1032, 0, 0)))));
+    let Some((labels, active, can_back, can_fwd, thumbs, edit, dir, seln)) = snap else { EndPaint(hwnd, &ps); return };
+    let clip = windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable(15) != 0; // CF_HDROP
     BUSY.set(false);
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
@@ -700,9 +730,26 @@ unsafe fn paint_chrome(hwnd: HWND) {
         text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
     }
 
+    // the command bar row: icon + label buttons, disabled by selection / clipboard like Win11
     for (i, r) in l.cmds.iter().enumerate() {
-        glow(dc, CMD + i as i32, *r, pal().bg, pal().hover, sc(8), hot == CMD + i as i32);
-        text(dc, CMD_GLYPHS[i], *r, pal().text, DT_CENTER);
+        let k = l.cmdk[i];
+        let enabled = match k { 1 | 2 | 5 => seln > 0, 4 => seln == 1, 3 => clip, _ => true };
+        if k == 1 || k == 6 { fill(dc, rc(r.left - sc(7), r.top + sc(6), r.left - sc(6), r.bottom - sc(6)), pal().line, 0); }
+        if enabled { glow(dc, CMD + k, *r, pal().bg, pal().hover, sc(6), hot == CMD + k); }
+        let ink = if enabled { pal().text } else { off() };
+        SelectObject(dc, f_glyph);
+        let glyph = if k == 7 && !thumbs { "\u{E80A}" } else { CMD_GLYPHS[k as usize] };
+        if k == 8 {
+            text(dc, glyph, *r, ink, DT_CENTER);
+        } else {
+            text(dc, glyph, rc(r.left + sc(6), r.top, r.left + sc(30), r.bottom), ink, DT_CENTER);
+            SelectObject(dc, f_txt);
+            text(dc, &cmd_label(k), rc(r.left + sc(32), r.top, r.right - sc(4), r.bottom), ink, DT_LEFT);
+            if k == 0 {
+                SelectObject(dc, f_small);
+                text(dc, "\u{E70D}", rc(r.right - sc(20), r.top, r.right - sc(2), r.bottom), ink, DT_CENTER);
+            }
+        }
     }
 
     // address pill: accent outline while it is being edited
@@ -857,7 +904,7 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
             PRESS.set((k, now()));
             InvalidateRect(h, ptr::null(), 0);
             let (act, idx) = match k {
-                k if (CMD..CMD + 5).contains(&k) => (k as usize - CMD as usize + 10, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), PLUS => (3, 0),
+                k if (CMD..CMD + 9).contains(&k) => (match k - CMD { 0 => 15, 1 => 10, 2 => 11, 3 => 12, 4 => 13, 5 => 14, 6 => 16, 7 => 17, _ => 23 }, 0), BACK => (4, 0), FWD => (5, 0), UP => (6, 0), RELOAD => (7, 0), SEARCH => (9, 0), VIEW => (8, 0), MORE => (23, 0), PLUS => (3, 0),
                 k if k >= CLOSE => (2, (k - CLOSE) as isize),
                 k => (if m == WM_MBUTTONDOWN { 2 } else { 1 }, (k - TAB) as isize), // middle click on a tab closes it
             };
@@ -897,22 +944,25 @@ pub unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> L
 // ---------- navigation pane (left): quick access folders and the drives, like Explorer's ----------
 
 pub const NAV_W: i32 = 232;
-const NAV_ROW: i32 = 34;
+const NAV_ROW: i32 = 36;
 const NAV_HEAD: i32 = 32;
 
-struct NavItem { title: String, path: PathBuf, glyph: &'static str, cap: Option<(u64, u64)> } // empty path = section heading; cap = (free, total) bytes of a drive
+struct NavItem { title: String, path: PathBuf, glyph: &'static str, icon: &'static str, cap: Option<(u64, u64)>, sep: bool, indent: bool, expand: bool } // sep = divider; cap = (free, total) bytes of a drive
 
-const NAV_DRIVE: i32 = 52; // a drive row also shows how full it is
+const NAV_DRIVE: i32 = 46; // a drive row also shows how full it is
 
 fn nav_h(it: &NavItem) -> i32 {
-    sc(if it.path.as_os_str().is_empty() { NAV_HEAD } else if it.cap.is_some() { NAV_DRIVE } else { NAV_ROW })
+    sc(if it.sep { 13 } else if it.cap.is_some() { NAV_DRIVE } else { NAV_ROW })
 }
+
+fn nav_visible(it: &NavItem) -> bool { !it.indent || NAVEXPANDED.get() }
 
 thread_local! {
     static NAV: RefCell<Vec<NavItem>> = const { RefCell::new(Vec::new()) };
     static NAVWND: Cell<isize> = const { Cell::new(0) };
     static NAVHOT: Cell<i32> = const { Cell::new(-1) };
     static NAVSCROLL: Cell<i32> = const { Cell::new(0) }; // px the pane is scrolled down (many drives, #326)
+    static NAVEXPANDED: Cell<bool> = const { Cell::new(true) }; // This PC expanded to its drives
 }
 
 /// Folders the user pinned to Quick access: %APPDATA%\MICPE-Shell\rust-explorer-pins.txt, one path per line.
@@ -972,29 +1022,33 @@ fn wsl_distros() -> Vec<String> {
 pub fn nav_init(h: HWND) {
     NAVWND.set(h as isize);
     let home = PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default());
-    let head = |lbl: &str| NavItem { title: lbl.into(), path: PathBuf::new(), glyph: "", cap: None };
-    let mut v = vec![NavItem { title: t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑").into(), path: PathBuf::from(crate::THISPC), glyph: "\u{E977}", cap: None }, head(t!("Быстрый доступ", "Quick access", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问")), NavItem { title: t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页").into(), path: home.clone(), glyph: "\u{E80F}", cap: None }];
+    let item = |title: String, path: PathBuf, glyph: &'static str, icon: &'static str| NavItem { title, path, glyph, icon, cap: None, sep: false, indent: false, expand: false };
+    let sep = || NavItem { title: String::new(), path: PathBuf::new(), glyph: "", icon: "", cap: None, sep: true, indent: false, expand: false };
+    // Win11 order: Home, the standard folders and pins, then This PC (expandable) and the Recycle Bin
+    let mut v = vec![item(t!("Главная", "Home", ja: "ホーム", pt: "Início", zh: "主页").into(), home, "\u{E80F}", "home"), sep()];
     use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
     let known = [
-        (t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de Trabalho", zh: "桌面"), &FOLDERID_Desktop, "\u{E7F4}"),
-        (t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"), &FOLDERID_Downloads, "\u{E896}"),
-        (t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"), &FOLDERID_Documents, "\u{E8A5}"),
-        (t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"), &FOLDERID_Pictures, "\u{E91B}"),
-        (t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"), &FOLDERID_Music, "\u{E8D6}"),
-        (t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"), &FOLDERID_Videos, "\u{E714}"),
+        (t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de Trabalho", zh: "桌面"), &FOLDERID_Desktop, "\u{E7F4}", "desktop"),
+        (t!("Загрузки", "Downloads", ja: "ダウンロード", pt: "Downloads", zh: "下载"), &FOLDERID_Downloads, "\u{E896}", "downloads"),
+        (t!("Документы", "Documents", ja: "ドキュメント", pt: "Documentos", zh: "文档"), &FOLDERID_Documents, "\u{E8A5}", "documents"),
+        (t!("Изображения", "Pictures", ja: "ピクチャ", pt: "Imagens", zh: "图片"), &FOLDERID_Pictures, "\u{E91B}", "pictures"),
+        (t!("Музыка", "Music", ja: "ミュージック", pt: "Música", zh: "音乐"), &FOLDERID_Music, "\u{E8D6}", "music"),
+        (t!("Видео", "Videos", ja: "ビデオ", pt: "Vídeos", zh: "视频"), &FOLDERID_Videos, "\u{E714}", "videos"),
     ];
-    for (lbl, id, g) in known {
+    for (lbl, id, g, icon) in known {
         let Some(p) = crate::sh::known_dir(id).filter(|p| p.is_dir()) else { continue };
-        v.push(NavItem { title: lbl.into(), path: p, glyph: g, cap: None });
+        v.push(item(lbl.into(), p, g, icon));
     }
     if let Some(p) = env::var_os("OneDrive").map(PathBuf::from).filter(|p| p.is_dir()) {
-        v.push(NavItem { title: "OneDrive".into(), path: p, glyph: "\u{E753}", cap: None });
+        v.push(item("OneDrive".into(), p, "\u{E753}", "folder"));
     }
-    v.push(NavItem { title: t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None });
     for p in pins() {
-        if p.is_dir() { v.push(NavItem { title: p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()), path: p, glyph: "\u{E718}", cap: None }); }
+        if p.is_dir() { v.push(item(p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()), p, "\u{E718}", "folder")); }
     }
-    v.push(head(t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑")));
+    v.push(sep());
+    let mut pc = item(t!("Этот компьютер", "This PC", ja: "PC", pt: "Este Computador", zh: "此电脑").into(), PathBuf::from(crate::THISPC), "\u{E977}", "thispc");
+    pc.expand = true;
+    v.push(pc);
     unsafe {
         use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
         let mask = GetLogicalDrives();
@@ -1006,7 +1060,9 @@ pub fn nav_init(h: HWND) {
             let ty = GetDriveTypeW(w(&root).as_ptr());
             if ty == 4 {
                 // a mapped network drive: listed without label and size, they would stall the window while a share is down
-                v.push(NavItem { title: tf!("Сетевой диск ({}:)", "Network Drive ({}:)", ja: "ネットワーク ドライブ ({}:)", pt: "Unidade de rede ({}:)", zh: "网络驱动器（{}:）", letter), path: PathBuf::from(root), glyph: "\u{E8CE}", cap: None });
+                let mut it = item(tf!("Сетевой диск ({}:)", "Network Drive ({}:)", ja: "ネットワーク ドライブ ({}:)", pt: "Unidade de rede ({}:)", zh: "网络驱动器（{}:）", letter), PathBuf::from(root), "\u{E8CE}", "network");
+                it.indent = true;
+                v.push(it);
                 continue;
             }
             if !matches!(ty, 2 | 3) { continue; }
@@ -1016,14 +1072,18 @@ pub fn nav_init(h: HWND) {
             let (mut free, mut total) = (0u64, 0u64);
             let cap = (GetDiskFreeSpaceExW(w(&root).as_ptr(), &mut free, &mut total, ptr::null_mut()) != 0 && total > 0).then_some((free, total));
             let base = if name.is_empty() { t!("Локальный диск", "Local Disk", ja: "ローカル ディスク", pt: "Disco local", zh: "本地磁盘") } else { &name };
-            v.push(NavItem { title: format!("{base} ({letter}:)"), path: PathBuf::from(root), glyph: "\u{EDA2}", cap });
+            let mut it = item(format!("{base} ({letter}:)"), PathBuf::from(root), "\u{EDA2}", "drive");
+            it.cap = cap;
+            it.indent = true;
+            v.push(it);
         }
     }
+    v.push(item(t!("Корзина", "Recycle Bin", ja: "ごみ箱", pt: "Lixeira", zh: "回收站").into(), PathBuf::from(crate::BIN), "\u{E74D}", "recycle"));
     for d in wsl_distros() {
-        v.push(NavItem { path: PathBuf::from(format!(r"\\wsl.localhost\{d}\")), title: d, glyph: "\u{E756}", cap: None });
+        v.push(item(d.clone(), PathBuf::from(format!(r"\\wsl.localhost\{d}\")), "\u{E756}", "network"));
     }
     if !crate::sh::portable_devices().is_empty() {
-        v.push(NavItem { title: crate::sh::PORTABLE.into(), path: PathBuf::from(crate::sh::PORTABLE), glyph: "\u{E8EA}", cap: None }); // cell phone glyph
+        v.push(item(crate::sh::PORTABLE.into(), PathBuf::from(crate::sh::PORTABLE), "\u{E8EA}", "folder")); // cell phone glyph
     }
     NAV.with_borrow_mut(|n| *n = v);
 }
@@ -1060,7 +1120,7 @@ fn nav_clamp(cur: i32, by: i32, content: i32, view: i32) -> i32 {
 unsafe fn nav_scroll(hwnd: HWND, by: i32) {
     let mut cr: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut cr);
-    let content = NAV.with_borrow(|n| n.iter().map(nav_h).sum::<i32>()) + sc(16);
+    let content = NAV.with_borrow(|n| n.iter().filter(|it| nav_visible(it)).map(nav_h).sum::<i32>()) + sc(16);
     let s = nav_clamp(NAVSCROLL.get(), by, content, cr.bottom);
     if NAVSCROLL.replace(s) != s { InvalidateRect(hwnd, ptr::null(), 0); }
 }
@@ -1070,6 +1130,7 @@ fn nav_hit(y: i32) -> Option<usize> {
     let mut top = sc(8) - NAVSCROLL.get();
     NAV.with_borrow(|n| {
         for (i, it) in n.iter().enumerate() {
+            if !nav_visible(it) { continue; }
             let hgt = nav_h(it);
             if y >= top && y < top + hgt { return (!it.path.as_os_str().is_empty()).then_some(i); }
             top += hgt;
@@ -1101,10 +1162,10 @@ unsafe fn paint_nav(hwnd: HWND) {
         let here = n.iter().enumerate().filter(|(_, it)| !it.path.as_os_str().is_empty() && cur.starts_with(&it.path.to_string_lossy().to_lowercase())).max_by_key(|(_, it)| it.path.as_os_str().len()).map(|(i, _)| i);
         let mut y = sc(8) - NAVSCROLL.get();
         for (i, it) in n.iter().enumerate() {
-            if it.path.as_os_str().is_empty() {
-                SelectObject(dc, f_head);
-                text(dc, &it.title.to_uppercase(), rc(sc(18), y + sc(6), cr.right - sc(8), y + sc(NAV_HEAD)), pal().dim, DT_LEFT);
-                y += sc(NAV_HEAD);
+            if !nav_visible(it) { continue; }
+            if it.sep {
+                fill(dc, rc(sc(18), y + sc(6), cr.right - sc(18), y + sc(7)), pal().line, 0);
+                y += sc(13);
                 continue;
             }
             let hgt = nav_h(it);
@@ -1114,14 +1175,24 @@ unsafe fn paint_nav(hwnd: HWND) {
             if th.max(ta) > 0.01 || p > 0.0 { fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), pal().active, ta), pal().accent, 0.3 * p), sc(10)); }
             if ta > 0.01 { fill(dc, rc(r.left, y + sc(10), r.left + sc(3), y + hgt - sc(10)), mix(pal().active, pal().accent, ta), sc(3)); }
             let line = rc(r.left, y, r.right, y + sc(NAV_ROW)); // the title line (a drive has its usage bar below it)
-            SelectObject(dc, f_glyph);
-            text(dc, it.glyph, rc(r.left + sc(10), line.top, r.left + sc(40), line.bottom), mix(pal().dim, pal().accent, ta), DT_CENTER);
+            let ix = r.left + sc(if it.indent { 30 } else { 14 });
+            if it.expand {
+                SelectObject(dc, f_glyph);
+                text(dc, if NAVEXPANDED.get() { "\u{E70D}" } else { "\u{E76C}" }, rc(r.left + sc(2), line.top, r.left + sc(18), line.bottom), pal().dim, DT_CENTER);
+            }
+            let ic = winrust_common::shell_icon::known(it.icon, sc(20)) as HICON;
+            if !ic.is_null() {
+                DrawIconEx(dc, ix, (line.top + line.bottom - sc(20)) / 2, ic, sc(20), sc(20), 0, ptr::null_mut(), DI_NORMAL);
+            } else {
+                SelectObject(dc, f_glyph);
+                text(dc, it.glyph, rc(ix - sc(4), line.top, ix + sc(26), line.bottom), mix(pal().dim, pal().accent, ta), DT_CENTER);
+            }
             SelectObject(dc, f_txt);
-            text(dc, &it.title, rc(r.left + sc(48), line.top, r.right - sc(8), line.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
+            text(dc, &it.title, rc(ix + sc(28), line.top, r.right - sc(8), line.bottom), mix(pal().dim, pal().text, ta.max(th)), DT_LEFT);
             if let Some((free, total)) = it.cap {
                 // usage bar like Windows' "This PC": accent, red once the drive is more than 90 % full
                 let used = 1.0 - free as f32 / total as f32;
-                let bar = rc(r.left + sc(48), y + sc(30), r.right - sc(14), y + sc(34));
+                let bar = rc(r.left + sc(58), y + sc(31), r.right - sc(14), y + sc(34));
                 fill(dc, bar, mix(pal().bg, pal().text, 0.12), sc(4));
                 let fw = ((bar.right - bar.left) as f32 * used) as i32;
                 fill(dc, rc(bar.left, bar.top, bar.left + fw.max(sc(4)), bar.bottom), if used > 0.9 { winrust_common::style::BAD } else { pal().accent }, sc(4));
@@ -1144,7 +1215,7 @@ unsafe fn paint_nav(hwnd: HWND) {
 }
 
 pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+    let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
     match m {
         WM_PAINT => paint_nav(h),
         WM_ERASEBKGND => return 1,
@@ -1163,6 +1234,12 @@ pub unsafe extern "system" fn nav_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_LBUTTONDOWN => {
             if let Some(i) = nav_hit(y) {
+                // the chevron of This PC folds its drives instead of navigating
+                if x < sc(26) && NAV.with_borrow(|n| n.get(i).is_some_and(|it| it.expand)) {
+                    NAVEXPANDED.set(!NAVEXPANDED.get());
+                    InvalidateRect(h, ptr::null(), 0);
+                    return 0;
+                }
                 PRESS.set((5000 + i as i32, now()));
                 InvalidateRect(h, ptr::null(), 0);
                 PostMessageW(GetParent(h), WM_UI, 20, i as isize);

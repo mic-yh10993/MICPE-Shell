@@ -19,6 +19,7 @@ pub mod power;
 pub mod proc;
 pub mod reg;
 pub mod settings;
+pub mod shell_icon;
 pub mod style;
 pub mod wallpaper;
 

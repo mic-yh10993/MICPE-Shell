@@ -846,6 +846,56 @@ unsafe fn bg_menu(h: HWND) {
     if id != 0 { reload(h); }
 }
 
+/// The command bar's New dropdown: the same two entries as the folder menu.
+unsafe fn cmd_new_menu(h: HWND) {
+    if is_bin(&cur_dir()) { return; }
+    let m = CreatePopupMenu();
+    menu::item(m, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
+    menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
+    let id = menu::track(h, m);
+    let dir = cur_dir();
+    let made = match id {
+        1 => new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true),
+        2 => new_entry(&dir, t!("Новый текстовый документ.txt", "New text document.txt", ja: "新しいテキスト ドキュメント.txt", pt: "Novo documento de texto.txt", zh: "新建文本文档.txt"), false),
+        _ => return,
+    };
+    reload(h);
+    rename_new(made);
+}
+
+/// The command bar's Sort dropdown.
+unsafe fn cmd_sort_menu(h: HWND) {
+    let m = CreatePopupMenu();
+    let (col, asc) = (SORT_COL.load(Relaxed), SORT_ASC.load(Relaxed));
+    for (c, glyph, lbl) in [(0usize, "\u{E8D2}", t!("По имени", "Name", ja: "名前", pt: "Nome", zh: "名称")), (1, "\u{E787}", t!("По дате изменения", "Date modified", ja: "更新日時", pt: "Data de modificação", zh: "修改日期")), (2, "\u{E7C3}", t!("По типу", "Type", ja: "種類", pt: "Tipo", zh: "类型")), (3, "\u{E9D9}", t!("По размеру", "Size", ja: "サイズ", pt: "Tamanho", zh: "大小"))] {
+        menu::item(m, 20 + c, glyph, lbl, col == c);
+    }
+    menu::sep(m);
+    menu::item(m, 30, "\u{E74A}", t!("По возрастанию", "Ascending", ja: "昇順", pt: "Crescente", zh: "升序"), asc);
+    menu::item(m, 31, "\u{E74B}", t!("По убыванию", "Descending", ja: "降順", pt: "Decrescente", zh: "降序"), !asc);
+    menu::sep(m);
+    menu::item(m, 14, "\u{E8B7}", t!("Папки сверху", "Folders first", ja: "フォルダーを先頭に表示", pt: "Pastas primeiro", zh: "文件夹优先"), !mixed_marker().exists());
+    match menu::track(h, m) {
+        id @ 20..=23 => SORT_COL.store(id as usize - 20, Relaxed),
+        id @ (30 | 31) => SORT_ASC.store(id == 30, Relaxed),
+        14 => flip_marker(&mixed_marker()),
+        _ => return,
+    }
+    reload(h);
+}
+
+/// The command bar's View dropdown.
+unsafe fn cmd_view_menu(h: HWND) {
+    let m = CreatePopupMenu();
+    for (id, mode, lbl, hint) in [(50usize, 1usize, t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), "Ctrl+Shift+2"), (51, 2, t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), "Ctrl+Shift+3"), (52, 3, t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), "Ctrl+Shift+4"), (53, 4, t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), "Ctrl+Shift+5"), (54, 0, t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), "Ctrl+Shift+6"), (55, 5, t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺"), "Ctrl+Shift+7")] {
+        menu::item_hint(m, id, "\u{E8A9}", lbl, hint, VIEW_MODE.load(Relaxed) == mode);
+    }
+    if let id @ 50..=55 = menu::track(h, m) {
+        set_view_mode([1, 2, 3, 4, 0, 5][id as usize - 50]);
+        reload(h);
+    }
+}
+
 /// Command line -> (folder to open, file to select there). Accepts the shapes other programs pass to
 /// explorer.exe (we are linked as System32\explorer.exe in PE): a plain folder or file path,
 /// `/select,<path>` ("show in folder"), `/root,<path>` and `/e,<path>` (open there), switches combined
@@ -2494,6 +2544,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             _ => {}
                         }
                     }
+                    15 => cmd_new_menu(h),
+                    16 => cmd_sort_menu(h),
+                    17 => cmd_view_menu(h),
                     20 => { if let Some(p) = ui::nav_path(lp as usize) { if is_bin(&p) { activate(h, p, true); } else { load(h, p); } } } // a folder in the left pane
                     23 => bg_menu(h), // the folder menu: a long list leaves no empty spot to right-click (#320)
                     21 => { if let Some(p) = ui::crumb_path(lp as usize) { load(h, p); } } // a part of the path in the address pill

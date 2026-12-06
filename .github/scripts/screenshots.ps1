@@ -226,6 +226,7 @@ foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Reg
 $tabCfg = Join-Path $env:APPDATA 'MICPE-Shell'
 New-Item -ItemType Directory -Force $tabCfg | Out-Null
 $tabsText = "[Tools]`r`n$progDir\Notepad.lnk`r`n$progDir\Registry Editor.lnk`r`n"
+foreach ($n in 2..12) { $tabsText += "[Tab{0:d2}]`r`n$progDir\Notepad.lnk`r`n" -f $n }
 Set-Content (Join-Path $tabCfg 'topbar-tabs.txt') $tabsText -Encoding UTF8
 
 # Taskbar, Start menu, quick settings, task manager (Ctrl+Alt+Del opens it directly; no security-options screen)
@@ -233,6 +234,7 @@ Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @() 'topbar' 'taskbar.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start') 'topbar_fly' 'start.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-folder') 'topbar_fly' 'start-folder.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-tab') 'topbar_fly' 'start-tab.png'
+Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','start-tabs') 'topbar_fly' 'start-tabs.png'
 Shot-App (Join-Path $install 'MICPE-Taskbar.exe') @('--preview','quick') 'topbar_fly' 'quick.png'
 Shot-App (Join-Path $install 'MICPE-TaskMgr.exe') @() 'NativeWindowsGuiWindow' 'taskmgr.png' $true
 

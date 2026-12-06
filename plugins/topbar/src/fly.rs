@@ -105,7 +105,11 @@ static TABS: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new()); // cust
 pub static PREVIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // `--preview`: stays open without focus
 static BRIGHT: AtomicI32 = AtomicI32::new(-1); // -1 = no controllable display (desktop PC)
 const ROWS: usize = 12;
-const LIST_Y: i32 = 96; // the app list starts under the search field and the tab bar
+const LIST_Y: i32 = 96; // the app list starts under the search field
+const RAIL_X: i32 = 12; // the vertical Start tab rail
+const RAIL_W: i32 = 104;
+const CONTENT_X: i32 = 124; // Start content right of the rail
+const TAB_ROW: i32 = 38;
 
 thread_local! {
     static FLY: Cell<Option<Kind>> = const { Cell::new(None) };
@@ -127,6 +131,7 @@ thread_local! {
     static SEL_FOLDER: Cell<Option<usize>> = const { Cell::new(None) }; // keyboard selection on a folder row
     static SELPOS: Cell<usize> = const { Cell::new(0) }; // keyboard position over grid cells + all-apps rows
     static ACTIVE_TAB: Cell<usize> = const { Cell::new(0) }; // 0 pinned home, 1 all apps, 2+ custom
+    static TABSCROLL: Cell<usize> = const { Cell::new(0) }; // first visible tab in the vertical rail
     static RENAME: RefCell<Option<(usize, String)>> = RefCell::new(None); // inline tab rename: (custom index, buffer)
     static SEL_TABAPP: Cell<Option<usize>> = const { Cell::new(None) }; // keyboard-selected app inside a custom tab
     static SEL: Cell<usize> = const { Cell::new(0) }; // Start: the row Enter opens (arrow keys move it)
@@ -533,19 +538,35 @@ fn tab_w(label: &str) -> i32 {
     24 + label.chars().map(|c| if (c as u32) > 0x2E7F { 13 } else { 7 }).sum::<i32>()
 }
 
-/// The tab bar under the search field: built-in tabs, custom tabs, then the + button.
+/// Tabs that fit in the vertical rail above the + button.
+fn tab_cap() -> usize {
+    ((size(Kind::Start).1 - 64 - 108) / TAB_ROW).max(1) as usize
+}
+
+/// The vertical tab rail left of the content: built-in tabs, custom tabs (scrollable), + fixed at the bottom.
 fn tab_rects() -> Vec<(RECT, Act)> {
-    let mut v = Vec::new();
-    let mut x = 20;
-    for (i, label) in tab_labels().iter().enumerate() {
-        let w = tab_w(label);
-        if x + w > 520 {
-            break;
-        }
-        v.push((r(x, 60, x + w, 88), Act::Tab(i)));
-        x += w + 6;
+    let labels = tab_labels();
+    let cap = tab_cap();
+    let act = active_tab().min(labels.len().saturating_sub(1));
+    let mut s = TABSCROLL.get().min(labels.len().saturating_sub(cap));
+    if act < s {
+        s = act;
+    } else if act >= s + cap {
+        s = act + 1 - cap;
     }
-    v.push((r(x, 60, x + 28, 88), Act::TabNew));
+    TABSCROLL.set(s);
+    let mut v: Vec<(RECT, Act)> = labels
+        .iter()
+        .enumerate()
+        .skip(s)
+        .take(cap)
+        .map(|(i, _)| {
+            let y = 64 + TAB_ROW * (i - s) as i32;
+            (r(RAIL_X, y, RAIL_X + RAIL_W, y + TAB_ROW - 4), Act::Tab(i))
+        })
+        .collect();
+    let h = size(Kind::Start).1;
+    v.push((r(RAIL_X, h - 104, RAIL_X + RAIL_W, h - 70), Act::TabNew));
     v
 }
 
@@ -893,10 +914,10 @@ fn note_x(w: i32, i: i32) -> RECT {
 
 fn size(k: Kind) -> (i32, i32) {
     match k {
-        Kind::Quick => (360, 176),
+        Kind::Quick => (360, 252 + 44 * sliders()),
         Kind::Cal => (330, CAL_H + NOTES_H),
         Kind::Wifi => (360, wifi_rows().2),
-        Kind::Start => (560, 640),
+        Kind::Start => (660, 640),
         Kind::Menu => (MW, menu_rows().1),
     }
 }
@@ -976,7 +997,7 @@ fn set_order(o: [u8; TILES as usize]) {
 
 /// Top left of grid place `p`, in unscaled pixels.
 fn slot(p: usize) -> (i32, i32) {
-    (16 + 112 * (p % 3) as i32, 16 + 84 * (p / 3) as i32)
+    (16 + 112 * (p % 3) as i32, 20 + 104 * (p / 3) as i32)
 }
 
 /// Top left of a tile, in unscaled pixels.
@@ -1041,7 +1062,7 @@ unsafe fn tiles_drawn() -> [(i32, i32); TILES as usize] {
     TILE_POS.set(pos);
     pos.map(|(x, y)| (x.round() as i32, y.round() as i32))
 }
-const SL_TOP: i32 = 16 + 84 + 4; // the volume slider's row, under the tiles
+const SL_TOP: i32 = 140; // the volume slider's row, under the tiles and their labels
 const MEDIA_H: i32 = 68; // the player card (and its gap) under the sliders
 
 /// The player card: under the sliders, above the footer.
@@ -1051,7 +1072,7 @@ fn media_card(w: i32) -> RECT {
 }
 
 fn sliders() -> i32 {
-    1 // volume only
+    1 + i32::from(BRIGHT.load(Relaxed) >= 0) // volume, plus brightness when the hardware reports it
 }
 
 const CTX_W: i32 = 196; // right-click menu width, logical px
@@ -1084,8 +1105,7 @@ fn r(l: i32, t: i32, rr: i32, b: i32) -> RECT {
 /// The tile's corner button: Wi-Fi's network list, the settings pages of Bluetooth and the hotspot.
 fn more(tile: u8) -> Option<Act> {
     match tile {
-        0 => Some(Act::WifiMore),
-        1 => Some(Act::Settings("ms-settings:bluetooth")),
+        0 => Some(Act::WifiMore), // only Wi-Fi carries the split chevron, like Win11
         _ => None,
     }
 }
@@ -1138,14 +1158,19 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
             let mut v = vec![];
             for i in 0..TILES {
                 let (tl, tt) = tile_at(i);
-                v.push((r(tl, tt, tl + 104, tt + 76), Act::Tile(i)));
+                v.push((r(tl, tt, tl + 104, tt + 100), Act::Tile(i)));
                 if let Some(a) = more(i) {
-                    v.push((r(tl + 70, tt, tl + 104, tt + 48), a));
+                    v.push((r(tl + 70, tt, tl + 104, tt + 64), a));
                 }
             }
             let y = SL_TOP;
-            v.push((r(24, y, 60, y + 40), Act::Mute));
-            v.push((r(64, y, w - 24, y + 40), Act::VolSlide));
+            v.push((r(16, y, 56, y + 44), Act::Mute));
+            v.push((r(64, y, w - 64, y + 44), Act::VolSlide));
+            v.push((r(w - 56, y, w - 16, y + 44), Act::Settings("ms-settings:sound")));
+            if BRIGHT.load(Relaxed) >= 0 {
+                v.push((r(64, y + 44, w - 16, y + 88), Act::BrightSlide));
+            }
+            v.push((r(w - 56, h - 40, w - 16, h - 4), Act::Settings("ms-settings:personalization")));
             v
         }
         Kind::Cal => {
@@ -1183,7 +1208,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                         let pc = pinned_count().min(f.len());
                         let shown = pc.min(12);
                         for i in 0..shown {
-                            let (cx, cy) = (20 + 88 * (i % 6) as i32, 120 + 78 * (i / 6) as i32);
+                            let (cx, cy) = (CONTENT_X + 88 * (i % 6) as i32, 120 + 78 * (i / 6) as i32);
                             v.push((r(cx, cy, cx + 80, cy + 72), Act::App(i)));
                         }
                         let top = start_list_top(pc);
@@ -1196,7 +1221,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                                 StartRow::Child(i) => Act::Child(*i),
                                 StartRow::Folder(fi) => Act::Folder(*fi),
                             };
-                            (r(12, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), act)
+                            (r(CONTENT_X, top + 40 * j as i32, w - 12, top + 40 * (j as i32 + 1)), act)
                         }));
                     }
                     1 => {
@@ -1210,7 +1235,7 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                                 StartRow::Child(i) => Act::Child(*i),
                                 StartRow::Folder(fi) => Act::Folder(*fi),
                             };
-                            (r(12, LIST_Y + 40 * j as i32, w - 12, LIST_Y + 40 * (j as i32 + 1)), act)
+                            (r(CONTENT_X, LIST_Y + 40 * j as i32, w - 12, LIST_Y + 40 * (j as i32 + 1)), act)
                         }));
                     }
                     t => {
@@ -1219,14 +1244,14 @@ fn rects(k: Kind) -> Vec<(RECT, Act)> {
                         let cap = tab_grid_cap(h);
                         let s = SCROLL.get().min(items.len().div_ceil(6).saturating_sub(cap));
                         v.extend(items.iter().skip(s * 6).take(cap * 6).enumerate().map(|(j, &ai)| {
-                            let (cx, cy) = (20 + 88 * (j % 6) as i32, LIST_Y + 78 * (j / 6) as i32);
+                            let (cx, cy) = (CONTENT_X + 88 * (j % 6) as i32, LIST_Y + 78 * (j / 6) as i32);
                             (r(cx, cy, cx + 80, cy + 72), Act::TabApp(ai))
                         }));
                     }
                 }
             } else {
                 let s = SCROLL.get();
-                v.extend((0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(12, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))));
+                v.extend((0..ROWS).filter(|i| s + i < f.len()).map(|i| (r(CONTENT_X, LIST_Y + 40 * i as i32, w - 12, LIST_Y + 40 * (i as i32 + 1)), Act::App(s + i))));
             }
             // one power button: it opens the power submenu (Restart / Shut down), like Windows 11
             v.push((r(w - 60, h - 52, w - 16, h - 12), Act::Power(9)));
@@ -1997,7 +2022,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
             for i in ids {
                 let (glyph, label, sub) = &tiles[i];
                 let (tl, tt) = drawn[i];
-                let full = r(tl, tt, tl + 104, tt + 76);
+                let full = r(tl, tt, tl + 104, tt + 100);
                 if lifted == Some(i) {
                     // lifted off the grid: a soft shadow under it
                     fill(dc, RECT { left: full.left - sc(2), top: full.top + sc(4), right: full.right + sc(2), bottom: full.bottom + sc(8) }, mix(pal().bg, 0, if style().light() { 0.12 } else { 0.5 }), sc(20));
@@ -2005,13 +2030,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                 let on = states[i];
                 // Win11 tile: a wide button with the glyph centred on it (no badge or plate behind the
                 // icon), accent-filled while on; the name and state sit under the button.
-                let button = r(tl, tt, tl + 104, tt + 48);
+                let button = r(tl, tt, tl + 104, tt + 64);
                 let base = if on { pal().accent } else { card };
                 surface(dc, button, base, sc(12));
                 g(Act::Tile(i as u8), inset(button, 1), base, mix(base, if on { on_accent() } else { pal().text }, 0.08), sc(10));
                 let ink = if on { on_accent() } else { pal().text };
-                let chev = more(i as u8).is_some() || i == 2;
-                let icon_r = if chev { r(tl, tt, tl + 70, tt + 48) } else { button };
+                let chev = more(i as u8).is_some();
+                let icon_r = if chev { r(tl, tt, tl + 70, tt + 64) } else { button };
                 if i == 0 {
                     // the same arcs as the bar: lit by the signal, a cross when not connected
                     wifi_glyph(dc, (icon_r.left + icon_r.right) / 2, (icon_r.top + icon_r.bottom) / 2 - sc(1), sc(16), if q >= 0 { arcs_lit(q) } else { 0 }, ink, mix(ink, base, 0.55), if q < 0 { 1 } else { 0 });
@@ -2020,7 +2045,7 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, glyph, icon_r, ink, DT_CENTER);
                 }
                 if chev {
-                    let mr = r(tl + 70, tt, tl + 104, tt + 48);
+                    let mr = r(tl + 70, tt, tl + 104, tt + 64);
                     fill(dc, RECT { left: mr.left, top: mr.top + sc(8), right: mr.left + 1, bottom: mr.bottom - sc(8) }, mix(base, ink, 0.2), 0);
                     if let Some(m) = more(i as u8) {
                         g(m, inset(mr, sc(2)), base, mix(base, ink, 0.12), sc(8));
@@ -2029,19 +2054,40 @@ unsafe fn paint(hw: HWND, k: Kind) {
                     text(dc, "\u{E76C}", mr, if on { ink } else { pal().dim }, DT_CENTER);
                 }
                 SelectObject(dc, f_label);
-                text(dc, label.as_str(), r(tl, tt + 50, tl + 104, tt + 66), pal().text, DT_CENTER);
+                text(dc, label.as_str(), r(tl, tt + 68, tl + 104, tt + 86), pal().text, DT_CENTER);
                 if !sub.is_empty() {
                     SelectObject(dc, f_small);
-                    text(dc, sub, r(tl, tt + 66, tl + 104, tt + 82), pal().dim, DT_CENTER);
+                    text(dc, sub, r(tl, tt + 86, tl + 104, tt + 102), pal().dim, DT_CENTER);
                 }
             }
-            // the volume slider on its own card
-            surface(dc, r(16, SL_TOP - 4, w - 16, SL_TOP + 48), card, sc(18));
+            // slider rows without a card: icon, thin track with a round knob, sound-settings chevron
             let y = SL_TOP;
-            g(Act::Mute, r(24, y + 2, 60, y + 38), card, mix(card, pal().text, 0.08), sc(36));
+            g(Act::Mute, r(16, y + 4, 56, y + 40), pal().bg, pal().hover, sc(36));
             SelectObject(dc, f_glyph);
-            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(24, y, 60, y + 40), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
+            text(dc, if muted || vol == 0 { "\u{E74F}" } else { "\u{E767}" }, r(16, y, 56, y + 44), if muted { BAD } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
             track(dc, rs.iter().find(|(_, a)| *a == Act::VolSlide).unwrap().0, if muted { 0.0 } else { vol.max(0) as f32 / 100.0 });
+            if let Some(&(sr, sa)) = rs.iter().find(|(_, a)| *a == Act::Settings("ms-settings:sound")) {
+                g(sa, sr, pal().bg, pal().hover, sc(8));
+                SelectObject(dc, f_gs);
+                text(dc, "\u{E76C}", sr, pal().dim, DT_CENTER);
+            }
+            if let Some(&(br, _)) = rs.iter().find(|(_, a)| *a == Act::BrightSlide) {
+                SelectObject(dc, f_glyph);
+                text(dc, "\u{E706}", r(16, y + 44, 56, y + 88), mix(pal().dim, pal().text, 0.5), DT_CENTER);
+                track(dc, br, BRIGHT.load(Relaxed).max(0) as f32 / 100.0);
+            }
+            // footer: a hairline, battery on the left when there is one, the settings gear on the right
+            fill(dc, r(16, h - 44, w - 16, h - 43), pal().line, 0);
+            let mut ps: windows_sys::Win32::System::Power::SYSTEM_POWER_STATUS = zeroed();
+            if windows_sys::Win32::System::Power::GetSystemPowerStatus(&mut ps) != 0 && ps.BatteryFlag & 128 == 0 && ps.BatteryLifePercent <= 100 {
+                SelectObject(dc, f_small);
+                text(dc, &format!("{}%", ps.BatteryLifePercent), r(20, h - 40, 120, h - 4), pal().dim, DT_LEFT);
+            }
+            if let Some(&(gr, ga)) = rs.iter().find(|(_, a)| *a == Act::Settings("ms-settings:personalization")) {
+                g(ga, gr, pal().bg, pal().hover, sc(8));
+                SelectObject(dc, f_glyph);
+                text(dc, "\u{E713}", gr, pal().dim, DT_CENTER);
+            }
         }
         Kind::Cal => {
             let (y, m) = CAL.get();
@@ -2390,26 +2436,26 @@ unsafe fn paint(hw: HWND, k: Kind) {
             let f = filtered();
             if f.is_empty() {
                 if q.is_empty() {
-                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(24, LIST_Y, w - 24, LIST_Y + 30), pal().text, DT_LEFT);
-                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(24, LIST_Y + 30, w - 24, LIST_Y + 58), pal().dim, DT_LEFT);
-                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(24, LIST_Y + 58, w - 24, LIST_Y + 86), pal().dim, DT_LEFT);
+                    text(dc, t!("Здесь пока пусто", "Nothing here yet", ja: "まだ何もありません", pt: "Nada aqui ainda", zh: "这里还什么都没有"), r(CONTENT_X, LIST_Y, w - 24, LIST_Y + 30), pal().text, DT_LEFT);
+                    text(dc, t!("Перетащите приложение или файл на кнопку «Пуск», чтобы добавить", "Drag an app or file onto the Start button to add it", ja: "スタート ボタンにアプリやファイルをドラッグして追加します", pt: "Arraste um app ou arquivo para o botão Iniciar para adicionar", zh: "把应用或文件拖到“开始”按钮即可添加"), r(CONTENT_X, LIST_Y + 30, w - 24, LIST_Y + 58), pal().dim, DT_LEFT);
+                    text(dc, t!("Или найдите приложение и добавьте его из меню по правой кнопке", "Or search an app and right-click it → Add to Start", ja: "またはアプリを検索し、右クリックして「スタートに追加」を選びます", pt: "Ou pesquise um app e use o menu do botão direito → Adicionar ao Iniciar", zh: "或者搜索应用，右键点击 → 添加到开始菜单"), r(CONTENT_X, LIST_Y + 58, w - 24, LIST_Y + 86), pal().dim, DT_LEFT);
                 } else {
-                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(24, LIST_Y, w - 24, LIST_Y + 40), pal().dim, DT_LEFT);
+                    text(dc, t!("Приложения не найдены", "No apps found", ja: "アプリが見つかりません", pt: "Nenhum app encontrado", zh: "未找到应用"), r(CONTENT_X, LIST_Y, w - 24, LIST_Y + 40), pal().dim, DT_LEFT);
                 }
             }
-            // the tab bar: built-in tabs, custom tabs, +
+            // the vertical tab rail: rows left of the content, + fixed at the bottom
             {
                 let labels = tab_labels();
                 for (trc, ta) in tab_rects() {
                     match ta {
                         Act::Tab(t) => {
                             let act = t == active_tab();
-                            g(ta, trc, if act { mix(pal().bg, pal().accent, 0.16) } else { pal().bg }, if act { mix(pal().hover, pal().accent, 0.2) } else { pal().hover }, sc(8));
+                            g(ta, trc, if act { mix(pal().bg, pal().accent, 0.12) } else { pal().bg }, if act { mix(pal().hover, pal().accent, 0.18) } else { pal().hover }, sc(8));
                             if act {
-                                fill(dc, trc, mix(pal().bg, pal().accent, 0.16), sc(8));
+                                fill(dc, RECT { left: trc.left + sc(2), top: trc.top + sc(8), right: trc.left + sc(5), bottom: trc.bottom - sc(8) }, pal().accent, sc(3));
                             }
                             SelectObject(dc, f_semi);
-                            text(dc, &labels[t], trc, if act { pal().text } else { pal().dim }, DT_CENTER);
+                            text(dc, &labels[t], RECT { left: trc.left + sc(14), top: trc.top, right: trc.right - sc(4), bottom: trc.bottom }, if act { pal().text } else { pal().dim }, DT_LEFT);
                         }
                         Act::TabNew => {
                             g(ta, trc, pal().bg, pal().hover, sc(8));
@@ -2419,17 +2465,23 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         _ => {}
                     }
                 }
+                if labels.len() > tab_cap() {
+                    let track_h = tab_cap() as i32 * TAB_ROW;
+                    let thumb_h = (track_h * tab_cap() as i32 / labels.len() as i32).max(24);
+                    let thumb_y = 64 + (track_h - thumb_h) * TABSCROLL.get() as i32 / (labels.len() - tab_cap()).max(1) as i32;
+                    fill(dc, r(RAIL_X + RAIL_W + 3, thumb_y, RAIL_X + RAIL_W + 6, thumb_y + thumb_h), pal().dim, sc(3));
+                }
                 SelectObject(dc, f_txt);
             }
             if q.is_empty() && active_tab() == 0 {
                 SelectObject(dc, f_semi);
-                text(dc, t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定"), r(24, 92, w - 24, 116), pal().text, DT_LEFT);
+                text(dc, t!("Закреплено", "Pinned", ja: "ピン留め", pt: "Fixados", zh: "固定"), r(CONTENT_X, 92, w - 24, 116), pal().text, DT_LEFT);
                 let pc = pinned_count().min(f.len());
-                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "全部应用"), r(24, start_list_top(pc) - 26, w - 24, start_list_top(pc) - 2), pal().text, DT_LEFT);
+                text(dc, t!("Все приложения", "All apps", ja: "すべてのアプリ", pt: "Todos os apps", zh: "全部应用"), r(CONTENT_X, start_list_top(pc) - 26, w - 24, start_list_top(pc) - 2), pal().text, DT_LEFT);
                 SelectObject(dc, f_txt);
             }
             if q.is_empty() && active_tab() >= 2 && tab_apps(active_tab() - 2).is_empty() {
-                text(dc, t!("Здесь пока пусто: правый клик по приложению — «Добавить на вкладку»", "Nothing here yet: right-click an app → Add to tab", ja: "まだ空です：アプリを右クリック→「タブに追加」", pt: "Vazio: clique com o botão direito num app → Adicionar à guia", zh: "此标签还是空的：右键应用 → 添加到标签"), r(24, LIST_Y + 8, w - 24, LIST_Y + 36), pal().dim, DT_LEFT);
+                text(dc, t!("Здесь пока пусто: правый клик по приложению — «Добавить на вкладку»", "Nothing here yet: right-click an app → Add to tab", ja: "まだ空です：アプリを右クリック→「タブに追加」", pt: "Vazio: clique com o botão direito num app → Adicionar à guia", zh: "此标签还是空的：右键应用 → 添加到标签"), r(CONTENT_X, LIST_Y + 8, w - 24, LIST_Y + 36), pal().dim, DT_LEFT);
             }
             let rs = rects(k);
             let apps = APPS.lock().unwrap();
@@ -2491,8 +2543,13 @@ unsafe fn paint(hw: HWND, k: Kind) {
                         if sel {
                             fill(dc, RECT { left: rc.left, top: rc.top + sc(10), right: rc.left + sc(3), bottom: rc.bottom - sc(10) }, pal().accent, sc(3));
                         }
-                        SelectObject(dc, f_glyph);
-                        text(dc, "\u{E8B7}", RECT { left: rc.left + sc(13), top: rc.top, right: rc.left + sc(45), bottom: rc.bottom }, pal().accent, DT_CENTER); // folder
+                        let fic = winrust_common::shell_icon::known("folder", icon_px()) as HICON;
+                        if !fic.is_null() {
+                            DrawIconEx(dc, rc.left + sc(13), (rc.top + rc.bottom - icon_px()) / 2, fic, icon_px(), icon_px(), 0, null_mut(), DI_NORMAL);
+                        } else {
+                            SelectObject(dc, f_glyph);
+                            text(dc, "\u{E8B7}", RECT { left: rc.left + sc(13), top: rc.top, right: rc.left + sc(45), bottom: rc.bottom }, pal().accent, DT_CENTER); // folder
+                        }
                         SelectObject(dc, f_txt);
                         text(dc, name, RECT { left: rc.left + sc(52), top: rc.top, right: rc.right - sc(40), bottom: rc.bottom }, pal().text, DT_LEFT);
                         SelectObject(dc, f_glyph);
@@ -2666,7 +2723,14 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             let up = (wp >> 16) as i16 > 0;
             match k {
                 Kind::Quick => add_volume(if up { 2 } else { -2 }),
-                Kind::Start => SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(start_max_scroll()) }),
+                Kind::Start => {
+                    if x < sc(CONTENT_X) {
+                        let max = tab_labels().len().saturating_sub(tab_cap());
+                        TABSCROLL.set(if up { TABSCROLL.get().saturating_sub(1) } else { (TABSCROLL.get() + 1).min(max) });
+                    } else {
+                        SCROLL.set(if up { SCROLL.get().saturating_sub(2) } else { (SCROLL.get() + 2).min(start_max_scroll()) });
+                    }
+                }
                 _ => {}
             }
             InvalidateRect(hw, null(), 0);

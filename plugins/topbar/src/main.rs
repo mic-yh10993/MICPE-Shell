@@ -1165,7 +1165,29 @@ unsafe fn lnk_icon(lnk: &[u16], target: &str) -> HICON {
 
 /// lnk_icon at an explicit size (the Start pinned grid loads 32 px icons of its own, so they stay crisp).
 unsafe fn lnk_icon_px(lnk: &[u16], target: &str, px: i32) -> HICON {
-    let ic = item_icon(&resolve_cmd(&wstr_of(lnk)), px);
+    // our own components take the original Windows icons (explorer.exe / Settings / Taskmgr.exe), not their flat exe icons
+    let resolved = resolve_cmd(&wstr_of(lnk));
+    let low = resolved.to_lowercase();
+    let own = if low.contains("micpe-explorer.exe") {
+        Some("explorer")
+    } else if low.contains("micpe-settings.exe") {
+        Some("settings")
+    } else if low.contains("micpe-taskmgr.exe") {
+        Some("taskmgr")
+    } else if low.contains("micpe-photoview.exe") {
+        Some("photo")
+    } else if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
+        Some("thispc")
+    } else {
+        None
+    };
+    if let Some(name) = own {
+        let ic = winrust_common::shell_icon::known(name, px) as HICON;
+        if !ic.is_null() {
+            return ic;
+        }
+    }
+    let ic = item_icon(&resolved, px);
     if !ic.is_null() {
         return ic;
     }
@@ -3840,8 +3862,8 @@ fn main() {
             thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);
             fly::PREVIEW_EXPAND_FIRST.store(p == "start-folder", Relaxed); // screenshot variant: first all-apps folder open
-            fly::PREVIEW_TAB.store(if p == "start-tab" { 2 } else { usize::MAX }, Relaxed); // screenshot variant: first custom tab active
-            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" | "start-tab" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
+            fly::PREVIEW_TAB.store(match p.as_str() { "start-tab" => 2, "start-tabs" => 13, _ => usize::MAX }, Relaxed); // screenshot variants: first / last custom tab active
+            fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" | "start-tab" | "start-tabs" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

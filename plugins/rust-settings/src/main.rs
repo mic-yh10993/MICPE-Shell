@@ -321,7 +321,7 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         Op::Theme => (vec![t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色").to_string(), t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").to_string()], Some(if winrust_common::style::style().light() { 0 } else { 1 })),
         Op::Accent => (ACCENT_NAMES.iter().map(|n| n.to_string()).collect(), ACCENTS.iter().position(|&c| c == winrust_common::style::pal().accent)),
         Op::Align => (vec![t!("По центру", "Center", ja: "中央", pt: "Centro", zh: "居中").to_string(), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左对齐").to_string()], Some(winrust_common::style::align_left() as usize)),
-        Op::ViewMode => (vec![t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息").to_string(), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标").to_string(), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标").to_string(), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").to_string(), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表").to_string()], Some(view_mode())),
+        Op::ViewMode => (vec![t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息").to_string(), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标").to_string(), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标").to_string(), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").to_string(), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表").to_string(), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺").to_string()], Some(view_mode())),
         Op::Plan => power::plans(),
         Op::Screen => power::timeouts(power::Timeout::Screen),
         Op::Sleep => power::timeouts(power::Timeout::Sleep),
@@ -735,7 +735,7 @@ fn view_file() -> std::path::PathBuf {
 }
 
 fn view_mode() -> usize {
-    std::fs::read_to_string(view_file()).ok().and_then(|t| t.trim().parse().ok()).filter(|&m| m <= 4).unwrap_or(0)
+    std::fs::read_to_string(view_file()).ok().and_then(|t| t.trim().parse().ok()).filter(|&m| m <= 5).unwrap_or(0)
 }
 
 fn set_view_mode(m: usize) {
@@ -747,7 +747,7 @@ fn set_view_mode(m: usize) {
 }
 
 fn view_text() -> String {
-    [t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表")][view_mode()].into()
+    [t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺")][view_mode()].into()
 }
 
 fn hidden_file() -> std::path::PathBuf {
@@ -767,13 +767,13 @@ fn set_show_hidden(on: bool) {
 }
 
 /// The icon and one-line description of a Personalization row, like Windows 11's cards (glyph only, no plate).
-fn pers_meta(row: &Row) -> Option<(&'static str, String)> {
+fn pers_meta(row: &Row) -> Option<(&'static str, String, &'static str)> {
     match row {
-        Row::Cycle(_, _, Op::Theme) => Some(("\u{E771}", t!("Светлая, тёмная и контрастные темы", "Light, dark and contrast themes", ja: "ライト、ダーク、コントラスト テーマ", pt: "Temas claro, escuro e de contraste", zh: "浅色、深色和对比度主题").into())),
-        Row::Cycle(_, _, Op::Accent) => Some(("\u{E790}", t!("Цвет темы, прозрачность, цветовая тема", "Accent colour, transparency effects, colour theme", ja: "テーマの色、透明効果、カラー テーマ", pt: "Cor do tema, transparência, tema de cores", zh: "主题色、透明效果、颜色主题").into())),
-        Row::Cycle(_, _, Op::UiLang) => Some(("\u{E774}", t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面显示语言").into())),
-        Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into())),
-        Row::Item(_, _, Cmd::Wallpaper) => Some(("\u{E8B9}", t!("Выбрать картинку фона", "Choose a background picture", ja: "背景画像を選ぶ", pt: "Escolher imagem de fundo", zh: "选择桌面背景图片").into())),
+        Row::Cycle(_, _, Op::Theme) => Some(("\u{E771}", t!("Светлая, тёмная и контрастные темы", "Light, dark and contrast themes", ja: "ライト、ダーク、コントラスト テーマ", pt: "Temas claro, escuro e de contraste", zh: "浅色、深色和对比度主题").into(), "theme")),
+        Row::Cycle(_, _, Op::Accent) => Some(("\u{E790}", t!("Цвет темы, прозрачность, цветовая тема", "Accent colour, transparency effects, colour theme", ja: "テーマの色、透明効果、カラー テーマ", pt: "Cor do tema, transparência, tema de cores", zh: "主题色、透明效果、颜色主题").into(), "accent")),
+        Row::Cycle(_, _, Op::UiLang) => Some(("\u{E774}", t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面显示语言").into(), "language")),
+        Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into(), "accent")),
+        Row::Item(_, _, Cmd::Wallpaper) => Some(("\u{E8B9}", t!("Выбрать картинку фона", "Choose a background picture", ja: "背景画像を選ぶ", pt: "Escolher imagem de fundo", zh: "选择桌面背景图片").into(), "wallpaper")),
         _ => None,
     }
 }
@@ -1085,8 +1085,12 @@ unsafe fn paint(hwnd: HWND) {
                 let (glyph, tile) = ICONS.get(i).copied().unwrap_or(("", t.dim));
                 let s = p(26);
                 let tr = RECT { left: r.left + p(8), top: (r.top + r.bottom - s) / 2, right: r.left + p(8) + s, bottom: (r.top + r.bottom + s) / 2 };
-                // the Fluent glyph itself in its colour: no plate or border behind the icon
-                text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
+                // the original Windows icon for the page; the Fluent glyph only when the shell has none
+                const NAV_ICONS: [&str; 8] = ["display", "sound", "network", "bluetooth", "personalization", "taskbar", "explorer", "about"];
+                let drawn = NAV_ICONS.get(i).is_some_and(|name| winrust_common::shell_icon::draw_named(mem as isize, name, tr.left + p(3), tr.top + p(3), p(20)));
+                if !drawn {
+                    text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
+                }
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
             }
             let Some(pg) = a.pages.get(a.page) else { return };
@@ -1151,8 +1155,10 @@ unsafe fn paint(hwnd: HWND) {
                     }
                     Row::Cycle(label, value, op) => {
                         match if a.page == 4 { pers_meta(row) } else { None } {
-                            Some((glyph, desc)) => {
-                                text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                            Some((glyph, desc, iname)) => {
+                                if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
+                                    text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, t.fg, DT_LEFT);
                                 text(mem, small, &desc, RECT { top: r.top + p(28), bottom: r.bottom - p(6), ..lr }, t.dim, DT_LEFT);
@@ -1218,8 +1224,10 @@ unsafe fn paint(hwnd: HWND) {
                         let armed = a.armed.as_deref() == Some(label.as_str());
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) * 3 / 5);
                         match if a.page == 4 { pers_meta(row) } else { None } {
-                            Some((glyph, desc)) => {
-                                text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                            Some((glyph, desc, iname)) => {
+                                if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
+                                    text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
                                 text(mem, small, &desc, RECT { top: r.top + p(28), bottom: r.bottom - p(6), ..lr }, t.dim, DT_LEFT);
