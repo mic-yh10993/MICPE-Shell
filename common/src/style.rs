@@ -743,8 +743,8 @@ pub const PANEL_ALPHA: u8 = 232;
 /// translucency, with the DWM material layered on top when composition exists. `diameter` is the corner
 /// diameter in device px. The square styles stay square and opaque.
 pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
-    use windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowRgn, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
+    use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
     win11_chrome(hwnd);
     unsafe {
         let square = style().square();
