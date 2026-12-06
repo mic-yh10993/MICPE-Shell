@@ -662,7 +662,7 @@ fn start_rows_impl(include_pinned: bool) -> Vec<StartRow> {
     let folders = FOLDERS.lock().unwrap();
     let inv: HashMap<usize, usize> = f.iter().enumerate().map(|(fi, &ai)| (ai, fi)).collect();
     let in_folder: std::collections::HashSet<usize> = folders.iter().flat_map(|(_, k)| k.iter().copied()).collect();
-    let top: Vec<(String, usize)> = f.iter().enumerate().skip(pc).filter(|(_, ai)| !in_folder.contains(ai)).filter_map(|(fi, &ai)| apps.get(ai).map(|a| (a.0.clone(), fi))).collect();
+    let top: Vec<(String, usize)> = f.iter().enumerate().skip(pc).filter(|(_, ai)| !in_folder.contains(ai)).filter_map(|(fi, &ai)| apps.get(ai).map(|a| (a.0.clone(), fi))).filter(|(n, _)| !folders.iter().any(|(fn_, _)| fn_.eq_ignore_ascii_case(n))).collect(); // an app named like its folder (Administrative Tools) would double the folder row
     let frows: Vec<(String, Vec<usize>)> = folders.iter().map(|(n, kids)| (n.clone(), kids.iter().filter_map(|ai| inv.get(ai).copied()).collect())).collect();
     let expanded: Vec<bool> = (0..folders.len()).map(|i| EXPANDED.with_borrow(|s| s.contains(&i)) || (PREVIEW_EXPAND_FIRST.load(Relaxed) && i == 0)).collect();
     merge_rows(&top, &frows, &expanded)
