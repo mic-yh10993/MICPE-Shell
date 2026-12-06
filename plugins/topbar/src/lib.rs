@@ -3904,7 +3904,7 @@ pub fn run_with_args(args: Vec<String>) {
             thread::spawn(fly::load_apps); // the Start preview needs the same app list the bar loads
             fly::PREVIEW.store(true, Relaxed);
             fly::PREVIEW_EXPAND_FIRST.store(p == "start-folder", Relaxed); // screenshot variant: first all-apps folder open
-            fly::PREVIEW_TAB.store(match p.as_str() { "start-tab" => 2, "start-tabs" => 13, _ => usize::MAX }, Relaxed); // screenshot variants: first / last custom tab active
+            fly::PREVIEW_TAB.store(match p.as_str() { "start-folder" => 1, "start-tab" | "start-tabs" => 0, _ => usize::MAX }, Relaxed); // screenshot variants: all-apps / grouped pinned home
             fly::toggle(match p.as_str() { "wifi" => fly::Kind::Wifi, "start" | "start-folder" | "start-tab" | "start-tabs" => fly::Kind::Start, "cal" => fly::Kind::Cal, _ => fly::Kind::Quick });
             let mut msg: MSG = zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

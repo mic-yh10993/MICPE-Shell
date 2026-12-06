@@ -1162,7 +1162,19 @@ fn rows_of(dir: &PathBuf) -> Option<Vec<Row>> {
 fn load(h: HWND, dir: PathBuf) {
     SHOW_HIDDEN.store(std::fs::read_to_string(winrust_common::config_dir().join("hidden.txt")).is_ok_and(|t| t.trim() == "1"), Relaxed);
     let Some(rows) = rows_of(&dir) else { return };
-    if !desk() { unsafe { SetWindowTextW(h, w(&if is_thispc(&dir) || is_bin(&dir) { label(&dir) } else { dir.to_string_lossy().into_owned() }).as_ptr()) }; }
+    if !desk() {
+        unsafe {
+            SetWindowTextW(h, w(&if is_thispc(&dir) || is_bin(&dir) { label(&dir) } else { dir.to_string_lossy().into_owned() }).as_ptr());
+            // The title/taskbar icon follows the folder: This PC and the Recycle Bin keep their own
+            // shell icons instead of the generic exe window icon.
+            let name = if is_thispc(&dir) { "thispc" } else if is_bin(&dir) { "recycle" } else { "folder" };
+            let ic = winrust_common::shell_icon::known(name, 32);
+            if ic != 0 {
+                SendMessageW(h, WM_SETICON, ICON_BIG as usize, ic);
+                SendMessageW(h, WM_SETICON, ICON_SMALL as usize, ic);
+            }
+        }
+    }
     let same = ST.with_borrow(|st| st.dir == dir); // a reload keeps the scroll (#281)
     let (list, tab, edit, active, n) = ST.with_borrow_mut(|st| {
         if let Some(t) = st.tabs.get_mut(st.active) { *t = dir.clone(); }

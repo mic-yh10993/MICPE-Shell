@@ -762,7 +762,22 @@ unsafe fn paint_chrome(hwnd: HWND) {
     fill(dc, rc(l.pill.left + 1, l.pill.top + 1, l.pill.right - 1, l.pill.bottom - 1), pill(), sc(17));
     SelectObject(dc, f_glyph);
     let searching = SEARCHING.with_borrow(|s| s.clone());
-    text(dc, if searching.is_some() { "\u{E721}" } else { "\u{E838}" }, rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    if searching.is_some() {
+        text(dc, "\u{E721}", rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    } else if crate::is_thispc(&dir) {
+        // This PC keeps its own computer icon in the address pill, never the generic folder glyph.
+        let px = sc(20);
+        if !winrust_common::shell_icon::draw_named(dc as isize, "thispc", l.pill.left + sc(14), (l.pill.top + l.pill.bottom - px) / 2, px) {
+            text(dc, "\u{E977}", rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+        }
+    } else if crate::is_bin(&dir) {
+        let px = sc(20);
+        if !winrust_common::shell_icon::draw_named(dc as isize, "recycle", l.pill.left + sc(14), (l.pill.top + l.pill.bottom - px) / 2, px) {
+            text(dc, "\u{E74D}", rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+        }
+    } else {
+        text(dc, "\u{E838}", rc(l.pill.left + sc(10), l.pill.top, l.pill.left + sc(38), l.pill.bottom), mix(pal().dim, pal().accent, f), DT_CENTER);
+    }
     // not being edited: the path as clickable parts, like Windows 11 Explorer ("C: > Users > me"); the edit box is hidden
     let mut crumbs = vec![];
     if !focused {
