@@ -30,8 +30,7 @@ const VIEW: i32 = 6;
 const PLUS: i32 = 7;
 const MORE: i32 = 8; // the folder menu
 const CMD: i32 = 10; // + kind: 0 new, 1 cut, 2 copy, 3 paste, 4 rename, 5 delete, 6 sort, 7 view, 8 more
-const CMD_GLYPHS: [&str; 9] = ["\u{E710}", "\u{E8C6}", "\u{E8C8}", "\u{E77F}", "\u{E8AC}", "\u{E74D}", "\u{E8CB}", "\u{E8FD}", "\u{E712}"];
-const CMD_W: [i32; 9] = [84, 68, 68, 72, 84, 76, 68, 68, 40];
+const CMD_W: [i32; 9] = [92, 40, 40, 40, 40, 40, 76, 76, 40]; // cut/copy/paste/rename/delete are icon-only, like Win11
 
 fn cmd_label(kind: i32) -> String {
     match kind {
@@ -149,6 +148,9 @@ pub fn dark_title(h: HWND) {
         set(35, pal().bg as i32); // caption
         set(36, pal().text as i32); // caption text
         set(34, pal().line as i32); // border
+        // without composition those attributes do nothing and the system caption stays classic:
+        // paint the Win11 caption ourselves (no-op while DWM composition is present)
+        winrust_common::style::caption::apply(h as isize);
     }
 }
 
@@ -380,6 +382,31 @@ pub unsafe fn list_draw(lp: LPARAM) -> LRESULT {
         }
         CDDS_ITEMPREPAINT => {
             let i = cd.nmcd.dwItemSpec;
+            // This PC group headers arrive as item draws with the group id as the spec: paint the
+            // Win11 section header (chevron + name on its own line) instead of a tile.
+            {
+                let is_group = ST.with(|c| c.try_borrow().map_or(false, |s| crate::is_thispc(&s.dir))) && (i == 1 || i == 2);
+                if is_group {
+                    let mut gr = RECT { left: 1, ..std::mem::zeroed() }; // LVGGR_HEADER
+                    let ok = SendMessageW(list, 0x1098, i, &mut gr as *mut _ as isize) != 0; // LVM_GETGROUPRECT
+                    if ok && gr.top == cd.nmcd.rc.top {
+                        let b = CreateSolidBrush(listbg());
+                        FillRect(dc, &cd.nmcd.rc, b);
+                        DeleteObject(b);
+                        if FONTS.get().0 == 0 { FONTS.set((font(14, 600, ui_face()), font(13, 400, ui_face()))); }
+                        SetBkMode(dc, TRANSPARENT as i32);
+                        let of = SelectObject(dc, FONTS.get().0 as HFONT);
+                        let title = if i == 1 { t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹") } else { t!("Устройства и диски", "Devices and drives", ja: "デバイスとドライブ", pt: "Dispositivos e unidades", zh: "设备和驱动器") };
+                        // collapse chevron as vectors (no icon-font dependency), then the group name
+                        let (cx, cy) = (cd.nmcd.rc.left + sc(16), (cd.nmcd.rc.top + cd.nmcd.rc.bottom) / 2);
+                        iline(dc, cx - sc(4), cy - sc(2), cx, cy + sc(2), pal().text);
+                        iline(dc, cx, cy + sc(2), cx + sc(4), cy - sc(2), pal().text);
+                        text(dc, title, rc(cd.nmcd.rc.left + sc(28), cd.nmcd.rc.top, cd.nmcd.rc.right, cd.nmcd.rc.bottom), pal().text, DT_LEFT);
+                        SelectObject(dc, of);
+                        return CDRF_SKIPDEFAULT as isize;
+                    }
+                }
+            }
             let row = ST.with(|c| {
                 let mut st = c.try_borrow_mut().ok()?;
                 let State { dir, rows, .. } = &mut *st;
@@ -684,6 +711,123 @@ unsafe fn glow(dc: HDC, key: i32, r: RECT, base: u32, to: u32, rad: i32, on: boo
     if t > 0.01 || p > 0.0 { fill(dc, r, mix(mix(base, to, t), pal().accent, 0.45 * p), rad); }
 }
 
+// Command-bar icons are drawn as GDI vectors, never as icon-font glyphs: a stripped PE may lack
+// Segoe Fluent Icons / MDL2, which left the bar as bare text. Vectors render identically everywhere.
+unsafe fn iline(dc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+    let p = CreatePen(PS_SOLID, sc(2).max(1), c);
+    let op = SelectObject(dc, p);
+    MoveToEx(dc, x0, y0, ptr::null_mut());
+    LineTo(dc, x1, y1);
+    SelectObject(dc, op);
+    DeleteObject(p);
+}
+
+unsafe fn irect(dc: HDC, r: RECT, c: u32, filled: bool) {
+    let p = CreatePen(PS_SOLID, sc(2).max(1), c);
+    let b = if filled { CreateSolidBrush(c) } else { GetStockObject(NULL_BRUSH) };
+    let (op, ob) = (SelectObject(dc, p), SelectObject(dc, b));
+    Rectangle(dc, r.left, r.top, r.right, r.bottom);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(p);
+    if filled { DeleteObject(b); }
+}
+
+unsafe fn icircle(dc: HDC, r: RECT, c: u32, filled: bool) {
+    let p = CreatePen(PS_SOLID, sc(2).max(1), c);
+    let b = if filled { CreateSolidBrush(c) } else { GetStockObject(NULL_BRUSH) };
+    let (op, ob) = (SelectObject(dc, p), SelectObject(dc, b));
+    Ellipse(dc, r.left, r.top, r.right, r.bottom);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(p);
+    if filled { DeleteObject(b); }
+}
+
+/// One 20px icon centred in `r`. Kinds: nav 100 back, 101 fwd, 102 up, 103 reload, 104 search;
+/// commands 0 new, 1 cut, 2 copy, 3 paste, 4 rename, 5 delete, 6 sort, 7 view, 8 more.
+unsafe fn draw_icon(dc: HDC, kind: i32, r: RECT, ink: u32, thumbs: bool) {
+    let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let s = sc(8); // half-size
+    match kind {
+        100 => { iline(dc, cx + s, cy - s, cx - s, cy, ink); iline(dc, cx - s, cy, cx + s, cy + s, ink); iline(dc, cx - s, cy, cx + s, cy, ink); }
+        101 => { iline(dc, cx - s, cy - s, cx + s, cy, ink); iline(dc, cx + s, cy, cx - s, cy + s, ink); iline(dc, cx - s, cy, cx + s, cy, ink); }
+        102 => { iline(dc, cx - s, cy + sc(2), cx, cy - s, ink); iline(dc, cx, cy - s, cx + s, cy + sc(2), ink); iline(dc, cx, cy - s, cx, cy + s, ink); }
+        103 => {
+            let p = CreatePen(PS_SOLID, sc(2).max(1), ink);
+            let (op, ob) = (SelectObject(dc, p), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+            Arc(dc, cx - s, cy - s, cx + s, cy + s, cx + s, cy - s, cx - s, cy + sc(2));
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(p);
+            iline(dc, cx + s, cy - s, cx + s - sc(5), cy - s, ink);
+            iline(dc, cx + s, cy - s, cx + s, cy - s + sc(5), ink);
+        }
+        104 => {
+            icircle(dc, rc(cx - s, cy - s, cx + sc(3), cy + sc(3)), ink, false);
+            iline(dc, cx + sc(2), cy + sc(2), cx + s, cy + s, ink);
+        }
+        0 => {
+            icircle(dc, rc(cx - s, cy - s, cx + s, cy + s), ink, false);
+            iline(dc, cx - sc(4), cy, cx + sc(4), cy, ink);
+            iline(dc, cx, cy - sc(4), cx, cy + sc(4), ink);
+        }
+        1 => {
+            icircle(dc, rc(cx - s, cy + sc(2), cx - sc(2), cy + s), ink, false);
+            icircle(dc, rc(cx + sc(2), cy + sc(2), cx + s, cy + s), ink, false);
+            iline(dc, cx - sc(3), cy + sc(3), cx + s, cy - s, ink);
+            iline(dc, cx + sc(3), cy + sc(3), cx - s, cy - s, ink);
+        }
+        2 => {
+            irect(dc, rc(cx - s, cy - sc(4), cx + sc(3), cy + s), ink, false);
+            irect(dc, rc(cx - sc(3), cy - s, cx + s, cy + sc(4)), ink, false);
+        }
+        3 => {
+            irect(dc, rc(cx - sc(6), cy - sc(5), cx + sc(6), cy + s), ink, false);
+            irect(dc, rc(cx - sc(3), cy - s, cx + sc(3), cy - sc(3)), ink, true);
+            iline(dc, cx - sc(3), cy + sc(1), cx + sc(3), cy + sc(1), ink);
+            iline(dc, cx - sc(3), cy + sc(4), cx + sc(3), cy + sc(4), ink);
+        }
+        4 => {
+            iline(dc, cx - sc(5), cy + sc(5), cx + sc(4), cy - sc(4), ink);
+            iline(dc, cx + sc(2), cy - sc(6), cx + sc(6), cy - sc(2), ink);
+            iline(dc, cx - s, cy + s, cx + sc(4), cy + s, ink);
+        }
+        5 => {
+            iline(dc, cx - s, cy - sc(4), cx + s, cy - sc(4), ink);
+            iline(dc, cx - sc(2), cy - s, cx + sc(2), cy - s, ink);
+            iline(dc, cx - sc(5), cy - sc(4), cx - sc(4), cy + s, ink);
+            iline(dc, cx + sc(5), cy - sc(4), cx + sc(4), cy + s, ink);
+            iline(dc, cx - sc(4), cy + s, cx + sc(4), cy + s, ink);
+            iline(dc, cx, cy - sc(1), cx, cy + sc(4), ink);
+        }
+        6 => {
+            iline(dc, cx - sc(3), cy - s, cx - sc(3), cy + s, ink);
+            iline(dc, cx - sc(6), cy - sc(4), cx - sc(3), cy - s, ink);
+            iline(dc, cx - sc(3), cy - s, cx, cy - sc(4), ink);
+            iline(dc, cx + sc(3), cy - s, cx + sc(3), cy + s, ink);
+            iline(dc, cx, cy + sc(4), cx + sc(3), cy + s, ink);
+            iline(dc, cx + sc(3), cy + s, cx + sc(6), cy + sc(4), ink);
+        }
+        7 if thumbs => {
+            for (dx, dy) in [(-s, -s), (sc(1), -s), (-s, sc(1)), (sc(1), sc(1))] {
+                irect(dc, rc(cx + dx, cy + dy, cx + dx + sc(6), cy + dy + sc(6)), ink, false);
+            }
+        }
+        7 => {
+            for dy in [-sc(5), 0, sc(5)] {
+                icircle(dc, rc(cx - s, cy + dy - sc(1), cx - s + sc(2), cy + dy + sc(1)), ink, true);
+                iline(dc, cx - sc(3), cy + dy, cx + s, cy + dy, ink);
+            }
+        }
+        _ => {
+            for dx in [-sc(5), 0, sc(5)] {
+                icircle(dc, rc(cx + dx - sc(1), cy - sc(1), cx + dx + sc(1), cy + sc(1)), ink, true);
+            }
+        }
+    }
+}
+
 unsafe fn paint_chrome(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -726,32 +870,30 @@ unsafe fn paint_chrome(hwnd: HWND) {
     SelectObject(dc, f_small);
     text(dc, "\u{E710}", l.plus, pal().dim, DT_CENTER);
 
-    // toolbar buttons
-    SelectObject(dc, f_glyph);
-    for (k, r, g, enabled) in [(BACK, l.back, "\u{E72B}", can_back), (FWD, l.fwd, "\u{E72A}", can_fwd), (UP, l.up, "\u{E74A}", true), (RELOAD, l.reload, "\u{E72C}", true), (SEARCH, l.search, "\u{E721}", true), (VIEW, l.view, if thumbs { "\u{E8FD}" } else { "\u{E80A}" }, true), (MORE, l.more, "\u{E712}", true)] {
+    // toolbar buttons (vector icons: PE may lack the icon font)
+    for (k, r, icon, enabled) in [(BACK, l.back, 100, can_back), (FWD, l.fwd, 101, can_fwd), (UP, l.up, 102, true), (RELOAD, l.reload, 103, true), (SEARCH, l.search, 104, true)] {
         if enabled { glow(dc, k, r, pal().bg, pal().hover, sc(8), hot == k); }
-        text(dc, g, r, if enabled { pal().text } else { off() }, DT_CENTER);
+        draw_icon(dc, icon, r, if enabled { pal().text } else { off() }, thumbs);
     }
 
-    // the command bar row: icon + label buttons, disabled by selection / clipboard like Win11
+    // the command bar row, Win11 shape: New/Sort/View carry icon + label + chevron; Cut/Copy/Paste/
+    // Rename/Delete and More are icon-only. Disabled buttons keep their icon, greyed.
     for (i, r) in l.cmds.iter().enumerate() {
         let k = l.cmdk[i];
         let enabled = match k { 1 | 2 | 5 => seln > 0, 4 => seln == 1, 3 => clip, _ => true };
         if k == 1 || k == 6 { fill(dc, rc(r.left - sc(7), r.top + sc(6), r.left - sc(6), r.bottom - sc(6)), pal().line, 0); }
         if enabled { glow(dc, CMD + k, *r, pal().bg, pal().hover, sc(6), hot == CMD + k); }
         let ink = if enabled { pal().text } else { off() };
-        SelectObject(dc, f_glyph);
-        let glyph = if k == 7 && !thumbs { "\u{E80A}" } else { CMD_GLYPHS[k as usize] };
-        if k == 8 {
-            text(dc, glyph, *r, ink, DT_CENTER);
-        } else {
-            text(dc, glyph, rc(r.left + sc(6), r.top, r.left + sc(30), r.bottom), ink, DT_CENTER);
+        if matches!(k, 0 | 6 | 7) {
+            draw_icon(dc, k, rc(r.left + sc(4), r.top, r.left + sc(30), r.bottom), ink, thumbs);
             SelectObject(dc, f_txt);
-            text(dc, &cmd_label(k), rc(r.left + sc(32), r.top, r.right - sc(4), r.bottom), ink, DT_LEFT);
-            if k == 0 {
-                SelectObject(dc, f_small);
-                text(dc, "\u{E70D}", rc(r.right - sc(20), r.top, r.right - sc(2), r.bottom), ink, DT_CENTER);
-            }
+            text(dc, &cmd_label(k), rc(r.left + sc(32), r.top, r.right - sc(18), r.bottom), ink, DT_LEFT);
+            // dropdown chevron (vector, like the icons)
+            let (cx, cy) = (r.right - sc(11), (r.top + r.bottom) / 2);
+            iline(dc, cx - sc(4), cy - sc(2), cx, cy + sc(2), ink);
+            iline(dc, cx, cy + sc(2), cx + sc(4), cy - sc(2), ink);
+        } else {
+            draw_icon(dc, k, *r, ink, thumbs);
         }
     }
 

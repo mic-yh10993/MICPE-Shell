@@ -1864,6 +1864,18 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             InvalidateRect(hwnd, null(), 0);
             return 0;
         }
+        // Win11 caption: DWM's when composition exists, self-painted without DWM (no classic buttons)
+        if msg == WM_NCPAINT {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            winrust_common::style::caption::paint(hwnd as isize);
+            return r;
+        }
+        if msg == WM_NCHITTEST {
+            if let Some(r) = winrust_common::style::caption::hit(hwnd as isize, lp) { return r; }
+        }
+        if matches!(msg, WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON) {
+            if let Some(r) = winrust_common::style::caption::mouse(hwnd as isize, msg, wp, lp) { return r; }
+        }
         match msg {
             WM_PAINT => {
                 paint(hwnd);

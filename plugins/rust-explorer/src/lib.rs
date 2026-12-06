@@ -310,16 +310,73 @@ fn thispc_rows() -> Vec<Row> {
         let (size, free) = if kind == 4 { (0, 0) } else { let (mut free, mut total) = (0u64, 0u64); if unsafe { GetDiskFreeSpaceExW(w(&root).as_ptr(), &mut free, &mut total, ptr::null_mut()) } != 0 { (total, free) } else { (0, 0) } };
         drives.push(Row { name: root, dir: true, size, time: free, icon: -1, thumb: -2, hdr: false });
     }
+    // No heading rows: This PC uses the list's native groups (see set_thispc_groups), so the
+    // "Folders" section and the "Devices and drives" section stack vertically instead of the
+    // heading items flowing through the tile grid and mixing folders with drives.
     let mut rows: Vec<Row> = vec![];
-    if !folders.is_empty() {
-        rows.push(Row { name: format!("?{} ({})", t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹"), folders.len()), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
-        rows.extend(folders);
-    }
-    if !drives.is_empty() {
-        rows.push(Row { name: format!("?{} ({})", t!("Устройства и диски", "Devices and drives", ja: "デバイスとドライブ", pt: "Dispositivos e unidades", zh: "设备和驱动器"), drives.len()), dir: false, size: 0, time: 0, icon: -1, thumb: -1, hdr: true });
-        rows.extend(drives);
-    }
+    rows.extend(folders);
+    rows.extend(drives);
     rows
+}
+
+/// Native list groups for This PC: group 1 = standard folders, group 2 = drives. Group headers span
+/// the full width and each section's tiles flow under its own header (Win11's This PC layout).
+fn set_thispc_groups(list: HWND, dir: &Path, rows: &[Row]) {
+    const LVM_ENABLEGROUPVIEW: u32 = 0x109D;
+    const LVM_INSERTGROUP: u32 = 0x1091;
+    const LVM_REMOVEALLGROUPS: u32 = 0x10A0;
+    #[repr(C)]
+    struct LvGroup {
+        cb_size: u32,
+        mask: u32,
+        psz_header: *mut u16,
+        cch_header: i32,
+        psz_footer: *mut u16,
+        cch_footer: i32,
+        i_group_id: i32,
+        state_mask: u32,
+        state: u32,
+        u_align: u32,
+        psz_subtitle: *mut u16,
+        cch_subtitle: i32,
+        psz_task: *mut u16,
+        cch_task: i32,
+        psz_description_top: *mut u16,
+        cch_description_top: i32,
+        psz_description_bottom: *mut u16,
+        cch_description_bottom: i32,
+        i_title_image: i32,
+        i_extended_image: i32,
+        i_first_item: i32,
+        c_items: u32,
+        psz_subset_title: *mut u16,
+        cch_subset_title: i32,
+    }
+    unsafe {
+        put(list, LVM_REMOVEALLGROUPS, 0, 0);
+        if !is_thispc(dir) {
+            put(list, LVM_ENABLEGROUPVIEW, 0, 0);
+            return;
+        }
+        put(list, LVM_ENABLEGROUPVIEW, 1, 0);
+        let has_folders = rows.iter().any(|r| !is_drive_root(&r.name));
+        let has_drives = rows.iter().any(|r| is_drive_root(&r.name));
+        let mut idx = 0usize;
+        for (id, present, title) in [
+            (1i32, has_folders, t!("Папки", "Folders", ja: "フォルダー", pt: "Pastas", zh: "文件夹")),
+            (2i32, has_drives, t!("Устройства и диски", "Devices and drives", ja: "デバイスとドライブ", pt: "Dispositivos e unidades", zh: "设备和驱动器")),
+        ] {
+            if !present { continue; }
+            let mut hdr = w(title);
+            let mut g: LvGroup = std::mem::zeroed();
+            g.cb_size = size_of::<LvGroup>() as u32;
+            g.mask = 0x1 | 0x10; // LVGF_HEADER | LVGF_GROUPID
+            g.psz_header = hdr.as_mut_ptr();
+            g.i_group_id = id;
+            put(list, LVM_INSERTGROUP, idx, &g as *const _ as isize);
+            idx += 1;
+        }
+    }
 }
 
 /// "35.6 GB free of 69.1 GB" for a drive row (total, free); empty when the size is unknown.
@@ -1198,6 +1255,10 @@ fn load(h: HWND, dir: PathBuf) {
     tab_text(tab, active, &label(&dir), false);
     ui::nav_dirty(); // the pane highlights where we are
     reset_thumbs();
+    if !desk() {
+        let rows_snapshot = ST.with_borrow(|st| st.rows.iter().map(|r| Row { name: r.name.clone(), dir: r.dir, size: r.size, time: r.time, icon: r.icon, thumb: r.thumb, hdr: r.hdr }).collect::<Vec<_>>());
+        set_thispc_groups(list, &dir, &rows_snapshot);
+    }
     if same && !desk() {
         let mut none: LVITEMW = unsafe { std::mem::zeroed() };
         none.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
@@ -2444,6 +2505,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if desk() { InvalidateRect(h, ptr::null(), 1); } else { ui::restyle(h); }
             return 0;
         }
+        if !desk() {
+            // Win11 caption: DWM draws it when composition exists (DWM integrated); without DWM we paint
+            // it ourselves instead of keeping the classic buttons (style::caption).
+            if m == WM_NCPAINT {
+                let r = DefWindowProcW(h, m, wp, lp);
+                winrust_common::style::caption::paint(h as isize);
+                return r;
+            }
+            if m == WM_NCHITTEST {
+                if let Some(r) = winrust_common::style::caption::hit(h as isize, lp) { return r; }
+            }
+            if matches!(m, WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON) {
+                if let Some(r) = winrust_common::style::caption::mouse(h as isize, m, wp, lp) { return r; }
+            }
+        }
         match m {
             WM_CREATE => {
                 let inst = GetModuleHandleW(ptr::null());
@@ -2653,6 +2729,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                             let State { dir, rows, thumbs, .. } = &mut *st;
                             let Some(i) = usize::try_from(it.iItem).ok() else { return };
                             let Some(r) = rows.get_mut(i) else { return };
+                            if it.mask & 0x0100 != 0 {
+                                // LVIF_GROUPID: This PC sections (1 folders, 2 drives); elsewhere no group
+                                it.iGroupId = if is_thispc(dir) { if is_drive_root(&r.name) { 2 } else { 1 } } else { -1 };
+                            }
                             if it.mask & LVIF_TEXT != 0 && it.cchTextMax > 0 {
                                 let s = if r.hdr { if it.iSubItem == 0 { r.name[1..].to_string() } else { String::new() } } else if is_bin(dir) { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 => date_text(r.time), 2 => bin_item_of(&r.name).and_then(|b| b.orig.parent().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default(), 3 => size_text(r.size), _ => bin_item_of(&r.name).map(|b| type_text(&b.orig.to_string_lossy(), r.dir)).unwrap_or_default() } } else { match it.iSubItem { 0 => shown_name(&r.name, desk()), 1 if is_drive_root(&r.name) => drive_capacity_text(r.size, r.time), 1 => date_text(r.time), 2 => type_text(&r.name, r.dir), _ if r.dir && r.size == 0 => String::new(), _ => size_text(r.size) } };
                                 let u: Vec<u16> = s.encode_utf16().take(it.cchTextMax as usize - 1).collect();

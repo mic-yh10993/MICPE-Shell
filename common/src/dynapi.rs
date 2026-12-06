@@ -37,6 +37,7 @@ pub mod dwm {
     type QuerySize = unsafe extern "system" fn(isize, *mut SIZE) -> i32;
     type Update = unsafe extern "system" fn(isize, *const DWM_THUMBNAIL_PROPERTIES) -> i32;
     type Unregister = unsafe extern "system" fn(isize) -> i32;
+    type CompositionEnabled = unsafe extern "system" fn(*mut i32) -> i32;
 
     struct Fns {
         set_attr: SetAttr,
@@ -45,6 +46,7 @@ pub mod dwm {
         query_size: QuerySize,
         update: Update,
         unregister: Unregister,
+        composition: Option<CompositionEnabled>,
     }
 
     fn fns() -> Option<&'static Fns> {
@@ -58,6 +60,7 @@ pub mod dwm {
                     query_size: sym(m, b"DwmQueryThumbnailSourceSize\0")?,
                     update: sym(m, b"DwmUpdateThumbnailProperties\0")?,
                     unregister: sym(m, b"DwmUnregisterThumbnail\0")?,
+                    composition: sym(m, b"DwmIsCompositionEnabled\0"),
                 })
             })
         })
@@ -106,6 +109,16 @@ pub mod dwm {
             Some(f) => (f.unregister)(id),
             None => E_FAIL,
         }
+    }
+
+    /// Whether the desktop compositor is actually running. WinPE with DWM disabled (or no dwmapi at
+    /// all) reports false, which is the signal to paint Win11 chrome by hand instead of trusting the
+    /// system caption (the classic buttons it falls back to without composition).
+    pub unsafe fn composition_enabled() -> bool {
+        let Some(f) = fns() else { return false };
+        let Some(comp) = f.composition else { return false };
+        let mut on: i32 = 0;
+        (comp)(&mut on) >= 0 && on != 0
     }
 }
 

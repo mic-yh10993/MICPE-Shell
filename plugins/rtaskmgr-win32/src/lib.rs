@@ -246,6 +246,21 @@ pub fn run_with_args(args: Vec<String>) {
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
+        // Win11 caption: DWM's when composition exists, self-painted without DWM (no classic buttons)
+        match msg {
+            WM_NCPAINT => {
+                unsafe { DefWindowProcW(hwnd, msg, w, l) };
+                winrust_common::style::caption::paint(hwnd as isize);
+                return Some(0);
+            }
+            WM_NCHITTEST => {
+                if let Some(r) = winrust_common::style::caption::hit(hwnd as isize, l) { return Some(r); }
+            }
+            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
+                if let Some(r) = winrust_common::style::caption::mouse(hwnd as isize, msg, w, l) { return Some(r); }
+            }
+            _ => {}
+        }
         match msg {
             WM_PAINT => {
                 a.paint(hwnd);

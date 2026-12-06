@@ -81,6 +81,9 @@ Copy-Item 'target/release/MICPE-Shell.exe' $install -Force
 Copy-Item 'target/release/MICPE_ShellHook.dll' (Join-Path $install 'MICPE-ShellHook.dll') -Force
 $shell = Join-Path $install 'MICPE-Shell.exe'
 
+# Prove the no-DWM Win11 caption fallback in CI: force the self-painted caption for every shot
+$env:MICPE_FORCE_CUSTOM_CAPTION = '1'
+
 # Chinese UI + light theme defaults for the captures
 $cfg = Join-Path $env:ProgramData 'MICPE-Shell'
 New-Item -ItemType Directory -Force $cfg | Out-Null

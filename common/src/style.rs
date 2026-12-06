@@ -830,3 +830,261 @@ pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
         }
     }
 }
+
+/// Self-drawn Win11 caption for the no-composition case. DWM is integrated by default in MICPE; only
+/// when a build chooses not to integrate it (or dwm.exe is not running) does composition vanish and
+/// the system caption fall back to classic raised buttons. In that case our own windows paint the
+/// caption themselves: flat light bar, Win11 min/max/close glyphs, red close hover. With composition
+/// present this stays out of the way and DWM draws the real Win11 caption.
+/// `MICPE_FORCE_CUSTOM_CAPTION=1` forces the fallback (CI uses it to prove the no-DWM look).
+pub mod caption {
+    use super::{pal, ui_face};
+    use std::cell::Cell;
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::*,
+        UI::{
+            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT},
+            WindowsAndMessaging::*,
+        },
+    };
+
+    const HTMIN: isize = 8; // HTMINBUTTON
+    const HTMAX: isize = 9; // HTMAXBUTTON
+    const HTCLOSE_: isize = 20; // HTCLOSE
+    const HTCAP: isize = 2; // HTCAPTION
+
+    thread_local! {
+        static HOT: Cell<i32> = const { Cell::new(-1) }; // 0 min, 1 max, 2 close
+        static PRESS: Cell<i32> = const { Cell::new(-1) };
+    }
+
+    pub fn custom() -> bool {
+        std::env::var("MICPE_FORCE_CUSTOM_CAPTION").is_ok_and(|v| v.trim() == "1") || !unsafe { crate::dynapi::dwm::composition_enabled() }
+    }
+
+    fn scale() -> f32 {
+        unsafe {
+            let dc = GetDC(std::ptr::null_mut());
+            let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+            ReleaseDC(std::ptr::null_mut(), dc);
+            if s > 0.0 { s } else { 1.0 }
+        }
+    }
+    fn sc(v: i32) -> i32 { (v as f32 * scale()).round() as i32 }
+
+    fn mix(a: u32, b: u32, t: f32) -> u32 {
+        let ch = |s: u32| {
+            let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
+            (x + (y - x) * t) as u32
+        };
+        ch(0) | ch(8) << 8 | ch(16) << 16
+    }
+
+    /// Caption height in window coordinates (frame + caption), and the three button rects.
+    fn geom(hwnd: HWND) -> Option<(RECT, [RECT; 3])> {
+        unsafe {
+            let (mut wr, mut cr) = (std::mem::zeroed::<RECT>(), std::mem::zeroed::<RECT>());
+            if GetWindowRect(hwnd, &mut wr) == 0 || GetClientRect(hwnd, &mut cr) == 0 { return None; }
+            let mut tl = POINT { x: cr.left, y: cr.top };
+            ClientToScreen(hwnd, &mut tl);
+            let h = tl.y - wr.top;
+            if h <= 0 { return None; }
+            let w = wr.right - wr.left;
+            let bw = sc(46);
+            let mk = |i: i32| RECT { left: w - bw * (3 - i), top: 0, right: w - bw * (2 - i), bottom: h };
+            Some((RECT { left: 0, top: 0, right: w, bottom: h }, [mk(0), mk(1), mk(2)]))
+        }
+    }
+
+    fn btn_at(hwnd: HWND, x: i32, y: i32) -> i32 {
+        let Some((_, btns)) = geom(hwnd) else { return -1 };
+        btns.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map_or(-1, |i| i as i32)
+    }
+
+    unsafe fn fill(dc: HDC, r: &RECT, c: u32) {
+        let b = CreateSolidBrush(c);
+        FillRect(dc, r, b);
+        DeleteObject(b);
+    }
+
+    unsafe fn line(dc: HDC, x0: i32, y0: i32, x1: i32, y1: i32, c: u32, wdt: i32) {
+        let p = CreatePen(PS_SOLID, wdt, c);
+        let op = SelectObject(dc, p);
+        MoveToEx(dc, x0, y0, std::ptr::null_mut());
+        LineTo(dc, x1, y1);
+        SelectObject(dc, op);
+        DeleteObject(p);
+    }
+
+    unsafe fn glyph(dc: HDC, btn: i32, r: &RECT, ink: u32, zoomed: bool) {
+        let (cx, cy) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let s = sc(5); // half glyph size
+        let wdt = sc(1).max(1);
+        match btn {
+            0 => line(dc, cx - s, cy, cx + s, cy, ink, wdt),
+            1 if zoomed => {
+                let p = CreatePen(PS_SOLID, wdt, ink);
+                let (op, ob) = (SelectObject(dc, p), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+                Rectangle(dc, cx - s + sc(2), cy - s, cx + s, cy + s - sc(2));
+                Rectangle(dc, cx - s, cy - s + sc(2), cx + s - sc(2), cy + s);
+                SelectObject(dc, op);
+                SelectObject(dc, ob);
+                DeleteObject(p);
+            }
+            1 => {
+                let p = CreatePen(PS_SOLID, wdt, ink);
+                let (op, ob) = (SelectObject(dc, p), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+                Rectangle(dc, cx - s, cy - s, cx + s, cy + s);
+                SelectObject(dc, op);
+                SelectObject(dc, ob);
+                DeleteObject(p);
+            }
+            _ => {
+                line(dc, cx - s, cy - s, cx + s, cy + s, ink, wdt);
+                line(dc, cx - s, cy + s, cx + s, cy - s, ink, wdt);
+            }
+        }
+    }
+
+    /// Paints the caption over the system one (call after DefWindowProc handled WM_NCPAINT).
+    pub unsafe fn paint(hwnd: isize) {
+        if !custom() { return; }
+        let h = hwnd as HWND;
+        let Some((cap, btns)) = geom(h) else { return };
+        let dc = GetWindowDC(h);
+        if dc.is_null() { return; }
+        let p = pal();
+        let active = GetForegroundWindow() == h;
+        let bg = if active { p.bg } else { mix(p.bg, p.dim, 0.08) };
+        fill(dc, &cap, bg);
+        fill(dc, &RECT { left: cap.left, top: cap.bottom - 1, right: cap.right, bottom: cap.bottom }, p.line);
+        // icon + title
+        let ic = {
+            let a = SendMessageW(h, WM_GETICON, ICON_SMALL as usize, 0);
+            if a != 0 { a } else { SendMessageW(h, WM_GETICON, ICON_BIG as usize, 0) }
+        };
+        let mut tx = sc(12);
+        if ic != 0 {
+            let px = sc(16);
+            DrawIconEx(dc, tx, (cap.top + cap.bottom - px) / 2, ic as HICON, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
+            tx += px + sc(8);
+        }
+        let mut buf = [0u16; 256];
+        let n = GetWindowTextW(h, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        if n > 0 {
+            let face: Vec<u16> = ui_face().encode_utf16().chain([0]).collect();
+            let f = CreateFontW(-sc(13), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            let of = SelectObject(dc, f);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, if active { p.text } else { p.dim });
+            let mut tr = RECT { left: tx, top: cap.top, right: btns[0].left - sc(8), bottom: cap.bottom };
+            DrawTextW(dc, buf.as_ptr(), n as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            SelectObject(dc, of);
+            DeleteObject(f);
+        }
+        let zoomed = IsZoomed(h) != 0;
+        for (i, r) in btns.iter().enumerate() {
+            let i = i as i32;
+            let (hot, press) = (HOT.get() == i, PRESS.get() == i);
+            if hot || press {
+                let c = if i == 2 {
+                    if press { 0x001F_0FB2 } else { 0x0023_11E8 } // Win11 close red (COLORREF)
+                } else if press {
+                    mix(bg, p.text, 0.16)
+                } else {
+                    mix(bg, p.text, 0.08)
+                };
+                fill(dc, r, c);
+            }
+            let ink = if i == 2 && (hot || press) { 0x00FF_FFFF } else if active { p.text } else { p.dim };
+            glyph(dc, i, r, ink, zoomed);
+        }
+        ReleaseDC(h, dc);
+    }
+
+    fn repaint(hwnd: HWND) {
+        unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_FRAME | RDW_INVALIDATE) };
+    }
+
+    /// WM_NCHITTEST override: buttons and caption area only; resize borders stay the system's.
+    pub unsafe fn hit(hwnd: isize, lp: LPARAM) -> Option<LRESULT> {
+        if !custom() { return None; }
+        let h = hwnd as HWND;
+        let (mut wr, mut cr) = (std::mem::zeroed::<RECT>(), std::mem::zeroed::<RECT>());
+        if GetWindowRect(h, &mut wr) == 0 || GetClientRect(h, &mut cr) == 0 { return None; }
+        let (x, y) = ((lp & 0xFFFF) as i16 as i32 - wr.left, ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top);
+        let mut tl = POINT { x: cr.left, y: cr.top };
+        ClientToScreen(h, &mut tl);
+        let cap_h = tl.y - wr.top;
+        let frame = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+        if y < frame || y >= cap_h { return None; } // top resize strip / client: system decides
+        match btn_at(h, x, y) {
+            0 => Some(HTMIN),
+            1 => Some(HTMAX),
+            2 => Some(HTCLOSE_),
+            _ => Some(HTCAP),
+        }
+    }
+
+    /// Non-client mouse/activation routing. Returns Some(result) when the message is fully handled;
+    /// None lets the caller run its default processing (drag, activation, text/icon changes).
+    pub unsafe fn mouse(hwnd: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if !custom() { return None; }
+        let h = hwnd as HWND;
+        match msg {
+            WM_NCMOUSEMOVE => {
+                let mut wr = std::mem::zeroed::<RECT>();
+                GetWindowRect(h, &mut wr);
+                let (x, y) = ((lp & 0xFFFF) as i16 as i32 - wr.left, ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top);
+                let b = btn_at(h, x, y);
+                if HOT.replace(b) != b { repaint(h); }
+                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
+                TrackMouseEvent(&mut tme);
+                None
+            }
+            WM_NCMOUSELEAVE => {
+                if HOT.replace(-1) != -1 { repaint(h); }
+                PRESS.set(-1);
+                None
+            }
+            WM_NCLBUTTONDOWN => {
+                let b = match wp as isize { HTMIN => 0, HTMAX => 1, HTCLOSE_ => 2, _ => -1 };
+                if b >= 0 {
+                    PRESS.set(b);
+                    repaint(h);
+                    return Some(0);
+                }
+                None
+            }
+            WM_NCLBUTTONUP => {
+                let b = match wp as isize { HTMIN => 0, HTMAX => 1, HTCLOSE_ => 2, _ => -1 };
+                let was = PRESS.replace(-1);
+                repaint(h);
+                if b >= 0 && was == b {
+                    match b {
+                        0 => { ShowWindow(h, SW_MINIMIZE); }
+                        1 => { ShowWindow(h, if IsZoomed(h) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
+                        _ => { PostMessageW(h, WM_CLOSE, 0, 0); }
+                    }
+                    return Some(0);
+                }
+                None
+            }
+            WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
+                repaint(h);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Call when a window is created / restyled: with composition the DWM attributes in win11_chrome
+    /// are enough; without it, force a frame repaint so the painted caption appears at once.
+    pub fn apply(hwnd: isize) {
+        super::win11_chrome(hwnd);
+        if custom() {
+            repaint(hwnd as HWND);
+        }
+    }
+}
