@@ -5,8 +5,6 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -20,6 +18,7 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   public struct RECT { public int Left, Top, Right, Bottom; }
+  public static int[] WindowSize(IntPtr h) { RECT r; GetWindowRect(h, out r); return new int[] { Math.Max(1, r.Right - r.Left), Math.Max(1, r.Bottom - r.Top) }; }
   private delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder s, int max);
@@ -51,19 +50,6 @@ public static class U32 {
       if (sb.ToString() == cls) { ShowWindow(h, 6); } // SW_MINIMIZE: keep runner terminals out of desktop/taskbar shots
       return true;
     }, IntPtr.Zero);
-  }
-  public static void CaptureWindow(IntPtr h, string path) {
-    RECT r;
-    GetWindowRect(h, out r);
-    int w = Math.Max(1, r.Right - r.Left), ht = Math.Max(1, r.Bottom - r.Top);
-    using (var bmp = new Bitmap(w, ht)) {
-      using (var g = Graphics.FromImage(bmp)) {
-        IntPtr dc = g.GetHdc();
-        PrintWindow(h, dc, 2); // PW_RENDERFULLCONTENT: the window's own pixels, even under runner terminals
-        g.ReleaseHdc(dc);
-      }
-      bmp.Save(path, ImageFormat.Png);
-    }
   }
   public static void SaveStream(object stream, string path) {
     var s = (IStream)stream;
@@ -128,6 +114,19 @@ function Capture([string]$name) {
   $g.Dispose()
   $path = Join-Path $shots $name
   $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  Write-Host "shot $name"
+}
+
+function Capture-Window([IntPtr]$h, [string]$name) {
+  $size = [U32]::WindowSize($h)
+  $bmp = New-Object System.Drawing.Bitmap $size[0], $size[1]
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $dc = $g.GetHdc()
+  [U32]::PrintWindow($h, $dc, 2) | Out-Null # PW_RENDERFULLCONTENT: the window's own pixels, even under runner terminals
+  $g.ReleaseHdc($dc)
+  $g.Dispose()
+  $bmp.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
   Write-Host "shot $name"
 }
@@ -200,8 +199,7 @@ try {
     [U32]::MinimizeByClass('ConsoleWindowClass')
     [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
     Start-Sleep -Seconds 2
-    [U32]::CaptureWindow($h, (Join-Path $shots 'desktop.png'))
-    Write-Host 'shot desktop.png'
+    Capture-Window $h 'desktop.png'
     Add-Content $log 'OK desktop.png'
   }
 } finally {
