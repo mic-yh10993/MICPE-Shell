@@ -2174,15 +2174,17 @@ mod sh {
     pub const BG_FIRST: u32 = 0x1000;
 
     /// The real shell background menu for `folder` (WinXShell's GetShellViewContextMenu equivalent:
-    /// the folder's own IContextMenu with no items, i.e. its background menu). None when the shell
-    /// cannot provide one (minimal PE): the caller falls back to its own menu. Submenu handles are
-    /// detached from the temporary menu, so they survive it and can be attached to our own menu.
+    /// the folder's own IContextMenu, i.e. its background menu). CreateViewObject is the
+    /// documented way to ask for it (GetUIObjectOf with no items does not answer on this
+    /// Windows build); it stays as a fallback. None when the shell cannot provide one
+    /// (minimal PE): the caller falls back to its own menu. Submenu handles are detached from
+    /// the temporary menu, so they survive it and can be attached to our own menu.
     pub fn background(h: HWND, folder: &Path) -> Option<BgShell> {
         use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, RemoveMenu, MF_BYPOSITION, MF_DISABLED, MF_SEPARATOR};
         unsafe {
             let it = item(&folder.to_path_buf()).ok()?;
             let sf: IShellFolder = it.BindToHandler(None, &BHID_SFObject).ok()?;
-            let cm: IContextMenu = sf.GetUIObjectOf(h, &[], None).ok()?;
+            let cm: IContextMenu = sf.CreateViewObject(h).or_else(|_| sf.GetUIObjectOf(h, &[], None)).ok()?;
             let menu = CreatePopupMenu().ok()?;
             let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0; // VK_SHIFT
             if cm.QueryContextMenu(menu, 0, BG_FIRST, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).is_err() {
@@ -2234,6 +2236,24 @@ mod sh {
                 let _ = self.cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO);
                 keep_on_screen(before);
             }
+        }
+    }
+
+    /// Which stage of the background-menu lookup fails, for the selftest log: the item, the
+    /// folder binding, the context-menu object (both ways), or the QueryContextMenu call.
+    pub fn background_diag(h: HWND, folder: &Path) -> &'static str {
+        unsafe {
+            let Ok(it) = item(&folder.to_path_buf()) else { return "item"; };
+            let Ok(sf): Result<IShellFolder> = it.BindToHandler(None, &BHID_SFObject) else { return "bind"; };
+            let cm: IContextMenu = match sf.CreateViewObject(h).or_else(|_| sf.GetUIObjectOf(h, &[], None)) {
+                Ok(cm) => cm,
+                Err(_) => return "contextmenu",
+            };
+            let Ok(menu) = CreatePopupMenu() else { return "menu"; };
+            let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0;
+            let r = cm.QueryContextMenu(menu, 0, BG_FIRST, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL });
+            let _ = DestroyMenu(menu);
+            if r.is_err() { "query" } else { "ok" }
         }
     }
 
@@ -3494,6 +3514,7 @@ fn menu_selftest(dir: &Path) -> i32 {
     if st.is_empty() { println!("  (none)"); }
     for (label, _) in &st { println!("  {label}"); }
     println!("bg-shell:");
+    println!("bg-diag: {}", sh::background_diag(windows::Win32::Foundation::HWND(ptr::null_mut()), dir));
     match sh::background(windows::Win32::Foundation::HWND(ptr::null_mut()), dir) {
         Some(bg) => {
             let mut any = false;

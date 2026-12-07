@@ -13,6 +13,7 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -45,6 +46,17 @@ public static class U32 {
       return true;
     }, IntPtr.Zero);
     return found;
+  }
+  public static void MinimizeOthers(IntPtr keep) {
+    EnumWindows((h, l) => {
+      if (h == keep) return true;
+      if (!IsWindowVisible(h)) return true;
+      var sb = new StringBuilder(256);
+      GetWindowText(h, sb, sb.Capacity);
+      if (sb.Length == 0) return true; // untitled helper windows (taskbar, tooltips): leave alone
+      ShowWindow(h, 6); // SW_MINIMIZE: the desktop is bottom-most, so anything up covers it
+      return true;
+    }, IntPtr.Zero);
   }
   public static void MinimizeByClass(string cls) {
     EnumWindows((h, l) => {
@@ -333,10 +345,10 @@ try {
     Add-Content $log 'MISSING contextmenu-desktop.png : rs-desktop window did not appear'
     Capture 'contextmenu-desktop-timeout.png'
   } else {
-    [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
-    [U32]::MinimizeByClass('ConsoleWindowClass')
     [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
     Start-Sleep -Seconds 2
+    [U32]::MinimizeOthers($h) # the runner's terminal comes back up otherwise and eats the click
+    Start-Sleep -Milliseconds 500
     Right-Click 600 500
     Capture 'contextmenu-desktop.png'
     Add-Content $log 'OK contextmenu-desktop.png (desktop blank area)'
