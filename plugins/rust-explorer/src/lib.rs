@@ -1213,15 +1213,19 @@ unsafe fn bg_menu(h: HWND) {
     // Shell background rows we do not build ourselves, merged in (see the doc comment above).
     let bg = if sh::is_portable(&dir) { None } else { sh::background(windows::Win32::Foundation::HWND(h), &dir) };
     if let Some(bg) = &bg {
+        // The shell speaks its own UI language (English on the CI runner, Chinese in the
+        // user's PE), which need not match ours, so dedup against every language variant
+        // of each row we build ourselves — otherwise the shell's "New"/"Properties" sit
+        // next to our identical 新建/属性, as the first v0.3.3 screenshots showed.
         let ours: Vec<String> = [
-            t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"),
-            t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"),
-            t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"),
-            t!("Сортировка", "Sort by", ja: "並べ替え", pt: "Classificar por", zh: "排序方式"),
-            t!("Скрытые элементы", "Hidden items", ja: "隠しファイル", pt: "Itens ocultos", zh: "隐藏的项目"),
-            t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"),
-            t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"),
-            t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"),
+            "Создать", "New", "新規作成", "Novo", "新建",
+            "Вставить", "Paste", "貼り付け", "Colar", "粘贴",
+            "Вид", "View", "表示", "Exibir", "查看",
+            "Сортировка", "Sort by", "並べ替え", "Classificar por", "排序方式",
+            "Скрытые элементы", "Hidden items", "隠しファイル", "Itens ocultos", "隐藏的项目",
+            "Обновить", "Refresh", "最新の情報に更新", "Atualizar", "刷新",
+            "Свойства", "Properties", "プロパティ", "Propriedades", "属性",
+            "Персонализация", "Personalization", "個人用設定", "Personalização", "个性化",
         ].iter().map(|s| s.to_string()).collect();
         let mut added = false;
         let mut started = false;
