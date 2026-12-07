@@ -19,7 +19,7 @@
 //   drag-to-position / auto-arrange, items from the public desktop can't be renamed.
 use std::{cell::RefCell, env, fs, os::windows::fs::MetadataExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}};
 use winrust_common::{t, tf};
-use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::{GetStockObject, InvalidateRect, ScreenToClient}, System::{LibraryLoader::GetModuleHandleW, Registry::HKEY}, UI::{Controls::*, Input::KeyboardAndMouse::{GetCapture, GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL}, Shell::*, WindowsAndMessaging::*}};
 
 mod archive; // archives/ISO via external 7-Zip and ImDisk (no home-grown engine)
 mod dialogs; // self-drawn Properties / Open-with / Format dialogs
@@ -599,14 +599,14 @@ fn rename_new(name: Option<String>) {
 enum NewAction { Folder, File { label: String, ext: String, template: Option<PathBuf>, data: Option<Vec<u8>> }, Shortcut }
 struct NewEntry { label: String, action: NewAction }
 
-fn reg_open(parent: isize, sub: &str) -> Option<isize> {
+fn reg_open(parent: HKEY, sub: &str) -> Option<HKEY> {
     use windows_sys::Win32::System::Registry::*;
-    let mut h = 0;
+    let mut h: HKEY = ptr::null_mut();
     let s = w(sub);
-    if unsafe { RegOpenKeyExW(parent, s.as_ptr(), 0, KEY_READ, &mut h) } == 0 && h != 0 { Some(h) } else { None }
+    if unsafe { RegOpenKeyExW(parent, s.as_ptr(), 0, KEY_READ, &mut h) } == 0 && !h.is_null() { Some(h) } else { None }
 }
 
-fn reg_value(h: isize, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
+fn reg_value(h: HKEY, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
     use windows_sys::Win32::System::Registry::*;
     let n = name.map(w);
     let mut ty = 0u32;
@@ -618,9 +618,9 @@ fn reg_value(h: isize, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
     Some((ty, buf))
 }
 
-fn reg_has(h: isize, name: &str) -> bool { reg_value(h, Some(name)).is_some() }
+fn reg_has(h: HKEY, name: &str) -> bool { reg_value(h, Some(name)).is_some() }
 
-fn reg_sz(h: isize, name: Option<&str>) -> Option<String> {
+fn reg_sz(h: HKEY, name: Option<&str>) -> Option<String> {
     let (ty, buf) = reg_value(h, name)?;
     if ty != 1 && ty != 2 { return None; } // REG_SZ / REG_EXPAND_SZ
     let u: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -912,6 +912,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     let virtual_item = paths.len() == 1 && (is_thispc(&paths[0]) || is_bin(&paths[0]));
     let has7z = archive::seven_zip().is_some();
     let single_file = paths.len() == 1 && paths[0].is_file();
+    let drive = if let [p] = paths { drive_letter(p) } else { None };
     let mut extra: Vec<(u32, &str)> = vec![];
     if !virtual_item {
     if single_file && archive::is_iso(&paths[0]) {
@@ -926,7 +927,6 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
         extra.push((MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP")));
     }
     if single_file { extra.push((MENU_OPENWITH, t!("Открыть с помощью", "Open with", ja: "プログラムから開く", pt: "Abrir com", zh: "打开方式"))); }
-    let drive = if let [p] = paths { drive_letter(p) } else { None };
     if let Some(letter) = drive {
         extra.push((MENU_EJECT, t!("Извлечь", "Eject", ja: "取り出す", pt: "Ejetar", zh: "弹出")));
         let sys_letter = std::env::var("SystemDrive").ok().and_then(|v| v.chars().next()).unwrap_or('X').to_ascii_uppercase();
@@ -1902,7 +1902,7 @@ mod wall {
 
 /// Shell integration through COM (windows crate): file operations, context menu, drag and drop.
 mod sh {
-    use std::{cell::RefCell, ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf};
+    use std::{cell::RefCell, ffi::c_void, os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
     use windows::{core::*, Win32::{Foundation::*, System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock}, Ole::*, SystemServices::MODIFIERKEYS_FLAGS}, UI::{Shell::{Common::ITEMIDLIST, *}, WindowsAndMessaging::*}}};
 
     #[derive(Clone, Copy)]
@@ -2286,7 +2286,8 @@ mod sh {
             .filter_map(|e| {
                 let p = e.path();
                 if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")) { return None; }
-                p.file_stem().map(|s| (s.to_string_lossy().into_owned(), p))
+                let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned())?;
+                Some((stem, p))
             }).collect();
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         out

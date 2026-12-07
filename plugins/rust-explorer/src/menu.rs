@@ -23,8 +23,8 @@ thread_local! {
     static ITEMS: RefCell<Vec<Box<Entry>>> = const { RefCell::new(Vec::new()) }; // alive while the menu is open
 }
 
-unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU) {
-    insert_hint(m, id, label, glyph, "", checked, sep, sub, false);
+unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU, disabled: bool) {
+    insert_hint(m, id, label, glyph, "", checked, sep, sub, disabled);
 }
 
 unsafe fn insert_hint(m: HMENU, id: usize, label: &str, glyph: &'static str, hint: &'static str, checked: bool, sep: bool, sub: HMENU, disabled: bool) {
@@ -44,7 +44,7 @@ unsafe fn insert_hint(m: HMENU, id: usize, label: &str, glyph: &'static str, hin
 }
 
 pub unsafe fn item(m: HMENU, id: usize, glyph: &'static str, label: &str, checked: bool) {
-    insert(m, id, label, glyph, checked, false, std::ptr::null_mut());
+    insert(m, id, label, glyph, checked, false, std::ptr::null_mut(), false);
 }
 
 /// A shell-provided entry that is currently unavailable (e.g. Paste with an empty clipboard):
@@ -61,15 +61,15 @@ pub unsafe fn item_hint(m: HMENU, id: usize, glyph: &'static str, label: &str, h
 /// A shell-provided entry that opens a submenu: the submenu handle is the shell's own
 /// (detached from its temporary menu), so its items keep their shell command ids.
 pub unsafe fn submenu_shell(m: HMENU, glyph: &'static str, label: &str, sub: HMENU) {
-    insert(m, 0, label, glyph, false, false, sub);
+    insert(m, 0, label, glyph, false, false, sub, false);
 }
 
 pub unsafe fn sep(m: HMENU) {
-    insert(m, 0, "", "", false, true, std::ptr::null_mut());
+    insert(m, 0, "", "", false, true, std::ptr::null_mut(), false);
 }
 
 pub unsafe fn submenu(m: HMENU, glyph: &'static str, label: &str, sub: HMENU) {
-    insert(m, 0, label, glyph, false, false, sub);
+    insert(m, 0, label, glyph, false, false, sub, false);
 }
 
 /// Shows the menu at the pointer and returns the picked id (0: none). Destroys the menu.
