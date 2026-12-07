@@ -702,7 +702,7 @@ fn new_file_base(prefix: &str, label: &str, ext: &str) -> String {
 }
 
 /// Carries out one New-submenu pick in `dir`.
-fn do_new(h: HWND, dir: &Path, action: &NewAction) {
+fn do_new(h: HWND, dir: &PathBuf, action: &NewAction) {
     match action {
         NewAction::Folder => {
             let made = new_entry(dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true);
@@ -719,7 +719,7 @@ fn do_new(h: HWND, dir: &Path, action: &NewAction) {
             rename_new(Some(name));
         }
         NewAction::Shortcut => {
-            let Some(target) = sh::pick_file(h) else { return };
+            let Some(target) = sh::pick_file(windows::Win32::Foundation::HWND(h)) else { return };
             let stem = t!("Новый ярлык", "New shortcut", ja: "新しいショートカット", pt: "Novo atalho", zh: "新建快捷方式");
             let name = (1..).map(|n| if n == 1 { format!("{stem}.lnk") } else { format!("{stem} ({n}).lnk") }).find(|n| !dir.join(n).exists());
             let Some(name) = name else { return };
@@ -985,7 +985,7 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
             reload(h);
         }
         Some(MENU_DELETE) => {
-            if sh::fileop(h, sh::Op::Delete, paths, dir).is_err() {
+            if sh::fileop(h, sh::Op::Delete, paths, &dir.to_path_buf()).is_err() {
                 warn(h, t!("Не удалось удалить: оболочка недоступна.", "Could not delete: the shell is unavailable.", ja: "削除できませんでした: シェルが利用できません。", pt: "Não foi possível excluir: o shell está indisponível.", zh: "无法删除：外壳不可用。"));
             }
             reload(h);
