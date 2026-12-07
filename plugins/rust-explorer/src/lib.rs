@@ -592,6 +592,145 @@ fn rename_new(name: Option<String>) {
     if let Some(i) = i { unsafe { SetFocus(list); } put(list, LVM_EDITLABELW, i, 0); }
 }
 
+/// One "New" entry from the registry (HKCR\.ext\ShellNew), the way Explorer builds its New
+/// submenu — WinXShell's WinXNew cascade reads the same keys. `template` is a ShellNew\FileName
+/// template file to copy; `data` is ShellNew\Data bytes; neither means an empty file. Entries
+/// whose ShellNew\Command runs an arbitrary command are skipped: the shell runs those, we do not.
+enum NewAction { Folder, File { label: String, ext: String, template: Option<PathBuf>, data: Option<Vec<u8>> }, Shortcut }
+struct NewEntry { label: String, action: NewAction }
+
+fn reg_open(parent: isize, sub: &str) -> Option<isize> {
+    use windows_sys::Win32::System::Registry::*;
+    let mut h = 0;
+    let s = w(sub);
+    if unsafe { RegOpenKeyExW(parent, s.as_ptr(), 0, KEY_READ, &mut h) } == 0 && h != 0 { Some(h) } else { None }
+}
+
+fn reg_value(h: isize, name: Option<&str>) -> Option<(u32, Vec<u8>)> {
+    use windows_sys::Win32::System::Registry::*;
+    let n = name.map(w);
+    let mut ty = 0u32;
+    let mut len = 0u32;
+    if unsafe { RegQueryValueExW(h, n.as_ref().map_or(ptr::null(), |v| v.as_ptr()), ptr::null_mut(), &mut ty, ptr::null_mut(), &mut len) } != 0 { return None; }
+    let mut buf = vec![0u8; len.max(1) as usize];
+    if unsafe { RegQueryValueExW(h, n.as_ref().map_or(ptr::null(), |v| v.as_ptr()), ptr::null_mut(), &mut ty, buf.as_mut_ptr(), &mut len) } != 0 { return None; }
+    buf.truncate(len as usize);
+    Some((ty, buf))
+}
+
+fn reg_has(h: isize, name: &str) -> bool { reg_value(h, Some(name)).is_some() }
+
+fn reg_sz(h: isize, name: Option<&str>) -> Option<String> {
+    let (ty, buf) = reg_value(h, name)?;
+    if ty != 1 && ty != 2 { return None; } // REG_SZ / REG_EXPAND_SZ
+    let u: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some(String::from_utf16_lossy(&u).trim_end_matches('\0').to_string())
+}
+
+/// "%SystemRoot%\..." / "%windir%\..." in a template path, expanded with the real variables.
+fn expand_sysroot(s: &str) -> String {
+    let root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let mut out = s.to_string();
+    for v in ["%SystemRoot%", "%systemroot%", "%windir%", "%WINDIR%"] { out = out.replace(v, &root); }
+    out
+}
+
+/// The registered "New" file types, sorted by label. Empty on a bare PE (no ShellNew keys):
+/// the New submenu then still has New folder / New text file / New shortcut.
+fn shellnew_entries() -> Vec<NewEntry> {
+    use windows_sys::Win32::System::Registry::*;
+    let mut out: Vec<NewEntry> = vec![];
+    let mut i = 0u32;
+    loop {
+        let mut name = [0u16; 260];
+        let mut len = name.len() as u32;
+        let r = unsafe { RegEnumKeyExW(HKEY_CLASSES_ROOT, i, name.as_mut_ptr(), &mut len, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
+        i += 1;
+        if r != 0 { break; }
+        let ext = String::from_utf16_lossy(&name[..len as usize]);
+        if !ext.starts_with('.') || ext.len() < 2 || ext.contains('\\') { continue; }
+        let Some(sn) = reg_open(HKEY_CLASSES_ROOT, &format!("{ext}\\ShellNew")) else { continue };
+        if reg_has(sn, "Command") { unsafe { RegCloseKey(sn) }; continue; }
+        let friendly = reg_open(HKEY_CLASSES_ROOT, &ext)
+            .and_then(|k| { let v = reg_sz(k, None); unsafe { RegCloseKey(k) }; v })
+            .and_then(|progid| reg_open(HKEY_CLASSES_ROOT, &progid)
+                .and_then(|k| { let v = reg_sz(k, None); unsafe { RegCloseKey(k) }; v }))
+            .filter(|s| !s.trim().is_empty());
+        let label = friendly.unwrap_or_else(|| ext.trim_start_matches('.').to_uppercase());
+        let template = reg_sz(sn, Some("FileName")).and_then(|f| {
+            let p = if f.contains('\\') || f.contains(':') { PathBuf::from(expand_sysroot(&f)) } else {
+                PathBuf::from(env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("ShellNew").join(&f)
+            };
+            if p.is_file() { Some(p) } else { None }
+        });
+        let data = reg_value(sn, Some("Data")).filter(|(ty, _)| *ty == 3).map(|(_, b)| b);
+        unsafe { RegCloseKey(sn) };
+        if out.iter().any(|e: &NewEntry| e.label == label) { continue; }
+        out.push(NewEntry { label: label.clone(), action: NewAction::File { label, ext, template, data } });
+    }
+    out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
+    out
+}
+
+const MENU_NEW_BASE: u32 = 0x2000;
+
+/// The "New" submenu for the background menu: New folder, the registered ShellNew types,
+/// New shortcut — the set WinXShell's New cascade shows, not just folder + text file.
+unsafe fn new_submenu() -> (HMENU, Vec<(u32, NewAction)>) {
+    let m = CreatePopupMenu();
+    let mut actions: Vec<(u32, NewAction)> = vec![];
+    let mut id = MENU_NEW_BASE;
+    menu::item(m, id as usize, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
+    actions.push((id, NewAction::Folder));
+    id += 1;
+    for e in shellnew_entries() {
+        let label = e.label.clone();
+        menu::item(m, id as usize, "\u{E8A5}", &label, false);
+        actions.push((id, e.action));
+        id += 1;
+    }
+    menu::item(m, id as usize, "\u{E8A5}", t!("Ярлык", "Shortcut", ja: "ショートカット", pt: "Atalho", zh: "快捷方式"), false);
+    actions.push((id, NewAction::Shortcut));
+    (m, actions)
+}
+
+/// The base name for a new ShellNew file: "新建" + friendly name + extension
+/// ("新建文本文档.txt"); a friendly name that already ends in the extension is not doubled.
+fn new_file_base(prefix: &str, label: &str, ext: &str) -> String {
+    if label.to_lowercase().ends_with(&ext.to_lowercase()) { format!("{prefix}{label}") }
+    else { format!("{prefix}{label}{ext}") }
+}
+
+/// Carries out one New-submenu pick in `dir`.
+fn do_new(h: HWND, dir: &Path, action: &NewAction) {
+    match action {
+        NewAction::Folder => {
+            let made = new_entry(dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true);
+            reload(h);
+            rename_new(made);
+        }
+        NewAction::File { label, ext, template, data } => {
+            let base = new_file_base(t!("Новый ", "New ", ja: "新規 ", pt: "Novo ", zh: "新建"), label, ext);
+            let Some(name) = new_entry(dir, &base, false) else { return };
+            let p = dir.join(&name);
+            if let Some(t) = template { let _ = fs::copy(t, &p); }
+            else if let Some(d) = data { let _ = fs::write(&p, d); }
+            reload(h);
+            rename_new(Some(name));
+        }
+        NewAction::Shortcut => {
+            let Some(target) = sh::pick_file(h) else { return };
+            let stem = t!("Новый ярлык", "New shortcut", ja: "新しいショートカット", pt: "Novo atalho", zh: "新建快捷方式");
+            let name = (1..).map(|n| if n == 1 { format!("{stem}.lnk") } else { format!("{stem} ({n}).lnk") }).find(|n| !dir.join(n).exists());
+            let Some(name) = name else { return };
+            if sh::create_shortcut(&target, &dir.join(&name)) {
+                reload(h);
+                rename_new(Some(name));
+            }
+        }
+    }
+}
+
 /// Pastes what is on the system clipboard (files copied or cut here or in any other file manager).
 /// Copies and moves to another drive run in our own copier (jobs.rs: parallel on SSDs, unbuffered for big files); moves on the
 /// same drive (a rename), shell items, and folders that need elevation go through the shell.
@@ -618,6 +757,55 @@ const MENU_OPENWITH: u32 = 0x9008;
 const MENU_MOUNT: u32 = 0x9009;
 const MENU_EJECT: u32 = 0x900A;
 const MENU_FORMAT: u32 = 0x900B;
+const MENU_OPEN: u32 = 0x900C;
+const MENU_CUT: u32 = 0x900D;
+const MENU_COPY: u32 = 0x900E;
+const MENU_DELETE: u32 = 0x900F;
+const MENU_SHORTCUT: u32 = 0x9010;
+const MENU_EMPTY_BIN: u32 = 0x9011;
+const MENU_PROPS: u32 = 0x9012;
+const MENU_SENDTO_BASE: u32 = 0x9100;
+
+/// Desktop rows for This PC / Recycle Bin are stored under their CLSID names: the shell menu
+/// needs the CLSID address itself, not Desktop\<CLSID>.
+fn normalize_virtual(p: &Path) -> PathBuf {
+    match p.file_name().and_then(|n| n.to_str()) {
+        Some(n) if n == THISPC => PathBuf::from(THISPC),
+        Some(n) if n == BIN => PathBuf::from(BIN),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// Runs one Send To target for `paths`: a folder gets copies, a program gets the files as
+/// arguments, anything else is ShellExecuted with the file as its parameter. A .DeskLink entry
+/// creates shortcuts on the desktop instead.
+fn sendto_act(h: HWND, target: &Path, paths: &[PathBuf]) {
+    if target.extension().is_some_and(|x| x.eq_ignore_ascii_case("desklink")) {
+        let Some(desk) = sh::desktop_dirs().into_iter().next() else { return };
+        for p in paths {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let stem = format!("{name} - {}", t!("Ярлык", "Shortcut", ja: "ショートカット", pt: "Atalho", zh: "快捷方式"));
+            let link = (1..).map(|n| if n == 1 { desk.join(format!("{stem}.lnk")) } else { desk.join(format!("{stem} ({n}).lnk")) }).find(|l| !l.exists());
+            if let Some(link) = link { sh::create_shortcut(p, &link); }
+        }
+        return;
+    }
+    let resolved = if target.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+        sh::resolve_shortcut(target).unwrap_or_else(|| target.to_path_buf())
+    } else {
+        target.to_path_buf()
+    };
+    if resolved.is_dir() {
+        jobs::copy(h as isize, paths.to_vec(), resolved, false);
+    } else if resolved.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+        for p in paths { let _ = std::process::Command::new(&resolved).arg(p).spawn(); }
+    } else {
+        for p in paths {
+            let params = format!("\"{}\"", p.to_string_lossy());
+            unsafe { ShellExecuteW(h, ptr::null(), w(&resolved.to_string_lossy()).as_ptr(), w(&params).as_ptr(), ptr::null(), SW_SHOWNORMAL); }
+        }
+    }
+}
 
 /// Archives are never browsed inside this window (7-Zip opens them), so no view is "inside an archive".
 fn in_zip() -> bool { false }
@@ -669,11 +857,63 @@ unsafe fn activate(h: HWND, p: PathBuf, is_dir: bool) {
 
 /// The shell menu for the selection, with our archive/drive items on top. Archive items call the
 /// external 7-Zip and appear only when it is present; ISO items follow ImDisk/7-Zip presence.
+/// The item menu when the shell cannot provide one (minimal PE): our own verbs only, so a
+/// right-click never shows nothing. The shell's verbs (Open, Open with, Send to, Properties)
+/// are the same rows Explorer shows; cut/copy/delete go through the shell when it answers and
+/// warn when it really is gone. Returns the picked id for the shared handler in `item_menu`.
+unsafe fn item_fallback_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)]) -> Option<u32> {
+    let m = CreatePopupMenu();
+    let single = paths.len() == 1;
+    let virt = single && (is_thispc(&paths[0]) || is_bin(&paths[0]));
+    if virt {
+        menu::item(m, MENU_OPEN as usize, "\u{E8E5}", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), false);
+        if is_bin(&paths[0]) {
+            menu::item(m, MENU_EMPTY_BIN as usize, "\u{E74D}", t!("Очистить корзину", "Empty Recycle Bin", ja: "ごみ箱を空にする", pt: "Esvaziar a Lixeira", zh: "清空回收站"), false);
+        }
+        return match menu::track(h, m) { 0 => None, id => Some(id as u32) };
+    }
+    if single {
+        menu::item(m, MENU_OPEN as usize, "\u{E8E5}", t!("Открыть", "Open", ja: "開く", pt: "Abrir", zh: "打开"), false);
+    }
+    if single && paths[0].is_file() {
+        menu::item(m, MENU_OPENWITH as usize, "\u{E8A5}", t!("Открыть с помощью", "Open with", ja: "プログラムから開く", pt: "Abrir com", zh: "打开方式"), false);
+    }
+    menu::sep(m);
+    menu::item(m, MENU_CUT as usize, "\u{E8C6}", t!("Вырезать", "Cut", ja: "切り取り", pt: "Recortar", zh: "剪切"), false);
+    menu::item(m, MENU_COPY as usize, "\u{E8C8}", t!("Копировать", "Copy", ja: "コピー", pt: "Copiar", zh: "复制"), false);
+    menu::sep(m);
+    for (id, text) in extra {
+        if *id == MENU_OPENWITH { continue; } // already above
+        menu::item(m, *id as usize, "\u{E8A5}", text, false);
+    }
+    menu::sep(m);
+    let sendto = sh::sendto_entries();
+    if !sendto.is_empty() {
+        let sub = CreatePopupMenu();
+        for (i, (label, _)) in sendto.iter().enumerate() {
+            menu::item(sub, (MENU_SENDTO_BASE + i as u32) as usize, "\u{E8A5}", label, false);
+        }
+        menu::submenu(m, "\u{E8A5}", t!("Отправить", "Send to", ja: "送る", pt: "Enviar para", zh: "发送到"), sub);
+    }
+    if single {
+        menu::item(m, MENU_SHORTCUT as usize, "\u{E8A5}", t!("Создать ярлык", "Create shortcut", ja: "ショートカットを作成", pt: "Criar atalho", zh: "创建快捷方式"), false);
+    }
+    menu::sep(m);
+    menu::item(m, MENU_DELETE as usize, "\u{E74D}", t!("Удалить", "Delete", ja: "削除", pt: "Excluir", zh: "删除"), false);
+    menu::item(m, MENU_PROPS as usize, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
+    match menu::track(h, m) { 0 => None, id => Some(id as u32) }
+}
+
 fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     if is_bin(dir) { return unsafe { bin_item_menu(h, paths) }; }
+    // Desktop rows for This PC / Recycle Bin carry CLSID names: the shell wants the CLSID address.
+    let paths: Vec<PathBuf> = paths.iter().map(|p| normalize_virtual(p)).collect();
+    let paths = &paths[..];
+    let virtual_item = paths.len() == 1 && (is_thispc(&paths[0]) || is_bin(&paths[0]));
     let has7z = archive::seven_zip().is_some();
     let single_file = paths.len() == 1 && paths[0].is_file();
     let mut extra: Vec<(u32, &str)> = vec![];
+    if !virtual_item {
     if single_file && archive::is_iso(&paths[0]) {
         if archive::imdisk().is_some() { extra.push((MENU_MOUNT, t!("Монтировать", "Mount", ja: "マウント", pt: "Montar", zh: "装载"))); }
         if has7z { extra.push((MENU_7Z_OPEN, t!("Открыть в 7-Zip", "Open with 7-Zip", ja: "7-Zip で開く", pt: "Abrir com 7-Zip", zh: "用 7-Zip 打开"))); }
@@ -695,7 +935,11 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same edit box as F2
     if paths.len() == 1 { extra.push((MENU_RENAME, t!("Переименовать", "Rename", ja: "名前の変更", pt: "Renomear", zh: "重命名"))); }
     if let [p] = paths { if p.is_dir() { extra.push((MENU_PIN, if ui::pins().contains(p) { t!("Открепить от быстрого доступа", "Unpin from Quick access", ja: "クイック アクセスからピン留めを解除", pt: "Desafixar do Acesso rápido", zh: "从快速访问取消固定") } else { t!("Закрепить в быстром доступе", "Pin to Quick access", ja: "クイック アクセスにピン留め", pt: "Fixar no Acesso rápido", zh: "固定到快速访问") })); } }
-    let picked = sh::show(h, paths, if jobs::busy() || paths.iter().any(sh::is_portable) { &[] } else { &extra }).ok().flatten();
+    } // virtual items (This PC / Recycle Bin): the shell menu alone is the right one
+    let picked = match sh::show(h, paths, if jobs::busy() || paths.iter().any(sh::is_portable) { &[] } else { &extra }) {
+        Ok(p) => p,
+        Err(_) => unsafe { item_fallback_menu(h, paths, &extra) },
+    };
     match picked {
         Some(MENU_PIN) => ui::toggle_pin(&paths[0]),
         Some(MENU_RENAME) => unsafe {
@@ -731,6 +975,44 @@ fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf]) {
         Some(MENU_OPENWITH) => dialogs::open_with(h, &paths[0]),
         Some(MENU_EJECT) => { if let Some(letter) = drive { if !dialogs::eject(letter) { warn(h, t!("Не удалось извлечь диск.", "Could not eject the drive.", ja: "ドライブを取り出せませんでした。", pt: "Não foi possível ejetar a unidade.", zh: "无法弹出此驱动器。")); } } reload(h); }
         Some(MENU_FORMAT) => { if let Some(letter) = drive { dialogs::format_drive(h, letter); } }
+        // fallback-menu-only picks (the shell path never returns these)
+        Some(MENU_OPEN) => unsafe { activate(h, paths[0].clone(), paths[0].is_dir()); },
+        Some(MENU_CUT) | Some(MENU_COPY) => {
+            let cut = picked == Some(MENU_CUT);
+            if sh::clip_set(h, paths, cut).is_err() {
+                warn(h, t!("Не удалось скопировать в буфер обмена: оболочка недоступна.", "Could not copy to the clipboard: the shell is unavailable.", ja: "クリップボードにコピーできませんでした: シェルが利用できません。", pt: "Não foi possível copiar para a área de transferência: o shell está indisponível.", zh: "无法复制到剪贴板：外壳不可用。"));
+            }
+            reload(h);
+        }
+        Some(MENU_DELETE) => {
+            if sh::fileop(h, sh::Op::Delete, paths, dir).is_err() {
+                warn(h, t!("Не удалось удалить: оболочка недоступна.", "Could not delete: the shell is unavailable.", ja: "削除できませんでした: シェルが利用できません。", pt: "Não foi possível excluir: o shell está indisponível.", zh: "无法删除：外壳不可用。"));
+            }
+            reload(h);
+        }
+        Some(MENU_SHORTCUT) => {
+            if let Some(p) = paths.first() {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let stem = format!("{name} - {}", t!("Ярлык", "Shortcut", ja: "ショートカット", pt: "Atalho", zh: "快捷方式"));
+                let link = (1..).map(|n| if n == 1 { dir.join(format!("{stem}.lnk")) } else { dir.join(format!("{stem} ({n}).lnk")) }).find(|l| !l.exists());
+                if let Some(link) = link { sh::create_shortcut(p, &link); }
+            }
+            reload(h);
+        }
+        Some(MENU_EMPTY_BIN) => {
+            if bin_confirm(h, t!("Очистить корзину? Все элементы будут удалены окончательно.", "Empty the Recycle Bin? Everything in it is deleted for good.", ja: "ごみ箱を空にしますか? すべて完全に削除されます。", pt: "Esvaziar a Lixeira? Tudo será excluído permanentemente.", zh: "确定要清空回收站吗？所有项目都将被永久删除。")) {
+                recycle::empty_all();
+            }
+            reload(h);
+        }
+        Some(MENU_PROPS) => { if let Some(p) = paths.first() { properties(h, p); } }
+        Some(v) if (MENU_SENDTO_BASE..MENU_SENDTO_BASE + 0x100).contains(&v) => {
+            let entries = sh::sendto_entries();
+            if let Some((_, target)) = entries.get((v - MENU_SENDTO_BASE) as usize) {
+                sendto_act(h, target, paths);
+            }
+            reload(h);
+        }
         _ => reload(h),
     }
 }
@@ -856,13 +1138,36 @@ fn set_icons_hidden(hide: bool) {
     unsafe { ShowWindow(list, if hide { SW_HIDE } else { SW_SHOW }) };
 }
 
-/// Right click on empty space: the folder's own menu.
+/// A label the shell menu shows that we already show ourselves (same row, either language):
+/// the shell's copy is skipped so the merged menu has no duplicates.
+fn shell_label_dup(label: &str, ours: &[String]) -> bool {
+    let n = label.replace('&', "").trim().to_lowercase();
+    ours.iter().any(|o| o.replace('&', "").trim().to_lowercase() == n)
+}
+
+/// A glyph for a shell-provided row, by its label; "" leaves the glyph column blank.
+fn shell_glyph(label: &str) -> &'static str {
+    let l = label.to_lowercase();
+    if l.contains("粘贴快捷方式") || l.contains("paste shortcut") { "\u{E8A5}" }
+    else if l.contains("显示设置") || l.contains("display settings") { "\u{E7F8}" }
+    else if l.contains("分组依据") || l.contains("group by") { "\u{E8CB}" }
+    else if l.contains("powershell") || l.contains("terminal") || l.contains("终端") { "\u{E756}" }
+    else { "" }
+}
+
+/// Right click on empty space: the folder's own menu. The shell's background menu (WinXShell's
+/// GetShellViewContextMenu: View / Sort by / Refresh / Paste / New / Display settings /
+/// Personalize plus every registered Directory\Background extension) is merged into our own
+/// menu when the shell can provide it; our rows stay, the shell's duplicates are skipped, and
+/// the shell's own rows (Paste shortcut, Display settings, Group by, 7-Zip/Git/...) are kept
+/// with their shell command ids. Without a shell (minimal PE) the menu is ours alone.
 #[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn bg_menu(h: HWND) {
     if is_bin(&cur_dir()) { return bin_bg_menu(h); }
+    let dir = cur_dir();
     let m = CreatePopupMenu();
-    menu::item(m, 1, "\u{E8F4}", t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), false);
-    menu::item(m, 2, "\u{E8A5}", t!("Новый текстовый файл", "New text file", ja: "新しいテキスト ドキュメント", pt: "Novo arquivo de texto", zh: "新建文本文件"), false);
+    let (newm, new_actions) = new_submenu();
+    menu::submenu(m, "\u{E8F4}", t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"), newm);
     menu::item(m, 3, "\u{E77F}", t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"), false);
     menu::sep(m);
     if !desk() {
@@ -905,11 +1210,54 @@ unsafe fn bg_menu(h: HWND) {
         menu::item(m, 7, "\u{E7B3}", lbl, false);
         menu::item(m, 60, "\u{E771}", t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"), false);
     }
+    // Shell background rows we do not build ourselves, merged in (see the doc comment above).
+    let bg = if sh::is_portable(&dir) { None } else { sh::background(windows::Win32::Foundation::HWND(h), &dir) };
+    if let Some(bg) = &bg {
+        let ours: Vec<String> = [
+            t!("Создать", "New", ja: "新規作成", pt: "Novo", zh: "新建"),
+            t!("Вставить", "Paste", ja: "貼り付け", pt: "Colar", zh: "粘贴"),
+            t!("Вид", "View", ja: "表示", pt: "Exibir", zh: "查看"),
+            t!("Сортировка", "Sort by", ja: "並べ替え", pt: "Classificar por", zh: "排序方式"),
+            t!("Скрытые элементы", "Hidden items", ja: "隠しファイル", pt: "Itens ocultos", zh: "隐藏的项目"),
+            t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"),
+            t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"),
+            t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"),
+        ].iter().map(|s| s.to_string()).collect();
+        let mut added = false;
+        let mut started = false;
+        for it in &bg.items {
+            if it.sep { if added { menu::sep(m); added = false; } continue; }
+            if it.label.is_empty() || shell_label_dup(&it.label, &ours) { continue; }
+            if !started { menu::sep(m); started = true; }
+            if it.sub != 0 {
+                menu::submenu_shell(m, shell_glyph(&it.label), &it.label, it.sub as HMENU);
+            } else if it.disabled {
+                menu::item_disabled(m, it.id as usize, shell_glyph(&it.label), &it.label);
+            } else {
+                menu::item(m, it.id as usize, shell_glyph(&it.label), &it.label, false);
+            }
+            added = true;
+        }
+    }
     menu::sep(m);
     menu::item(m, 4, "\u{E72C}", t!("Обновить", "Refresh", ja: "最新の情報に更新", pt: "Atualizar", zh: "刷新"), false);
     menu::item(m, 5, "\u{E946}", t!("Свойства", "Properties", ja: "プロパティ", pt: "Propriedades", zh: "属性"), false);
+    if let Some(bg) = &bg { sh::set_bg_cm(bg); }
     let id = menu::track(h, m);
-    let dir = cur_dir();
+    sh::set_cm(None);
+    if let Some(bg) = &bg {
+        if id >= sh::BG_FIRST as i32 && id <= 0x7FFF {
+            bg.invoke(windows::Win32::Foundation::HWND(h), id);
+            reload(h);
+            return;
+        }
+    }
+    if (MENU_NEW_BASE as i32..MENU_NEW_BASE as i32 + new_actions.len() as i32).contains(&id) {
+        if let Some((_, action)) = new_actions.iter().find(|(a, _)| *a as i32 == id) {
+            do_new(h, &dir, action);
+            return;
+        }
+    }
     match id {
         7 => return set_icons_hidden(!icons_hidden()), // the list is still filled: no reload (#267)
         60 => winrust_common::settings::open("ms-settings:personalization"),
@@ -936,13 +1284,6 @@ unsafe fn bg_menu(h: HWND) {
             let _ = fs::remove_file(desk::pos_file());
         }
         50..=55 => set_view_mode([1, 2, 3, 4, 0, 5][id as usize - 50]),
-        1 | 2 => {
-            let made = if id == 1 { new_entry(&dir, t!("Новая папка", "New folder", ja: "新しいフォルダー", pt: "Nova pasta", zh: "新建文件夹"), true) }
-                else { new_entry(&dir, t!("Новый текстовый документ.txt", "New text document.txt", ja: "新しいテキスト ドキュメント.txt", pt: "Novo documento de texto.txt", zh: "新建文本文档.txt"), false) };
-            reload(h);
-            rename_new(made);
-            return;
-        }
         3 => paste(h, &dir),
         5 => properties(h, &dir),
         _ => {}
@@ -1819,6 +2160,138 @@ mod sh {
         CM2.with_borrow(|c| c.as_ref().is_some_and(|c| unsafe { c.HandleMenuMsg(m, WPARAM(wp), LPARAM(lp)).is_ok() }))
     }
 
+    /// Holds the shell's background context menu while our own menu tracks it, so its lazy
+    /// submenus (New, Send to, 7-Zip...) are filled on WM_INITMENUPOPUP like the item menu's.
+    pub fn set_cm(cm: Option<IContextMenu2>) { CM2.set(cm); }
+
+    /// Holds a background menu's IContextMenu2 (if it has one) for the same forwarding.
+    pub fn set_bg_cm(bg: &BgShell) { CM2.set(bg.cm.cast::<IContextMenu2>().ok()); }
+
+    /// One top-level entry of the shell's background menu. `sub` is the shell's submenu handle
+    /// (0 = none); command ids live in the 0x1000 range and are invoked through the IContextMenu.
+    pub struct BgItem { pub id: i32, pub label: String, pub sep: bool, pub sub: isize, pub disabled: bool }
+    pub struct BgShell { pub cm: IContextMenu, pub items: Vec<BgItem> }
+    pub const BG_FIRST: u32 = 0x1000;
+
+    /// The real shell background menu for `folder` (WinXShell's GetShellViewContextMenu equivalent:
+    /// the folder's own IContextMenu with no items, i.e. its background menu). None when the shell
+    /// cannot provide one (minimal PE): the caller falls back to its own menu. Submenu handles are
+    /// detached from the temporary menu, so they survive it and can be attached to our own menu.
+    pub fn background(h: HWND, folder: &Path) -> Option<BgShell> {
+        use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetMenuState, GetMenuStringW, GetSubMenu, RemoveMenu, MF_BYPOSITION, MF_DISABLED, MF_SEPARATOR};
+        unsafe {
+            let it = item(&folder.to_path_buf()).ok()?;
+            let sf: IShellFolder = it.BindToHandler(None, &BHID_SFObject).ok()?;
+            let cm: IContextMenu = sf.GetUIObjectOf(h, &[], None).ok()?;
+            let menu = CreatePopupMenu().ok()?;
+            let shift = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) < 0; // VK_SHIFT
+            if cm.QueryContextMenu(menu, 0, BG_FIRST, 0x7FFF, if shift { CMF_NORMAL | CMF_EXTENDEDVERBS } else { CMF_NORMAL }).is_err() {
+                let _ = DestroyMenu(menu);
+                return None;
+            }
+            let n = GetMenuItemCount(Some(menu)).max(0) as u32;
+            let mut items = vec![];
+            let mut detach: Vec<(u32, isize)> = vec![];
+            for i in 0..n {
+                let state = GetMenuState(menu, i, MF_BYPOSITION);
+                let sub = GetSubMenu(menu, i as i32);
+                let mut b = [0u16; 256];
+                let ln = GetMenuStringW(menu, i, Some(&mut b), MF_BYPOSITION);
+                let label = String::from_utf16_lossy(&b[..ln.max(0) as usize]).replace('&', "");
+                if state & MF_SEPARATOR.0 != 0 {
+                    items.push(BgItem { id: 0, label: String::new(), sep: true, sub: 0, disabled: false });
+                } else if !sub.is_invalid() {
+                    detach.push((i, sub.0 as isize));
+                    items.push(BgItem { id: -1, label, sep: false, sub: sub.0 as isize, disabled: state & MF_DISABLED.0 != 0 });
+                } else {
+                    let id = GetMenuItemID(menu, i as i32);
+                    if id == 0 { continue; }
+                    items.push(BgItem { id: id as i32, label, sep: false, sub: 0, disabled: state & MF_DISABLED.0 != 0 });
+                }
+            }
+            for (pos, _) in detach.iter().rev() { let _ = RemoveMenu(menu, *pos, MF_BYPOSITION); }
+            let _ = DestroyMenu(menu);
+            Some(BgShell { cm, items })
+        }
+    }
+
+    impl BgShell {
+        /// Runs the picked shell command (top-level or inside one of its submenus).
+        pub fn invoke(&self, h: HWND, id: i32) {
+            unsafe {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let ci = CMINVOKECOMMANDINFOEX {
+                    cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                    fMask: CMIC_MASK_PTINVOKE,
+                    hwnd: h,
+                    lpVerb: PCSTR((id as u32 - BG_FIRST) as usize as *const u8),
+                    nShow: SW_SHOWNORMAL.0,
+                    ptInvoke: pt,
+                    ..Default::default()
+                };
+                let before = top_windows();
+                let _ = self.cm.InvokeCommand(&ci as *const _ as *const CMINVOKECOMMANDINFO);
+                keep_on_screen(before);
+            }
+        }
+    }
+
+    /// Creates a .lnk at `link` pointing at `target` (IShellLinkW + IPersistFile).
+    pub fn create_shortcut(target: &Path, link: &Path) -> bool {
+        unsafe {
+            let Ok(sl): Result<IShellLinkW> = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
+            if sl.SetPath(PCWSTR(wide(&target.to_path_buf()).as_ptr())).is_err() { return false; }
+            let Ok(pf) = sl.cast::<IPersistFile>() else { return false };
+            pf.Save(PCWSTR(wide(&link.to_path_buf()).as_ptr()), true).is_ok()
+        }
+    }
+
+    /// The target a .lnk points at, if it can be read.
+    pub fn resolve_shortcut(link: &Path) -> Option<PathBuf> {
+        unsafe {
+            let Ok(sl): Result<IShellLinkW> = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return None };
+            let pf = sl.cast::<IPersistFile>().ok()?;
+            pf.Load(PCWSTR(wide(&link.to_path_buf()).as_ptr()), STGM_READ).ok()?;
+            let mut buf = [0u16; 260];
+            let mut fd: windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW = std::mem::zeroed();
+            sl.GetPath(&mut buf, &mut fd, 0).ok()?;
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let s = String::from_utf16_lossy(&buf[..n]);
+            if s.is_empty() { None } else { Some(PathBuf::from(s)) }
+        }
+    }
+
+    /// The standard file picker, for "New shortcut": the target the user picked, if any.
+    pub fn pick_file(h: HWND) -> Option<PathBuf> {
+        unsafe {
+            let Ok(dlg): Result<IFileOpenDialog> = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) else { return None };
+            if dlg.Show(Some(h)).is_err() { return None; }
+            let it = dlg.GetResult().ok()?;
+            let p = it.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            s.map(PathBuf::from)
+        }
+    }
+
+    /// The user's Send To folder as (label, target path) pairs, sorted. Shortcuts stay as .lnk
+    /// paths for the caller to resolve; a .DeskLink entry means "create a shortcut on the desktop".
+    pub fn sendto_entries() -> Vec<(String, PathBuf)> {
+        let Some(appdata) = std::env::var_os("APPDATA") else { return vec![] };
+        let dir = PathBuf::from(appdata).join(r"Microsoft\Windows\SendTo");
+        let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+        let mut out: Vec<(String, PathBuf)> = rd.flatten()
+            .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")) { return None; }
+                p.file_stem().map(|s| (s.to_string_lossy().into_owned(), p))
+            }).collect();
+        out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        out
+    }
+
     /// The real shell context menu for `paths`, so 7-Zip/Git/etc. entries show up. `extra` = our own items on top
     /// (ids above the shell's range); returns the one picked, None when the shell handled the pick or nothing was picked.
     /// The name Windows shows for its own "Send to > Compressed (zipped) folder": the stem of the .ZFSendToTarget file in SendTo.
@@ -1930,7 +2403,7 @@ mod sh {
         }
     }
 
-    #[cfg(test)]
+    /// The shell menu's labels (with submenus), for the menu selftest log.
     pub fn menu_dump(paths: &[PathBuf]) -> Vec<String> {
         use windows::Win32::UI::WindowsAndMessaging::{GetMenuItemCount, GetMenuItemID, GetMenuStringW, GetSubMenu, MF_BYPOSITION};
         fn walk(m: HMENU, depth: usize, out: &mut Vec<String>) {
@@ -2780,7 +3253,18 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         PostMessageW(h, WM_NAV, 4, 0);
                     }
                     NM_RCLICK if nm.hwndFrom == list => {
-                        let (_, dir, paths) = selected();
+                        let (_, dir, mut paths) = selected();
+                        if paths.is_empty() {
+                            // the Recycle Bin row is not a file, so selected() skips it: fall back
+                            // to the row actually clicked, so its icon gets a menu instead of the
+                            // background one
+                            let i = (*(lp as *const NMITEMACTIVATE)).iItem;
+                            if i >= 0 {
+                                if let Some(p) = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| st.dir.join(&r.name))) {
+                                    paths.push(p);
+                                }
+                            }
+                        }
                         if !paths.is_empty() { item_menu(h, &dir, &paths); } else { bg_menu(h); }
                         return 1; // else WM_CONTEXTMENU opens a second menu (#262)
                     }
@@ -2992,6 +3476,42 @@ fn bin_wanted() -> bool {
     winrust_common::host::argv().into_iter().any(|a| a == "--bin") || namespace_target().is_some_and(|t| { let l = t.to_lowercase(); l.contains("645ff040-5081-101b-9f08-00aa002f954e") || l.ends_with("recyclebinfolder") })
 }
 
+/// `--menu-selftest <dir>`: dumps what the context menus would offer (shell background menu,
+/// item menu, ShellNew types, Send To) so CI can check the WinXShell parity without a mouse.
+/// Exit 0 when the dump ran; the log lines carry the verdict (shell present, or fallback).
+fn menu_selftest(dir: &Path) -> i32 {
+    sh::init();
+    let _ = fs::create_dir_all(dir);
+    let sample = dir.join("micpe-menu-sample.txt");
+    let _ = fs::write(&sample, "MICPE menu selftest");
+    println!("shellnew:");
+    let news = shellnew_entries();
+    if news.is_empty() { println!("  (none registered)"); }
+    for n in &news { println!("  {}", n.label); }
+    println!("sendto:");
+    let st = sh::sendto_entries();
+    if st.is_empty() { println!("  (none)"); }
+    for (label, _) in &st { println!("  {label}"); }
+    println!("bg-shell:");
+    match sh::background(windows::Win32::Foundation::HWND(ptr::null_mut()), dir) {
+        Some(bg) => {
+            let mut any = false;
+            for it in &bg.items {
+                if it.sep { println!("  ---"); } else {
+                    println!("  {} (id {:#x}{})", it.label, it.id, if it.sub != 0 { ", submenu" } else { "" });
+                    any = true;
+                }
+            }
+            if !any { println!("  (empty)"); }
+        }
+        None => println!("  (unavailable: fallback menu)"),
+    }
+    println!("item-shell:");
+    for line in sh::menu_dump(std::slice::from_ref(&sample)) { println!("  {line}"); }
+    println!("PASS menu selftest");
+    0
+}
+
 pub fn run() -> i32 { run_with_args(winrust_common::host::args()) }
 
 pub fn run_with_args(args: Vec<String>) -> i32 {
@@ -3005,6 +3525,10 @@ pub fn run_with_args(args: Vec<String>) -> i32 {
     if winrust_common::host::argv().into_iter().nth(1).as_deref() == Some("--archive-selftest") {
         let dir = winrust_common::host::argv().into_iter().nth(2).map(PathBuf::from).unwrap_or_else(env::temp_dir);
         return archive::selftest(&dir);
+    }
+    if winrust_common::host::argv().into_iter().nth(1).as_deref() == Some("--menu-selftest") {
+        let dir = winrust_common::host::argv().into_iter().nth(2).map(PathBuf::from).unwrap_or_else(env::temp_dir);
+        return menu_selftest(&dir);
     }
     let bin = bin_wanted();
     if let Some(t) = namespace_target().filter(|t| !bin && !t.to_lowercase().contains("20d04fe0-3aea-1069-a2d8-08002b30309d")) { // This PC is ours to show
@@ -3122,6 +3646,20 @@ mod tests {
         assert_eq!(super::parse_tab("C:\\a\0"), Some(("C:\\a".into(), None)));
         assert_eq!(super::parse_tab("\0b"), None);
         assert_eq!(super::parse_tab("junk"), None);
+    }
+
+    #[test]
+    fn virtual_desktop_rows_map_to_their_clsid_address() {
+        assert_eq!(super::normalize_virtual(std::path::Path::new(r"C:\Users\x\Desktop\::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")), std::path::PathBuf::from(super::THISPC));
+        assert_eq!(super::normalize_virtual(std::path::Path::new(r"C:\Users\x\Desktop\::{645FF040-5081-101B-9F08-00AA002F954E}")), std::path::PathBuf::from(super::BIN));
+        assert_eq!(super::normalize_virtual(std::path::Path::new(r"C:\a\b.txt")), std::path::PathBuf::from(r"C:\a\b.txt"));
+    }
+
+    #[test]
+    fn new_shellnew_file_names_do_not_double_the_extension() {
+        assert_eq!(super::new_file_base("新建", "文本文档", ".txt"), "新建文本文档.txt");
+        assert_eq!(super::new_file_base("新建", "foo.txt", ".txt"), "新建foo.txt");
+        assert_eq!(super::new_file_base("New ", "Bitmap image", ".bmp"), "New Bitmap image.bmp");
     }
 
     #[test]

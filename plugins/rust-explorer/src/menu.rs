@@ -16,6 +16,7 @@ struct Entry {
     checked: bool,
     sep: bool,
     sub: bool,
+    disabled: bool,
 }
 
 thread_local! {
@@ -23,18 +24,18 @@ thread_local! {
 }
 
 unsafe fn insert(m: HMENU, id: usize, label: &str, glyph: &'static str, checked: bool, sep: bool, sub: HMENU) {
-    insert_hint(m, id, label, glyph, "", checked, sep, sub);
+    insert_hint(m, id, label, glyph, "", checked, sep, sub, false);
 }
 
-unsafe fn insert_hint(m: HMENU, id: usize, label: &str, glyph: &'static str, hint: &'static str, checked: bool, sep: bool, sub: HMENU) {
+unsafe fn insert_hint(m: HMENU, id: usize, label: &str, glyph: &'static str, hint: &'static str, checked: bool, sep: bool, sub: HMENU, disabled: bool) {
     let label: Vec<u16> = label.encode_utf16().chain([0]).collect();
-    let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: std::ptr::null(), label, glyph, hint, checked, sep, sub: !sub.is_null() });
+    let mut e = Box::new(Entry { msaa_sig: 0xAA0D_F00D, msaa_len: label.len() as u32 - 1, msaa_text: std::ptr::null(), label, glyph, hint, checked, sep, sub: !sub.is_null(), disabled });
     e.msaa_text = e.label.as_ptr();
     let mut mi: MENUITEMINFOW = std::mem::zeroed();
     mi.cbSize = size_of::<MENUITEMINFOW>() as u32;
     mi.fMask = MIIM_FTYPE | MIIM_ID | MIIM_DATA | MIIM_STATE | if sub.is_null() { 0 } else { MIIM_SUBMENU };
     mi.fType = MFT_OWNERDRAW | if sep { MFT_SEPARATOR } else { 0 };
-    mi.fState = if checked { MFS_CHECKED } else { 0 };
+    mi.fState = if checked { MFS_CHECKED } else { 0 } | if disabled { MFS_DISABLED } else { 0 };
     mi.wID = id as u32;
     mi.hSubMenu = sub;
     mi.dwItemData = &*e as *const Entry as usize;
@@ -46,9 +47,21 @@ pub unsafe fn item(m: HMENU, id: usize, glyph: &'static str, label: &str, checke
     insert(m, id, label, glyph, checked, false, std::ptr::null_mut());
 }
 
+/// A shell-provided entry that is currently unavailable (e.g. Paste with an empty clipboard):
+/// shown dimmed and never picked, like Explorer greys it.
+pub unsafe fn item_disabled(m: HMENU, id: usize, glyph: &'static str, label: &str) {
+    insert(m, id, label, glyph, false, false, std::ptr::null_mut(), true);
+}
+
 /// An item with a dim keyboard shortcut shown at its right end, like Explorer's View submenu.
 pub unsafe fn item_hint(m: HMENU, id: usize, glyph: &'static str, label: &str, hint: &'static str, checked: bool) {
-    insert_hint(m, id, label, glyph, hint, checked, false, std::ptr::null_mut());
+    insert_hint(m, id, label, glyph, hint, checked, false, std::ptr::null_mut(), false);
+}
+
+/// A shell-provided entry that opens a submenu: the submenu handle is the shell's own
+/// (detached from its temporary menu), so its items keep their shell command ids.
+pub unsafe fn submenu_shell(m: HMENU, glyph: &'static str, label: &str, sub: HMENU) {
+    insert(m, 0, label, glyph, false, false, sub);
 }
 
 pub unsafe fn sep(m: HMENU) {
@@ -140,7 +153,8 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         text(dc, e.hint, RECT { left: r.left + sc(44), right: r.right - sc(36), ..r }, pal().dim, DT_RIGHT);
     }
     let label = String::from_utf16_lossy(&e.label[..e.msaa_len as usize]);
-    text(dc, &label, RECT { left: r.left + sc(44), right: r.right - sc(30), ..r }, pal().text, DT_LEFT);
+    let label_col = if e.disabled { pal().dim } else { pal().text };
+    text(dc, &label, RECT { left: r.left + sc(44), right: r.right - sc(30), ..r }, label_col, DT_LEFT);
     SelectObject(dc, old);
     DeleteObject(f_txt as _);
     DeleteObject(f_glyph as _);

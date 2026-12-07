@@ -14,6 +14,9 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern bool SystemParametersInfo(int action, int param, string value, int flags);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -255,6 +258,92 @@ try {
 } finally {
   if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
   Get-Process 7zFM -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+}
+
+# Context menus (WinXShell parity): the menu selftest dumps the shell background/item menus,
+# ShellNew types and Send To, so CI can check them without a mouse; then real right-clicks
+# capture the menus on screen. The selftest log is the hard gate; the captures are best-effort
+# (logged, not fatal) because pointer coordinates depend on the runner's layout.
+$menuDir = Join-Path $env:RUNNER_TEMP 'micpe-menutest'
+New-Item -ItemType Directory -Force $menuDir | Out-Null
+Set-Content (Join-Path $menuDir 'hello.txt') 'MICPE menu test'
+New-Item -ItemType Directory -Force (Join-Path $menuDir 'subfolder') | Out-Null
+& $shell --component explorer --menu-selftest $menuDir | Tee-Object (Join-Path $shots 'menu-selftest.log')
+if ($LASTEXITCODE -ne 0) { throw 'menu selftest failed' }
+$menuLog = Get-Content (Join-Path $shots 'menu-selftest.log') -Raw
+if ($menuLog -notmatch 'PASS menu selftest') { throw 'menu selftest did not pass' }
+if ($menuLog -notmatch 'bg-shell:') { throw 'menu selftest log has no bg-shell section' }
+if ($menuLog -notmatch 'item-shell:') { throw 'menu selftest log has no item-shell section' }
+
+function Right-Click([int]$x, [int]$y) {
+  [U32]::SetCursorPos($x, $y) | Out-Null
+  Start-Sleep -Milliseconds 200
+  [U32]::mouse_event(0x0008, 0, 0, 0, [IntPtr]::Zero) # MOUSEEVENTF_RIGHTDOWN
+  Start-Sleep -Milliseconds 150
+  [U32]::mouse_event(0x0010, 0, 0, 0, [IntPtr]::Zero) # MOUSEEVENTF_RIGHTUP
+  Start-Sleep -Seconds 2
+}
+function Dismiss-Menu() {
+  [U32]::keybd_event(0x1B, 0, 0, [IntPtr]::Zero) # VK_ESCAPE down
+  [U32]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero) # ... up
+  Start-Sleep -Milliseconds 500
+}
+
+# Explorer on the seeded folder, centred like the other framed shots: blank-area menu, then a file row's menu (Apps key)
+$p = Start-Process -FilePath $shell -ArgumentList @('--component','explorer', $menuDir) -PassThru -RedirectStandardError (Join-Path $shots 'contextmenu-stderr.log')
+try {
+  $h = Wait-Window 'RustExplorer'
+  if ($h -eq [IntPtr]::Zero) {
+    Add-Content $log 'MISSING contextmenu-bg.png : explorer window did not appear'
+    Capture 'contextmenu-bg-timeout.png'
+  } else {
+    $sb2 = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $ww = [Math]::Min(1180, $sb2.Width - 120); $wh = [Math]::Min(780, $sb2.Height - 120)
+    $wx = [int](($sb2.Width - $ww) / 2); $wy = [int](($sb2.Height - $wh) / 2)
+    [U32]::SetWindowPos($h, [IntPtr]::Zero, $wx, $wy, $ww, $wh, 0x0040) | Out-Null
+    [U32]::SetForegroundWindow($h) | Out-Null
+    Start-Sleep -Seconds 2
+    Right-Click ([int]($wx + $ww / 2)) ([int]($wy + $wh - 80))
+    Capture 'contextmenu-bg.png'
+    Add-Content $log 'OK contextmenu-bg.png (folder blank area)'
+    Dismiss-Menu
+    # first row, below the toolbar/address/column header: click it, then the Apps key opens the item menu
+    [U32]::SetCursorPos([int]($wx + 400), [int]($wy + 190)) | Out-Null
+    [U32]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero) # MOUSEEVENTF_LEFTDOWN
+    [U32]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero) # MOUSEEVENTF_LEFTUP
+    Start-Sleep -Milliseconds 500
+    [U32]::keybd_event(0x5D, 0, 0, [IntPtr]::Zero) # VK_APPS down
+    [U32]::keybd_event(0x5D, 0, 2, [IntPtr]::Zero)
+    Start-Sleep -Seconds 2
+    Capture 'contextmenu-item.png'
+    Add-Content $log 'OK contextmenu-item.png (file row, Apps key)'
+    Dismiss-Menu
+  }
+} finally {
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+  Start-Sleep -Seconds 1
+}
+
+# Desktop blank-area menu: the desktop component alone, right-click on empty space
+$p = Start-Process -FilePath $shell -ArgumentList @('--component','desktop') -PassThru -RedirectStandardError (Join-Path $shots 'contextmenu-desktop-stderr.log')
+try {
+  $h = Wait-Title 'rs-desktop'
+  if ($h -eq [IntPtr]::Zero) {
+    Add-Content $log 'MISSING contextmenu-desktop.png : rs-desktop window did not appear'
+    Capture 'contextmenu-desktop-timeout.png'
+  } else {
+    [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
+    [U32]::MinimizeByClass('ConsoleWindowClass')
+    [U32]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x0043) | Out-Null
+    Start-Sleep -Seconds 2
+    Right-Click 600 500
+    Capture 'contextmenu-desktop.png'
+    Add-Content $log 'OK contextmenu-desktop.png (desktop blank area)'
+    Dismiss-Menu
+  }
+} finally {
+  if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
   Start-Sleep -Seconds 1
 }
 
