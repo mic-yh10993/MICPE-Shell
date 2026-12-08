@@ -748,6 +748,7 @@ fn main() {
                 },
                 None => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run | --component <taskbar|explorer|desktop|settings|taskmgr|photoview|hotkeys> [args...]]"); 2 }
             },
+            Some((f, _)) if f.starts_with("::{") => { component_mode(Comp::Explorer, args.clone()) }
             _ => { eprintln!("usage: MICPE-Shell [--overlay | --dry-run | --component <taskbar|explorer|desktop|settings|taskmgr|photoview|hotkeys> [args...]]"); 2 }
         }
     };
