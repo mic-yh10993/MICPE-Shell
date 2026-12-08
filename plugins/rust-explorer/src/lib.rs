@@ -3270,7 +3270,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                         if !desk() && a.uKeyFlags & 6 != 0 && single_click() { return 0; }
                         let i = a.iItem;
                         let hit = ST.with_borrow(|st| usize::try_from(i).ok().and_then(|i| st.rows.get(i)).filter(|r| !r.hdr).map(|r| (st.dir.join(&r.name), r.dir)));
-                        if let Some((p, is_dir)) = hit { activate(h, p, is_dir); }
+                        // Desktop rows for This PC / Recycle Bin carry CLSID names: normalize to
+                        // the CLSID address itself before activate, or is_thispc/is_bin miss and
+                        // the path falls through to open_file -> open_with.
+                        if let Some((p, is_dir)) = hit { activate(h, normalize_virtual(&p), is_dir); }
                     }
                     // a double click on empty space (a single one in single-click mode) goes up one folder, like QTTabBar
                     // (#139); not on the desktop

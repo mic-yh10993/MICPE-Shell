@@ -253,8 +253,12 @@ fn host_window_exists() -> bool { unsafe { !FindWindowW(wide(HOST_CLASS).as_ptr(
 fn component_mode(comp: Comp, args: Vec<String>) -> i32 {
     if matches!(comp, Comp::Explorer | Comp::Settings | Comp::TaskMgr | Comp::PhotoView) && host_window_exists() {
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        host::open(comp, &refs);
-        return 0;
+        // host::open returns false in a fresh (non-hosted) process — hosted() is a per-process
+        // flag, so an external explorer.exe launch (e.g. Win+E) must fall through to
+        // run_component instead of dropping the request with return 0.
+        if host::open(comp, &refs) {
+            return 0;
+        }
     }
     run_component(comp, args)
 }
