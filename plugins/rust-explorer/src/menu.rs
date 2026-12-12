@@ -122,7 +122,8 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         SelectObject(dc, old);
         DeleteObject(f as _);
         ReleaseDC(h, dc);
-        (mi.itemWidth, mi.itemHeight) = ((size.cx + hint_w + sc(76)) as u32, sc(34) as u32);
+        // MenuFlyout narrow: margin 4,2 + padding 11,4; 16 icon column, 12 gap, 16 check/arrow column
+        (mi.itemWidth, mi.itemHeight) = ((size.cx + hint_w + sc(74)) as u32, sc(36) as u32);
         return true;
     }
     let di = &*(lp as *const DRAWITEMSTRUCT);
@@ -135,13 +136,14 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
         return true;
     }
     if di.itemState & ODS_SELECTED != 0 {
-        fill(dc, RECT { left: r.left + sc(4), top: r.top + sc(1), right: r.right - sc(4), bottom: r.bottom - sc(1) }, pal().hover, sc(8));
+        // hover backplate: item margin 4,2, control radius 4 (diameter 8)
+        fill(dc, RECT { left: r.left + sc(4), top: r.top + sc(2), right: r.right - sc(4), bottom: r.bottom - sc(2) }, pal().hover, sc(8));
     }
     SetBkMode(dc, TRANSPARENT as i32);
-    let (f_txt, f_glyph) = (font(14, 400, ui_face()) as HFONT, font(15, 400, winrust_common::style::icon_face()) as HFONT);
+    let (f_txt, f_glyph) = (font(14, 400, ui_face()) as HFONT, font(16, 400, winrust_common::style::icon_face()) as HFONT); // Body 14, icon 16
     let old = SelectObject(dc, f_glyph as _);
-    text(dc, e.glyph, RECT { left: r.left + sc(12), right: r.left + sc(36), ..r }, pal().dim, DT_CENTER);
-    let right = RECT { left: r.right - sc(32), right: r.right - sc(8), ..r };
+    text(dc, e.glyph, RECT { left: r.left + sc(15), right: r.left + sc(31), ..r }, pal().dim, DT_CENTER); // 4 margin + 11 padding, 16 wide
+    let right = RECT { left: r.right - sc(31), right: r.right - sc(15), ..r }; // check/arrow column, mirrored padding
     if e.checked {
         text(dc, "\u{E73E}", right, pal().accent, DT_CENTER);
     }
@@ -150,11 +152,11 @@ pub unsafe fn message(h: HWND, msg: u32, lp: LPARAM) -> bool {
     }
     SelectObject(dc, f_txt as _);
     if !e.hint.is_empty() {
-        text(dc, e.hint, RECT { left: r.left + sc(44), right: r.right - sc(36), ..r }, pal().dim, DT_RIGHT);
+        text(dc, e.hint, RECT { left: r.left + sc(43), right: r.right - sc(43), ..r }, pal().dim, DT_RIGHT);
     }
     let label = String::from_utf16_lossy(&e.label[..e.msaa_len as usize]);
     let label_col = if e.disabled { pal().dim } else { pal().text };
-    text(dc, &label, RECT { left: r.left + sc(44), right: r.right - sc(30), ..r }, label_col, DT_LEFT);
+    text(dc, &label, RECT { left: r.left + sc(43), right: r.right - sc(39), ..r }, label_col, DT_LEFT);
     SelectObject(dc, old);
     DeleteObject(f_txt as _);
     DeleteObject(f_glyph as _);

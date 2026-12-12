@@ -17,7 +17,7 @@ use std::{
 #[macro_use]
 extern crate winrust_common;
 use winrust_common as i18n;
-use winrust_common::style::{Style, card, on_accent, pal, rgb, style, ui_face};
+use winrust_common::style::{Style, card, on_accent, pal, rgb, style, token, ui_face};
 use winrust_common::dynapi::gdip::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipFillPath, GdipSetPixelOffsetMode,
     GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush, GpGraphics, GpPath, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias,
@@ -60,9 +60,13 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-/// A corner radius in logical px, 0 in the square styles.
+/// A corner *diameter* in logical px (what CreateRoundRectRgn and fill() take), 0 in the square styles.
 fn rr(v: i32) -> i32 {
     if style().square() { 0 } else { sc(v) }
+}
+/// The fill()/region diameter for a radius token: tokens are radii, fill() takes a diameter.
+fn fill_diam(radius: i32) -> i32 {
+    rr(token::fill_diameter(radius))
 }
 /// The bar sits at the top of the screen (by position setting or tiling theme).
 fn at_top() -> bool {
@@ -120,7 +124,7 @@ const WARN: u32 = winrust_common::style::WARN;
 const CALLBACK: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3; // not exported under the enabled features
 const NO_WINDOW: u32 = 0x0800_0000;
-const BAR_H: i32 = 40;
+const BAR_H: i32 = token::TASKBAR_H; // 48, the Win11 taskbar height
 // hit-test results. Buttons (Start, pins, windows) are >= 0 in left-to-right order; tray apps are TAPP + index.
 const NONE: i32 = -1;
 const SEARCH: i32 = -10;
@@ -146,8 +150,8 @@ const SYS_BAT_W: i32 = 22; // the battery itself
 const SYS_BAT_PCT: i32 = 40; // the percentage next to it
 const SYS_BAT: i32 = SYS_BAT_W + 8 + SYS_BAT_PCT; // 70: the battery and the percentage
 const SYS_END: i32 = 2; // air after the last icon, inside the pill
-const CLOCK_PAD: i32 = 10; // air on each side of the clock block
-const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
+const CLOCK_PAD: i32 = token::TASKBAR_CLOCK_PAD; // air on each side of the clock block
+const CLOCK_MIN: i32 = token::TASKBAR_CLOCK_MIN_W; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
 const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 = Shift held: backwards)
@@ -313,9 +317,13 @@ fn sc(v: i32) -> i32 {
 fn icon_sc(v: i32) -> i32 {
     sc((v as f32 * i18n::style::icon_size() as f32 / 100.0).round() as i32).max(1)
 }
+/// How much thicker/thinner than Win11 the chosen bar size is: small 40 / normal 48 / large 56.
+fn bar_delta() -> i32 {
+    [-8, 0, 8][i18n::style::bar_size() as usize % 3]
+}
 fn bar_h() -> i32 {
-    let d = [-6, 0, 8][i18n::style::bar_size() as usize % 3]; // small / normal / large
-    if vert() { sc(60 + d) } else { sc(BAR_H + d) }
+    let d = bar_delta();
+    if vert() { sc(token::TASKBAR_VERT_W + d) } else { sc(BAR_H + d) }
 }
 /// The width of the right group: exactly what paint() draws at those offsets. A wider slot was a hole between the
 /// volume icon and the clock (and a click on empty space opened the battery panel).
@@ -334,7 +342,7 @@ unsafe fn text_size(dc: HDC, f: HFONT, s: &str) -> (i32, i32) {
 /// same air on both sides, so a narrow clock ("9:05") and a wide date sit the same in it.
 fn clock_w() -> i32 {
     unsafe {
-        let [_, f_small, _, f_bold] = bar_fonts();
+        let [_, f_small, _, f_bold, _] = bar_fonts();
         let dc = CreateCompatibleDC(null_mut());
         let (tm, dt) = clock_texts();
         let w = clock_cell_w(text_size(dc, f_bold, &tm).0, text_size(dc, f_small, &dt).0);
@@ -353,7 +361,7 @@ unsafe fn bar_top() -> i32 {
 
 // ---------- taskbar / appbar ----------
 
-const FCELL: i32 = 38;
+const FCELL: i32 = token::TASKBAR_BTN;
 
 /// (columns, window width, window height) for the current number of icons.
 fn fly_size() -> (usize, i32, i32) {
@@ -374,7 +382,7 @@ unsafe fn fly_toggle() {
     let scr = GetSystemMetrics(SM_CXSCREEN);
     let (bx, bw) = bar_x_w();
     let cx = bx + layout(if vert() { axis_len() } else { bw }).apps.0 + sc(12); // above the chevron
-    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(16), rr(16)), 1);
+    SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, fill_diam(token::RADIUS_PANEL), fill_diam(token::RADIUS_PANEL)), 1);
     let (x, y) = if vert() { (side_x(fw), (cx - fh / 2).min(GetSystemMetrics(SM_CYSCREEN) - fh - sc(8)).max(sc(8))) } else { ((cx - fw / 2).min(scr - fw - sc(8)).max(sc(8)), pop_y(fh)) };
     TF_ANIM.set((now_ms(), x, y));
     SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA); // tf_step fades it in
@@ -416,8 +424,8 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             // drawn off screen first: painting every animation frame straight to the window flickered (#199)
             let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, r.right, r.bottom));
             let screen_bmp = SelectObject(dc, bmp);
-            fill(dc, r, pal().line, sc(12));
-            fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(12));
+            fill(dc, r, pal().line, fill_diam(token::RADIUS_PANEL));
+            fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, fill_diam(token::RADIUS_PANEL));
             let (cols, _, _) = fly_size();
             let f = tip_font();
             let of = SelectObject(dc, f);
@@ -429,12 +437,12 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 for (n, ti) in over.iter().map(|&i| &t[i]).enumerate() {
                     let (x, y) = (sc(8) + (n % cols) as i32 * sc(FCELL), sc(8) + (n / cols) as i32 * sc(FCELL));
                     if FHOT.get() == n as i32 {
-                        fill(dc, RECT { left: x, top: y, right: x + sc(FCELL), bottom: y + sc(FCELL) }, pal().hover, sc(6));
+                        fill(dc, RECT { left: x, top: y, right: x + sc(FCELL), bottom: y + sc(FCELL) }, pal().hover, fill_diam(token::RADIUS_CONTROL));
                         tip = ti.tip.clone();
                     }
                     if !ti.icon.is_null() {
                         // 16 logical px, the small-icon size apps make theirs for: any other size gets resampled and blurs
-                        DrawIconEx(dc, x + sc(19) - sc(16) / 2, y + sc(18) - sc(16) / 2, ti.icon, sc(16), sc(16), 0, null_mut(), DI_NORMAL);
+                        DrawIconEx(dc, x + (sc(FCELL) - sc(token::TASKBAR_TRAY_ICON)) / 2, y + (sc(FCELL) - sc(token::TASKBAR_TRAY_ICON)) / 2, ti.icon, sc(token::TASKBAR_TRAY_ICON), sc(token::TASKBAR_TRAY_ICON), 0, null_mut(), DI_NORMAL);
                     }
                 }
             });
@@ -504,7 +512,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
 // ---------- tray tooltip: a small popup under the icon after the mouse rests on it ----------
 
 unsafe fn tip_font() -> HFONT {
-    CreateFontW(-sc(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
+    CreateFontW(-sc(token::FONT_CAPTION), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(ui_face()).as_ptr())
 }
 
 unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -515,8 +523,8 @@ unsafe extern "system" fn tip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     let dc = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
-    fill(dc, r, pal().line, sc(8));
-    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, sc(8));
+    fill(dc, r, pal().line, fill_diam(token::RADIUS_CONTROL));
+    fill(dc, RECT { left: 1, top: 1, right: r.right - 1, bottom: r.bottom - 1 }, pal().bg, fill_diam(token::RADIUS_CONTROL));
     let f = tip_font();
     let of = SelectObject(dc, f);
     SetBkMode(dc, TRANSPARENT as i32);
@@ -602,7 +610,7 @@ unsafe fn show_tip(s: String, cx: i32) {
     ReleaseDC(tw, dc);
     let (w, h) = (r.right + sc(16), r.bottom + sc(10));
     TIP.set(s);
-    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(8), rr(8)), 1);
+    SetWindowRgn(tw, CreateRoundRectRgn(0, 0, w + 1, h + 1, fill_diam(token::RADIUS_CONTROL), fill_diam(token::RADIUS_CONTROL)), 1);
     if vert() {
         let y = (cx - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(4)).max(sc(4));
         SetWindowPos(tw, HWND_TOPMOST, side_x(w), y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -703,7 +711,7 @@ unsafe fn sw_layout(sw: HWND) {
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
-    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(16), rr(16)), 1);
+    SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, fill_diam(token::RADIUS_PANEL), fill_diam(token::RADIUS_PANEL)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     let ids = thumbs::register(sw, &wins, &rects);
     SW_CARDS.set((rects, ids));
@@ -1204,7 +1212,7 @@ unsafe fn lnk_icon_px(lnk: &[u16], target: &str, px: i32) -> HICON {
 /// Size app icons are drawn at. Icons are loaded at exactly this size:
 /// a 32 px icon stretched by DrawIconEx comes out jagged.
 fn icon_px() -> i32 {
-    icon_sc(24)
+    icon_sc(token::TASKBAR_ICON)
 }
 
 /// Icon of a file, shortcut (its target's icon, no arrow) or shell item ("shell:AppsFolder\<app id>") rendered by the
@@ -1785,11 +1793,11 @@ pub(crate) fn close_bar() {
 /// Draws the power buttons; `cell(start, len)` is the button's rectangle along the bar.
 unsafe fn paint_power(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl Fn(i32, i32) -> RECT) {
     let pill = cell(l.power.0, l.power.1 - l.power.0);
-    fill(dc, pill, mix(pal().bg, pal().hover, 0.6), sc(8));
+    fill(dc, pill, mix(pal().bg, pal().hover, 0.6), fill_diam(token::RADIUS_CONTROL));
     SelectObject(dc, f_glyph);
     for (i, &k) in power_keys().iter().enumerate() {
-        let rc = cell(l.power.0 + i as i32 * sc(32), sc(32));
-        glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), sc(8));
+        let rc = cell(l.power.0 + i as i32 * sc(token::TASKBAR_POWER_SLOT), sc(token::TASKBAR_POWER_SLOT));
+        glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.6), mix(pal().hover, pal().accent, 0.35), fill_diam(token::RADIUS_CONTROL));
         text(dc, match k { POW_R => "\u{E777}", POW_S => "\u{E7E8}", _ => "\u{E765}" }, rc, pal().text, DT_CENTER);
     }
 }
@@ -1833,7 +1841,7 @@ unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl F
         let slots = lead_keys().iter().filter(|&&x| x == k).count() as i32;
         if slots > 1 {
             let rc = cell(at, slots * (l.bw + l.gap) - l.gap);
-            glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, sc(16));
+            glow(dc, k, hot == k, rc, mix(pal().bg, pal().hover, 0.7), pal().hover, fill_diam(token::RADIUS_PANEL));
             text(dc, glyph, RECT { right: rc.left + sc(36), ..rc }, pal().dim, DT_CENTER);
             SelectObject(dc, bar_fonts()[0]);
             text(dc, t!("Поиск", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索"), RECT { left: rc.left + sc(38), right: rc.right - sc(8), ..rc }, pal().dim, DT_LEFT);
@@ -1841,7 +1849,7 @@ unsafe fn paint_lead(dc: HDC, l: &Layout, hot: i32, f_glyph: HFONT, cell: impl F
             continue;
         }
         let rc = cell(at, len);
-        glow(dc, k, hot == k, rc, pal().bg, pal().hover, sc(8));
+        glow(dc, k, hot == k, rc, pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
         text(dc, glyph, rc, if hot == k { pal().text } else { mix(pal().dim, pal().text, 0.5) }, DT_CENTER);
     }
 }
@@ -1873,7 +1881,7 @@ impl Layout {
 
     /// Where a lead button (search, Task View) starts: the far left of the bar; None when it is hidden.
     fn lead_pos(&self, key: i32) -> Option<i32> {
-        let base = sc(6) + if i18n::style::start_left() { self.bw + self.gap } else { 0 };
+        let base = sc(token::TASKBAR_EDGE_INSET) + if i18n::style::start_left() { self.bw + self.gap } else { 0 };
         lead_keys().iter().position(|&k| k == key).map(|i| base + i as i32 * (self.bw + self.gap))
     }
 }
@@ -1941,18 +1949,19 @@ fn drag_slot(axis: i32, x0: i32, bw: i32, gap: i32, count: i32, apps_left: i32, 
 }
 
 fn layout(w: i32) -> Layout {
-    let gap = sc(4);
-    let clock = (w - sc(6) - clock_w(), w - sc(6));
-    let power = (clock.0 - sc(4) - sc(32) * power_keys().len() as i32, clock.0 - sc(4));
-    let sys = (power.0 - sc(4) - sys_w(), power.0 - sc(4));
+    let gap = sc(token::TASKBAR_BTN_GAP);
+    let clock = (w - sc(token::TASKBAR_EDGE_INSET) - clock_w(), w - sc(token::TASKBAR_EDGE_INSET));
+    let power = (clock.0 - gap - sc(token::TASKBAR_POWER_SLOT) * power_keys().len() as i32, clock.0 - gap);
+    let sys = (power.0 - gap - sys_w(), power.0 - gap);
     let wid = (sys.0, sys.0);
-    let apps = (wid.0 - sc(24) * tray_count() as i32, wid.0);
+    let apps = (wid.0 - sc(token::TASKBAR_TRAY_SLOT) * tray_count() as i32, wid.0);
     let margin = (w - apps.0) + sc(8); // keep the button group centered and clear of both sides
     let sl = i18n::style::start_left();
     let btns_len = BTNS.with_borrow(|b| b.len()) as i32;
     let lead = lead_keys().len() as i32;
     let total_n = btns_len + lead; // + the search and Task View slots
-    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(44 + [-6, 0, 8][i18n::style::bar_size() as usize % 3]));
+    // 40 wide at the Win11 height (32 small / 48 large, matching the button height); shrinks when crowded
+    let bw = (((w - 2 * margin + gap) / total_n.max(1)) - gap).clamp(sc(16), sc(token::TASKBAR_BTN + bar_delta()));
     let group_n = btns_len; // Start + apps; search and Task View sit at the far left, outside the group
     // centered on Start + pins only: opening an unpinned window adds a button on the right instead of shifting left
     let fixed = (PINS.with_borrow(|p| p.len()) as i32 + 1).min(group_n);
@@ -1960,7 +1969,7 @@ fn layout(w: i32) -> Layout {
     let right_limit = w - margin - (group_n * (bw + gap) - gap);
     let centered = (w - (fixed * (bw + gap) - gap)) / 2;
     let (start_left_x, gear_x) = (sc(GEAR_X.0), -1000); // no gear any more
-    let lead_end = sc(6) + (lead + i32::from(sl)) * (bw + gap);
+    let lead_end = sc(token::TASKBAR_EDGE_INSET) + (lead + i32::from(sl)) * (bw + gap);
     let left_min = if sl { lead_end } else { lead_end + sc(8) };
     let x0 = if sl || i18n::style::align_left() { left_min } else { centered }.min(right_limit).max(left_min); // clear of the lead buttons at the far left
     let start_x = if sl { start_left_x } else { x0 };
@@ -1977,7 +1986,7 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return 0; // Start reaches all the way to the screen corner
     }
     // search and Task View at the far left (after Start when it is pinned to the corner)
-    let lead_x0 = sc(6) + if sl { l.bw + l.gap } else { 0 };
+    let lead_x0 = sc(token::TASKBAR_EDGE_INSET) + if sl { l.bw + l.gap } else { 0 };
     let ld = x - lead_x0;
     if ld >= 0 && ld < l.lead * (l.bw + l.gap) && ld % (l.bw + l.gap) < l.bw {
         return lead_keys()[(ld / (l.bw + l.gap)) as usize];
@@ -1989,7 +1998,7 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return CLOCK;
     }
     if x >= l.power.0 {
-        return power_keys().get(((x - l.power.0) / sc(32)) as usize).copied().unwrap_or(NONE);
+        return power_keys().get(((x - l.power.0) / sc(token::TASKBAR_POWER_SLOT)) as usize).copied().unwrap_or(NONE);
     }
     if x >= l.sys.0 {
         let d = x - l.sys.0;
@@ -2000,7 +2009,7 @@ unsafe fn hit(hwnd: HWND, x: i32, y: i32) -> i32 {
         return NONE; // a widget is text only
     }
     if x >= l.apps.0 {
-        return TAPP + (x - l.apps.0) / sc(24);
+        return TAPP + (x - l.apps.0) / sc(token::TASKBAR_TRAY_SLOT);
     }
     let n = BTNS.with_borrow(|b| b.len()) as i32 - i32::from(sl);
     let (d, i) = (x - l.x0, (x - l.x0) / (l.bw + l.gap));
@@ -2512,8 +2521,8 @@ unsafe fn clock_texts_of(locale: u32) -> (String, String) {
 
 /// The side bar: the same layout as the bottom one, run along the height (top to bottom: gear, search, Start, pins and windows,
 /// tray, system, clock), icons only.
-unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
-    let [f_txt, f_small, f_glyph, f_bold] = fonts;
+unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 5]) {
+    let [f_txt, f_small, f_glyph, f_bold, f_lead] = fonts;
     let l = layout(cr.bottom);
     let fg = GetForegroundWindow();
     let (lft, rgt) = (sc(6), cr.right - sc(6));
@@ -2523,7 +2532,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     let active_bg = mix(pal().active, pal().accent, 0.12);
     let cell = |y: i32, len: i32| RECT { left: lft, top: y, right: rgt, bottom: y + len };
 
-    paint_lead(dc, &l, hot, f_glyph, cell);
+    paint_lead(dc, &l, hot, f_lead, cell);
 
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().enumerate() {
@@ -2534,13 +2543,13 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), fill_diam(token::RADIUS_CONTROL));
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), fill_diam(token::RADIUS_CONTROL));
             }
             if i == 0 {
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
+                let t = ((icon_sc(token::TASKBAR_START_TILE) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
                 let g = sc(1).max(1);
                 let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
                 for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
@@ -2562,17 +2571,17 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
             if !b.wins.is_empty() {
                 // the running-app pill stands on the edge facing the screen's border
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let pl = sc(6) + (sc(12) as f32 * ta) as i32;
+                let pl = sc(token::TASKBAR_INDICATOR_W) + (sc(token::TASKBAR_INDICATOR_W_ACTIVE - token::TASKBAR_INDICATOR_W) as f32 * ta) as i32;
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
                 let px = if left { sc(1) } else { cr.right - sc(4) };
-                fill(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(3), bottom: mid + pl / 2 }, col, sc(3));
+                fill(dc, RECT { left: px, top: mid - pl / 2, right: px + sc(token::TASKBAR_INDICATOR_H), bottom: mid + pl / 2 }, col, sc(token::TASKBAR_INDICATOR_H));
             }
         }
     });
 
     fill(dc, RECT { left: cx - sc(9), top: l.apps.0 - sc(5), right: cx + sc(9), bottom: l.apps.0 - sc(5) + 1 }, pal().line, 0);
 
-    glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
+    glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(token::TASKBAR_TRAY_SLOT)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     let turn = ease(hv(TF_KEY, IsWindowVisible(TRAYFLY.get()) != 0));
     chevron(dc, cx, l.apps.0 + sc(12), icon_sc(5), if left { 90.0 } else { 270.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     SelectObject(dc, f_txt);
@@ -2580,21 +2589,21 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     TAPPS.with_borrow(|t| {
         for (k, &ix) in bar.iter().enumerate() {
             let (i, ti) = (k + 1, &t[ix]);
-            let y = l.apps.0 + i as i32 * sc(24);
-            glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(24)), pal().bg, pal().hover, sc(8));
+            let y = l.apps.0 + i as i32 * sc(token::TASKBAR_TRAY_SLOT);
+            glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(y, sc(token::TASKBAR_TRAY_SLOT)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
             if !ti.icon.is_null() {
-                let size = icon_sc(16);
-                DrawIconEx(dc, cx - size / 2, y + (sc(24) - size) / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                let size = icon_sc(token::TASKBAR_TRAY_ICON);
+                DrawIconEx(dc, cx - size / 2, y + (sc(token::TASKBAR_TRAY_SLOT) - size) / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });
 
-    paint_power(dc, &l, hot, f_glyph, cell);
-    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
+    paint_power(dc, &l, hot, f_lead, cell);
+    glow(dc, LANG, hot == LANG, cell(l.sys.0, sc(SYS_LANG)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     let grp = cell(l.sys.0 + sc(SYS_LANG + 2), l.sys.1 - l.sys.0 - sc(SYS_LANG + 2));
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), fill_diam(token::RADIUS_CONTROL));
     }
     text(dc, &lang_name(), cell(l.sys.0, sc(SYS_LANG)), pal().text, DT_CENTER);
     let y0 = l.sys.0 + sc(SYS_LANG);
@@ -2619,7 +2628,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
     }
 
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     let (tm, dt) = clock_texts();
     let mid = (cb.top + cb.bottom) / 2;
     SelectObject(dc, f_bold);
@@ -2630,7 +2639,7 @@ unsafe fn paint_vert(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
 
 thread_local! {
     static BG: Cell<(HDC, HBITMAP, u64)> = const { Cell::new((null_mut(), null_mut(), 0)) }; // cached background layer and its key
-    static FONTS: Cell<([HFONT; 4], u64)> = const { Cell::new(([null_mut(); 4], 0)) };
+    static FONTS: Cell<([HFONT; 5], u64)> = const { Cell::new(([null_mut(); 5], 0)) };
 }
 
 fn key_of(v: impl std::hash::Hash) -> u64 {
@@ -2687,8 +2696,8 @@ fn bar_fonts_key(scale: f32, ui: &str, icon: &str, icon_size: u8) -> u64 {
     key_of((scale.to_bits(), ui, icon, icon_size))
 }
 
-/// The bar's four fonts, made again only when the scale, icon size or style's faces change.
-unsafe fn bar_fonts() -> [HFONT; 4] {
+/// The bar's fonts (text, small, system glyph, bold, lead glyph), made again only when the scale, icon size or faces change.
+unsafe fn bar_fonts() -> [HFONT; 5] {
     let icon_size = i18n::style::icon_size();
     let pct = match opt(Opt::FontPct) { 0 => 100, p => p as i32 }; // text only (#240)
     let key = bar_fonts_key(SCALE.get(), ui_face(), winrust_common::style::icon_face(), icon_size) ^ pct as u64;
@@ -2701,8 +2710,9 @@ unsafe fn bar_fonts() -> [HFONT; 4] {
     });
     let (face, gface) = (wide(ui_face()), wide(winrust_common::style::icon_face()));
     let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-    let icon_px = (16.0 * icon_size as f32 / 100.0).round() as i32;
-    let fonts = [font(&face, 13 * pct / 100, 400), font(&face, 12 * pct / 100, 400), font(&gface, icon_px, 400), font(&face, 13 * pct / 100, 600)];
+    let glyph = |base: i32| (base as f32 * icon_size as f32 / 100.0).round() as i32;
+    let cap = token::FONT_CAPTION * pct / 100;
+    let fonts = [font(&face, cap, 400), font(&face, cap, 400), font(&gface, glyph(token::TASKBAR_GLYPH), 400), font(&face, cap, 600), font(&gface, glyph(token::TASKBAR_LEAD_GLYPH), 400)];
     FONTS.set((fonts, key));
     fonts
 }
@@ -2719,24 +2729,24 @@ unsafe fn paint(hwnd: HWND) {
     // the background (gradient, facets, hairlines) is the same every frame: drawn once per size / style, then copied
     BitBlt(dc, 0, 0, cr.right, h, bg_layer(wdc, cr), 0, 0, SRCCOPY);
     SetBkMode(dc, TRANSPARENT as i32);
-    let [f_txt, f_small, f_glyph, f_bold] = bar_fonts();
+    let [f_txt, f_small, f_glyph, f_bold, f_lead] = bar_fonts();
     let of = SelectObject(dc, f_txt);
 
     'horiz: {
 
     if vert() {
-        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold]);
+        paint_vert(dc, cr, [f_txt, f_small, f_glyph, f_bold, f_lead]);
         break 'horiz;
     }
     let l = layout(cr.right);
     let fg = GetForegroundWindow();
-    let (top, bot) = (sc(4), h - sc(4));
+    let (top, bot) = (sc(token::TASKBAR_PAD_Y), h - sc(token::TASKBAR_PAD_Y));
     let mid = (top + bot) / 2;
     let cell = |x: i32, w: i32| RECT { left: x, top, right: x + w, bottom: bot };
     let hot = HOT.get();
     let active_bg = mix(pal().active, pal().accent, 0.12); // the focused app's button: a hint of the accent, not plain grey
 
-    paint_lead(dc, &l, hot, f_glyph, cell);
+    paint_lead(dc, &l, hot, f_lead, cell);
 
     // Start, pinned apps, open windows (center)
     BTNS.with_borrow(|btns| {
@@ -2747,14 +2757,14 @@ unsafe fn paint(hwnd: HWND) {
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w))); // flashing: lit until it is activated
             let (th, ta, tp) = (hv(i as i32, hot == i as i32), hv(2000 + i as i32, act), press_t(i as i32));
             if th > 0.01 || ta > 0.01 || tp > 0.0 {
-                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), sc(8));
+                fill(dc, r, mix(mix(mix(pal().bg, pal().hover, th), active_bg, ta), pal().accent, 0.5 * tp), fill_diam(token::RADIUS_CONTROL));
             }
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), fill_diam(token::RADIUS_CONTROL));
             }
             if i == 0 {
                 // Windows logo in four tiles, lit from the top left; grows a little on hover, squeezes on click
-                let t = ((icon_sc(8) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
+                let t = ((icon_sc(token::TASKBAR_START_TILE) as f32) * (1.0 + 0.12 * th) * (1.0 - 0.2 * tp)) as i32;
                 let (g, cx) = (sc(1).max(1), (r.left + r.right) / 2);
                 let tint = [mix(pal().accent, pal().text, 0.35), mix(pal().accent, pal().text, 0.15), mix(pal().accent, pal().text, 0.15), pal().accent];
                 for (k, (dx, dy)) in [(-1, -1), (0, -1), (-1, 0), (0, 0)].into_iter().enumerate() {
@@ -2776,13 +2786,13 @@ unsafe fn paint(hwnd: HWND) {
             }
             if !b.wins.is_empty() {
                 let min = b.wins.iter().all(|&w| IsIconic(w) != 0);
-                let pw = sc(6) + (sc(12) as f32 * ta) as i32; // the running-app pill stretches when its window is active
+                let pw = sc(token::TASKBAR_INDICATOR_W) + (sc(token::TASKBAR_INDICATOR_W_ACTIVE - token::TASKBAR_INDICATOR_W) as f32 * ta) as i32; // the running-app pill stretches when its window is active
                 let py = bot - sc(4);
                 let col = if act || att { pal().accent } else if min { mix(pal().dim, pal().bg, 0.45) } else { pal().dim };
-                fill(dc, RECT { left: x + (l.bw - pw) / 2, top: py, right: x + (l.bw + pw) / 2, bottom: py + sc(3) }, col, sc(3));
+                fill(dc, RECT { left: x + (l.bw - pw) / 2, top: py, right: x + (l.bw + pw) / 2, bottom: py + sc(token::TASKBAR_INDICATOR_H) }, col, sc(token::TASKBAR_INDICATOR_H));
                 if b.wins.len() > 1 {
                     // a second, shorter pill: more than one window behind this button
-                    fill(dc, RECT { left: x + (l.bw + pw) / 2 + sc(2), top: py, right: x + (l.bw + pw) / 2 + sc(5), bottom: py + sc(3) }, col, sc(3));
+                    fill(dc, RECT { left: x + (l.bw + pw) / 2 + sc(2), top: py, right: x + (l.bw + pw) / 2 + sc(5), bottom: py + sc(token::TASKBAR_INDICATOR_H) }, col, sc(token::TASKBAR_INDICATOR_H));
                 }
             }
         }
@@ -2792,34 +2802,34 @@ unsafe fn paint(hwnd: HWND) {
     fill(dc, RECT { left: l.apps.0 - sc(5), top: mid - sc(9), right: l.apps.0 - sc(5) + 1, bottom: mid + sc(9) }, pal().line, 0);
 
     // tray apps
-    glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(24)), pal().bg, pal().hover, sc(8));
+    glow(dc, TAPP, hot == TAPP, cell(l.apps.0, sc(token::TASKBAR_TRAY_SLOT)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     SelectObject(dc, f_glyph);
     let open_tf = IsWindowVisible(TRAYFLY.get()) != 0;
     let turn = ease(hv(TF_KEY, open_tf)); // the chevron turns over as the flyout opens, and back
-    let cc = cell(l.apps.0, sc(24));
+    let cc = cell(l.apps.0, sc(token::TASKBAR_TRAY_SLOT));
     chevron(dc, (cc.left + cc.right) / 2, mid, icon_sc(5), if at_top() { 180.0 } else { 0.0 } + 180.0 * turn, mix(pal().text, pal().accent, turn));
     SelectObject(dc, f_txt);
     let bar = bar_idx();
     TAPPS.with_borrow(|t| {
         for (k, &ix) in bar.iter().enumerate() {
             let (i, ti) = (k + 1, &t[ix]);
-            let x = l.apps.0 + i as i32 * sc(24);
-            glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(24)), pal().bg, pal().hover, sc(8));
+            let x = l.apps.0 + i as i32 * sc(token::TASKBAR_TRAY_SLOT);
+            glow(dc, TAPP + i as i32, hot == TAPP + i as i32, cell(x, sc(token::TASKBAR_TRAY_SLOT)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
             if !ti.icon.is_null() {
-                let size = icon_sc(16);
-                DrawIconEx(dc, x + (sc(24) - size) / 2, mid - size / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
+                let size = icon_sc(token::TASKBAR_TRAY_ICON);
+                DrawIconEx(dc, x + (sc(token::TASKBAR_TRAY_SLOT) - size) / 2, mid - size / 2, ti.icon, size, size, 0, null_mut(), DI_NORMAL);
             }
         }
     });
 
     // system group: language on its own, then one pill for wifi + volume + battery (like Windows 11: they open one panel)
-    paint_power(dc, &l, hot, f_glyph, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
+    paint_power(dc, &l, hot, f_lead, |s, len| RECT { left: s, top, right: s + len, bottom: bot });
     let tb = RECT { left: l.sys.0, top, right: l.sys.1, bottom: bot };
-    glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, sc(8));
+    glow(dc, LANG, hot == LANG, cell(tb.left, sc(SYS_LANG)), pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     let grp = RECT { left: tb.left + sc(SYS_LANG + 2), top, right: tb.right, bottom: bot };
     let (tg, pg) = (hv(SYS_GRP, matches!(hot, WIFI_I | VOL_I | BAT_I) || fly::is_open(fly::Kind::Quick)), press_t(WIFI_I).max(press_t(VOL_I)).max(press_t(BAT_I)));
     if tg > 0.01 || pg > 0.0 {
-        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), sc(8));
+        fill(dc, grp, mix(mix(pal().bg, pal().hover, tg), pal().accent, 0.5 * pg), fill_diam(token::RADIUS_CONTROL));
     }
     let x = tb.left + sc(SYS_LANG);
     text(dc, &lang_name(), cell(tb.left, sc(SYS_LANG)), pal().text, DT_CENTER);
@@ -2846,7 +2856,7 @@ unsafe fn paint(hwnd: HWND) {
 
     // time (semibold) over the date (dimmed); the cell is as wide as the wider line, so both get the same air
     let cb = cell(l.clock.0, l.clock.1 - l.clock.0);
-    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, sc(8));
+    glow(dc, CLOCK, hot == CLOCK || fly::is_open(fly::Kind::Cal), cb, pal().bg, pal().hover, fill_diam(token::RADIUS_CONTROL));
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
     text(dc, &tm, RECT { left: cb.left, top: cb.top, right: cb.right, bottom: mid + sc(1) }, pal().text, DT_CENTER);
@@ -3599,12 +3609,12 @@ unsafe fn min_rect(info: *mut ShellHookInfo, bar: HWND) {
         None => (l.x0 + l.apps.0) / 2, // no button (yet): the middle of the bar
     };
     if vert() {
-        let left = bar_x() + sc(4);
-        (*info).rc = RECT { left, top: x, right: left + bar_h() - sc(8), bottom: x + l.bw };
+        let left = bar_x() + sc(token::TASKBAR_PAD_Y);
+        (*info).rc = RECT { left, top: x, right: left + bar_h() - sc(2 * token::TASKBAR_PAD_Y), bottom: x + l.bw };
         return;
     }
-    let (top, x) = (bar_top() + sc(4), x + bar_x_w().0);
-    (*info).rc = RECT { left: x, top, right: x + l.bw, bottom: top + bar_h() - sc(8) };
+    let (top, x) = (bar_top() + sc(token::TASKBAR_PAD_Y), x + bar_x_w().0);
+    (*info).rc = RECT { left: x, top, right: x + l.bw, bottom: top + bar_h() - sc(2 * token::TASKBAR_PAD_Y) };
 }
 
 /// Screen x of the middle of a bar element, for its tooltip and menus.
@@ -3615,12 +3625,12 @@ unsafe fn tip_cx(l: &Layout, h: i32) -> i32 {
         SEARCH | TASKVIEW => l.lead_pos(h).unwrap_or(l.x0) + l.bw / 2,
         CLOCK => (l.clock.0 + l.clock.1) / 2,
         SHOWDESK => l.clock.1 + sc(3),
-        POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(32) + sc(16),
+        POW_R | POW_S | KEYB => l.power.0 + power_keys().iter().position(|&k| k == h).unwrap_or(0) as i32 * sc(token::TASKBAR_POWER_SLOT) + sc(token::TASKBAR_POWER_SLOT / 2),
         LANG => l.sys.0 + sc(21),
         WIFI_I => l.sys.0 + sc(58),
         VOL_I => l.sys.0 + sc(90),
         BAT_I => l.sys.0 + sc(130),
-        t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(24) + sc(12),
+        t if (TAPP..TAPP + 100).contains(&t) => l.apps.0 + (t - TAPP) * sc(token::TASKBAR_TRAY_SLOT) + sc(token::TASKBAR_TRAY_SLOT / 2),
         i => l.btn_pos(i) + l.bw / 2,
     }
 }
@@ -4085,7 +4095,7 @@ mod tests {
         const LOCALES: [(u32, &str); 5] = [(0x0409, "en-US"), (0x0419, "ru-RU"), (0x0411, "ja-JP"), (0x0416, "pt-BR"), (0x0804, "zh-CN")];
         unsafe {
             SCALE.set(2.0); // the 200 % case, the tightest one: everything else scales with it
-            let [_, f_date, _, f_time] = bar_fonts(); // the fonts the bar paints the clock with
+            let [_, f_date, _, f_time, _] = bar_fonts(); // the fonts the bar paints the clock with
             let dc = CreateCompatibleDC(null_mut());
             for (locale, name) in LOCALES {
                 let (tm, dt) = clock_texts_of(locale);

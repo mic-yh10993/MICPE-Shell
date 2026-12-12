@@ -391,7 +391,7 @@ try {
 $progDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AAA Tools'
 New-Item -ItemType Directory -Force $progDir | Out-Null
 $ws = New-Object -ComObject WScript.Shell
-foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Registry Editor', "$env:SystemRoot\regedit.exe"))) {
+foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Registry Editor', "$env:SystemRoot\regedit.exe"), @('文件资源管理器', "$env:SystemRoot\System32\cmd.exe"), @('设置', "$env:SystemRoot\System32\cmd.exe"))) {
   $lnk = $ws.CreateShortcut((Join-Path $progDir ($spec[0] + '.lnk')))
   $lnk.TargetPath = $spec[1]
   $lnk.Save()
@@ -414,6 +414,13 @@ Shot-App $shell @('--component','taskbar','--preview','start-folder') 'topbar_fl
 Shot-App $shell @('--component','taskbar','--preview','start-tab') 'topbar_fly' 'start-tab.png'
 Shot-App $shell @('--component','taskbar','--preview','start-tabs') 'topbar_fly' 'start-tabs.png'
 Shot-App $shell @('--component','taskbar','--preview','quick') 'topbar_fly' 'quick.png'
+# Dark Win11 surfaces: same components with the dark style selected, then restore the light default
+Set-Content (Join-Path $cfg 'style.txt') 'normal'
+Shot-App $shell @('--component','taskbar') 'topbar' 'dark-taskbar.png'
+Shot-App $shell @('--component','taskbar','--preview','start') 'topbar_fly' 'dark-start.png'
+Shot-App $shell @('--component','taskbar','--preview','quick') 'topbar_fly' 'dark-quick.png'
+Shot-App $shell @('--component','explorer') 'RustExplorer' 'dark-explorer.png' $true
+Set-Content (Join-Path $cfg 'style.txt') 'road'
 Shot-App $shell @('--component','taskmgr') 'NativeWindowsGuiWindow' 'taskmgr.png' $true
 
 Get-ChildItem $shots | ForEach-Object { Write-Host "$($_.Name)`t$($_.Length) bytes" }

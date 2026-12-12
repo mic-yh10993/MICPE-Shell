@@ -1821,14 +1821,9 @@ fn toggle_view(h: HWND) {
     reload(h);
 }
 
-/// Address box in search mode ("? terms").
+/// The independent search box takes the edit box (ui.rs); "? terms" typed in the address pill still works.
 fn search_focus() {
-    let edit = ST.with_borrow(|st| st.edit);
-    unsafe {
-        SetWindowTextW(edit, w("? ").as_ptr());
-        SetFocus(edit);
-    }
-    put(edit, EM_SETSEL, 2, 2);
+    unsafe { ui::focus_search() };
 }
 
 /// Wallpaper for the desktop window.
@@ -3347,11 +3342,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                                 if i >= 0 { put(list, LVM_EDITLABELW, i as usize, 0); }
                                 return 0; // a reload would close the box
                             }
-                            0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: address bar in search mode
-                            0x73 | 0x4C if vk == 0x73 || ctrl => { // F4 / Ctrl+L: address bar
-                                let edit = ST.with_borrow(|st| st.edit);
-                                SetFocus(edit);
-                                put(edit, EM_SETSEL, 0, -1);
+                            0x46 if ctrl => { search_focus(); return 0; } // Ctrl+F: the search box
+                            0x73 | 0x4C if vk == 0x73 || ctrl => { // F4 / Ctrl+L: address bar (takes the edit box back from search)
+                                unsafe { ui::focus_address(&cur_dir()) };
                                 return 0;
                             }
                             0x5D if !paths.is_empty() => item_menu(h, &dir, &paths),
@@ -3452,11 +3445,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32) as usize;
                     let p = PathBuf::from(String::from_utf16_lossy(&buf[..n]).trim().trim_matches('"'));
                     let text = String::from_utf16_lossy(&buf[..n]);
-                    if let Some(q) = text.trim().strip_prefix('?') {
-                        if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the bar
+                    if ui::edit_is_search() {
+                        let q = text.trim().strip_prefix('?').unwrap_or(text.trim()).trim();
+                        if !q.is_empty() { search(h, q); SetFocus(list); return 0; } // keep the query in the search box
+                    } else if let Some(q) = text.trim().strip_prefix('?') {
+                        if !q.trim().is_empty() { search(h, q.trim()); SetFocus(list); return 0; } // keep the query in the search box
                     } else if p.is_dir() { load(h, p); }
                 }
-                SetWindowTextW(edit, w(&cur_dir().to_string_lossy()).as_ptr()); // also undoes a bad path / Esc
+                if !ui::edit_is_search() {
+                    SetWindowTextW(edit, w(&cur_dir().to_string_lossy()).as_ptr()); // also undoes a bad path / Esc
+                }
                 SetFocus(list);
                 0
             }

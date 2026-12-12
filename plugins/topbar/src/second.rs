@@ -53,7 +53,8 @@ pub unsafe fn others() -> Vec<[i32; 4]> {
 }
 
 fn height() -> i32 {
-    if vert() { sc(BAR_H) } else { bar_h() }
+    // always a horizontal strip: the Win11 height (plus the chosen size), even when the main bar is vertical
+    if vert() { sc(BAR_H + bar_delta()) } else { bar_h() }
 }
 
 /// The bar's rectangle on a monitor.
@@ -148,7 +149,8 @@ fn clock_w() -> i32 {
 
 unsafe fn geometry(width: i32) -> (i32, i32, i32) {
     let n = BTNS.with_borrow(|b| b.len()) as i32;
-    let (x0, bw) = row(width, n, sc(4), sc(44), clock_w(), i18n::style::align_left());
+    // button width matches its height: bar height less the 4 px above and below (40 at the Win11 height)
+    let (x0, bw) = row(width, n, sc(token::TASKBAR_BTN_GAP), height() - sc(2 * token::TASKBAR_PAD_Y), clock_w(), i18n::style::align_left());
     (x0, bw, n)
 }
 
@@ -160,7 +162,7 @@ unsafe fn hit(w: HWND, x: i32) -> i32 {
         return CLOCK;
     }
     let (x0, bw, n) = geometry(r.right);
-    let (d, step) = (x - x0, bw + sc(4));
+    let (d, step) = (x - x0, bw + sc(token::TASKBAR_BTN_GAP));
     if d < 0 || d % step >= bw || d / step >= n { NONE } else { d / step }
 }
 
@@ -172,32 +174,32 @@ unsafe fn paint(hwnd: HWND) {
     let (dc, bmp) = (CreateCompatibleDC(wdc), CreateCompatibleBitmap(wdc, cr.right, cr.bottom));
     let old = SelectObject(dc, bmp);
     SetBkMode(dc, TRANSPARENT as i32);
-    let [f_txt, f_small, _, f_bold] = bar_fonts();
+    let [f_txt, f_small, _, f_bold, _] = bar_fonts();
     let of = SelectObject(dc, f_txt);
     fill(dc, cr, pal().bg, 0);
     let edge = if at_top() { cr.bottom - 1 } else { 0 };
     fill(dc, RECT { left: 0, top: edge, right: cr.right, bottom: edge + 1 }, pal().line, 0);
 
-    let (top, bot) = (sc(4), cr.bottom - sc(4));
+    let (top, bot) = (sc(token::TASKBAR_PAD_Y), cr.bottom - sc(token::TASKBAR_PAD_Y));
     let mid = (top + bot) / 2;
     let hot = if HOT.get().0 == hwnd { HOT.get().1 } else { NONE };
     let fg = GetForegroundWindow();
     let (x0, bw, _) = geometry(cr.right);
     BTNS.with_borrow(|btns| {
         for (i, b) in btns.iter().enumerate() {
-            let x = x0 + i as i32 * (bw + sc(4));
+            let x = x0 + i as i32 * (bw + sc(token::TASKBAR_BTN_GAP));
             let r = RECT { left: x, top, right: x + bw, bottom: bot };
             let act = b.wins.contains(&fg);
             let att = !act && FLASH.with_borrow(|f| b.wins.iter().any(|w| f.contains(w)));
             if att {
-                fill(dc, r, mix(pal().bg, pal().accent, 0.4), sc(8));
+                fill(dc, r, mix(pal().bg, pal().accent, 0.4), fill_diam(token::RADIUS_CONTROL));
             } else if act {
-                fill(dc, r, mix(pal().active, pal().accent, 0.12), sc(8));
+                fill(dc, r, mix(pal().active, pal().accent, 0.12), fill_diam(token::RADIUS_CONTROL));
             } else if hot == i as i32 {
-                fill(dc, r, pal().hover, sc(8));
+                fill(dc, r, pal().hover, fill_diam(token::RADIUS_CONTROL));
             }
             if i == 0 {
-                let (t, g, cx) = (sc(8), sc(1).max(1), (r.left + r.right) / 2);
+                let (t, g, cx) = (icon_sc(token::TASKBAR_START_TILE), sc(1).max(1), (r.left + r.right) / 2);
                 for (dx, dy) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
                     let (px, py) = (cx + if dx < 0 { -t - g } else { g }, mid + if dy < 0 { -t - g } else { g });
                     fill(dc, RECT { left: px, top: py, right: px + t, bottom: py + t }, pal().accent, sc(3));
@@ -214,15 +216,15 @@ unsafe fn paint(hwnd: HWND) {
                 DrawIconEx(dc, x + (bw - isz) / 2, mid - isz / 2 - sc(2), ic, isz, isz, 0, null_mut(), DI_NORMAL);
             }
             if !b.wins.is_empty() {
-                let pw = if act { sc(18) } else { sc(6) };
-                fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(1) }, if act || att { pal().accent } else { pal().dim }, sc(3));
+                let pw = if act { sc(token::TASKBAR_INDICATOR_W_ACTIVE) } else { sc(token::TASKBAR_INDICATOR_W) };
+                fill(dc, RECT { left: x + (bw - pw) / 2, top: bot - sc(4), right: x + (bw + pw) / 2, bottom: bot - sc(4) + sc(token::TASKBAR_INDICATOR_H) }, if act || att { pal().accent } else { pal().dim }, sc(token::TASKBAR_INDICATOR_H));
             }
         }
     });
 
     let cb = RECT { left: cr.right - clock_w(), top, right: cr.right - sc(6), bottom: bot };
     if hot == CLOCK {
-        fill(dc, cb, pal().hover, sc(8));
+        fill(dc, cb, pal().hover, fill_diam(token::RADIUS_CONTROL));
     }
     let (tm, dt) = clock_texts();
     SelectObject(dc, f_bold);
@@ -304,17 +306,17 @@ mod tests {
     #[test]
     fn strip_at_the_monitors_edge() {
         let m = [1920, -200, 3840, 880]; // right of the primary, higher up
-        assert_eq!(bar_rect(m, 40, false), [1920, 840, 3840, 880]);
-        assert_eq!(bar_rect(m, 40, true), [1920, -200, 3840, -160]);
-        assert_eq!(work(m, 40, false), [1920, -200, 3840, 840]);
+        assert_eq!(bar_rect(m, 48, false), [1920, 832, 3840, 880]);
+        assert_eq!(bar_rect(m, 48, true), [1920, -200, 3840, -152]);
+        assert_eq!(work(m, 48, false), [1920, -200, 3840, 832]);
         assert_eq!(work(m, 0, true), m); // auto-hide reserves nothing
     }
 
     #[test]
     fn buttons_centered_and_shrinking() {
-        assert_eq!(row(1000, 3, 4, 44, 96, false), (430, 44));
-        assert_eq!(row(1000, 3, 4, 44, 96, true), (4, 44));
-        let (x0, bw) = row(1000, 40, 4, 44, 96, false);
-        assert!(bw < 44 && x0 >= 96 && x0 + 40 * (bw + 4) <= 1000 - 96 + 4);
+        assert_eq!(row(1000, 3, 4, 40, 96, false), (436, 40)); // 40 wide, as on the primary bar
+        assert_eq!(row(1000, 3, 4, 40, 96, true), (4, 40));
+        let (x0, bw) = row(1000, 40, 4, 40, 96, false);
+        assert!(bw < 40 && x0 >= 96 && x0 + 40 * (bw + 4) <= 1000 - 96 + 4);
     }
 }

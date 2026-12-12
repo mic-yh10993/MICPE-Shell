@@ -273,7 +273,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
 pub const PALS: [Pal; 8] = [
     // normal: Windows 11 dark (the dark half of the MICPE default pair)
-    Pal { bg: rgb(32, 32, 32), line: rgb(56, 56, 56), hover: rgb(45, 45, 45), active: rgb(56, 56, 56), accent: rgb(76, 194, 255), text: rgb(255, 255, 255), dim: rgb(180, 180, 180) },
+    Pal { bg: token::BG_DARK, line: rgb(56, 56, 56), hover: rgb(45, 45, 45), active: rgb(56, 56, 56), accent: rgb(76, 194, 255), text: rgb(255, 255, 255), dim: rgb(180, 180, 180) },
     // terminal: green on black
     Pal { bg: rgb(8, 11, 9), line: rgb(30, 48, 35), hover: rgb(16, 28, 20), active: rgb(22, 38, 27), accent: rgb(74, 222, 128), text: rgb(204, 232, 212), dim: rgb(98, 132, 108) },
     // dock: midnight ink with indigo
@@ -281,7 +281,7 @@ pub const PALS: [Pal; 8] = [
     // tiling: dark with amber
     Pal { bg: rgb(16, 17, 20), line: rgb(38, 40, 46), hover: rgb(27, 29, 34), active: rgb(35, 37, 43), accent: rgb(245, 182, 82), text: rgb(224, 226, 231), dim: rgb(120, 125, 138) },
     // white road: Windows 11 light — the MICPE default look (white surfaces, Win11 blue accent)
-    Pal { bg: rgb(243, 243, 243), line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(224, 224, 224), accent: rgb(0, 103, 192), text: rgb(27, 27, 27), dim: rgb(95, 95, 95) },
+    Pal { bg: token::BG_LIGHT, line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(224, 224, 224), accent: rgb(0, 103, 192), text: rgb(27, 27, 27), dim: rgb(95, 95, 95) },
     // ruby: deep garnet surfaces, a bright ruby accent, warm rose-white text
     Pal { bg: rgb(26, 7, 13), line: rgb(72, 22, 36), hover: rgb(46, 13, 24), active: rgb(60, 17, 31), accent: rgb(232, 52, 84), text: rgb(252, 238, 241), dim: rgb(178, 126, 139) },
     // win98: button-face grey, navy title colour
@@ -303,14 +303,28 @@ pub mod token {
     pub const SPACE_XXL: i32 = 32;
     /// Window and large-card corner radius.
     pub const RADIUS_WINDOW: i32 = 8;
-    /// Flyout panel corner radius.
+    /// Flyout panel / overlay corner radius.
     pub const RADIUS_PANEL: i32 = 8;
     /// Card / tile corner radius.
     pub const RADIUS_CARD: i32 = 8;
     /// Button, input and list-item corner radius.
     pub const RADIUS_CONTROL: i32 = 4;
+    /// The `fill` helpers (topbar, explorer) take a corner *diameter*, while every `RADIUS_*`
+    /// token above is a radius: convert through here, never pass a radius token to `fill`
+    /// directly (that halves the corner) and never double one by hand at the call site.
+    pub const fn fill_diameter(radius: i32) -> i32 {
+        radius * 2
+    }
+    /// WinUI type ramp (logical px): caption / body / subtitle / title.
+    pub const FONT_CAPTION: i32 = 12;
+    pub const FONT_BODY: i32 = 14;
+    pub const FONT_SUBTITLE: i32 = 20;
+    pub const FONT_TITLE: i32 = 28;
+    /// Win11 surface backgrounds (COLORREF): light #F3F3F3, dark #202020.
+    pub const BG_LIGHT: u32 = super::rgb(243, 243, 243);
+    pub const BG_DARK: u32 = super::rgb(32, 32, 32);
     /// Navigation row height.
-    pub const ROW_NAV: i32 = 36;
+    pub const ROW_NAV: i32 = 40;
     /// Settings / list row height.
     pub const ROW_LIST: i32 = 40;
     /// Command-bar height.
@@ -319,6 +333,60 @@ pub mod token {
     pub const PAD_CONTENT: i32 = 16;
     /// Compact content padding.
     pub const PAD_COMPACT: i32 = 8;
+    // --- taskbar (Win11: 48 high, 40x40 buttons with 4 px above/below, 24 px app icons) ---
+    pub const TASKBAR_H: i32 = 48;
+    /// Button width and height (TASKBAR_H - 2 * TASKBAR_PAD_Y).
+    pub const TASKBAR_BTN: i32 = 40;
+    pub const TASKBAR_BTN_GAP: i32 = 4;
+    /// Air above and below a taskbar button.
+    pub const TASKBAR_PAD_Y: i32 = 4;
+    /// App / Start / Search / Task View icon size at icon_size 100 %.
+    pub const TASKBAR_ICON: i32 = 24;
+    /// Glyph-font size for the lead buttons (Search, Task View, touch keyboard).
+    pub const TASKBAR_LEAD_GLYPH: i32 = 20;
+    /// Glyph-font size for the system group (wifi / volume / battery).
+    pub const TASKBAR_GLYPH: i32 = 16;
+    /// One tray slot (chevron or a kept tray icon) and the icon drawn in it.
+    pub const TASKBAR_TRAY_SLOT: i32 = 24;
+    pub const TASKBAR_TRAY_ICON: i32 = 16;
+    /// Running-app indicator pill: resting / active width and height.
+    pub const TASKBAR_INDICATOR_W: i32 = 6;
+    pub const TASKBAR_INDICATOR_W_ACTIVE: i32 = 18;
+    pub const TASKBAR_INDICATOR_H: i32 = 3;
+    /// One tile of the four-tile Start logo (the whole logo is 2 tiles + a 2 px cross gap).
+    pub const TASKBAR_START_TILE: i32 = 9;
+    /// Inset of the first lead button / the show-desktop strip at the bar's ends.
+    pub const TASKBAR_EDGE_INSET: i32 = 6;
+    /// Width of a vertical (side) bar: wider than TASKBAR_H so the clock and language fit.
+    pub const TASKBAR_VERT_W: i32 = 60;
+    /// One power / touch-keyboard slot next to the clock.
+    pub const TASKBAR_POWER_SLOT: i32 = 32;
+    /// Air on each side of the clock block, and its minimum width.
+    pub const TASKBAR_CLOCK_PAD: i32 = 10;
+    pub const TASKBAR_CLOCK_MIN_W: i32 = 72;
+    // --- Start menu ---
+    pub const START_W: i32 = 640;
+    pub const START_H: i32 = 660;
+    /// Side padding inside Start.
+    pub const START_PAD: i32 = 32;
+    /// One pinned-app tile (six across inside START_W) and its icon.
+    pub const START_APP_TILE: i32 = 96;
+    pub const START_APP_ICON: i32 = 32;
+    /// Search box height at the top of Start.
+    pub const START_SEARCH_H: i32 = 32;
+    // --- File Explorer ---
+    pub const EXPLORER_NAV_W: i32 = 240;
+    pub const EXPLORER_TAB_H: i32 = 40;
+    pub const EXPLORER_COMMAND_H: i32 = BAR_COMMAND;
+    pub const EXPLORER_ADDRESS_H: i32 = 32;
+    /// One details-view row.
+    pub const EXPLORER_ROW_H: i32 = 32;
+    // --- menus (context menu / flyout list) ---
+    pub const MENU_MIN_W: i32 = 200;
+    pub const MENU_ITEM_H: i32 = 36;
+    /// Padding between the menu edge and its items.
+    pub const MENU_PAD: i32 = 4;
+    pub const MENU_ICON: i32 = 16;
 }
 
 /// Tiered corner radius for the current style (0 in the square styles).
@@ -516,7 +584,7 @@ pub fn save_themes(t: &[Theme]) {
 pub fn reset_all() {
     set_side(Side::Bottom);
     set_bar_size(1);
-    set_icon_size(60);
+    set_icon_size(DEFAULT_ICON_SIZE);
     set_autohide(false);
     set_align_left(false);
     set_start_left(false);
@@ -703,10 +771,31 @@ mod tests {
     #[test]
     fn icon_size_accepts_menu_choices_only() {
         assert_eq!(valid_icon_size(50), Some(50));
-        assert_eq!(valid_icon_size(60), Some(60));
+        assert_eq!(valid_icon_size(60), Some(60)); // a stored choice is still honoured
         assert_eq!(valid_icon_size(100), Some(100));
         assert_eq!(valid_icon_size(55), None);
         assert_eq!(valid_icon_size(0), None);
+        // no file (or junk) means the Win11 size: 100 % of the 24 px taskbar icon
+        assert_eq!(DEFAULT_ICON_SIZE, 100);
+    }
+
+    #[test]
+    fn tokens_match_win11_geometry() {
+        // fill() takes a diameter, the radius tokens are radii
+        assert_eq!(token::fill_diameter(token::RADIUS_CONTROL), 8);
+        assert_eq!(token::fill_diameter(token::RADIUS_PANEL), 16);
+        assert_eq!(token::fill_diameter(0), 0);
+        // 48 bar = 40 button + 4 above + 4 below; the 24 icon centres in the button
+        assert_eq!(token::TASKBAR_H, token::TASKBAR_BTN + 2 * token::TASKBAR_PAD_Y);
+        assert_eq!((token::TASKBAR_BTN - token::TASKBAR_ICON) % 2, 0);
+        assert_eq!([token::FONT_CAPTION, token::FONT_BODY, token::FONT_SUBTITLE, token::FONT_TITLE], [12, 14, 20, 28]);
+        assert_eq!(token::BG_LIGHT, rgb(243, 243, 243)); // #F3F3F3
+        assert_eq!(token::BG_DARK, rgb(32, 32, 32)); // #202020
+        // Start: six pinned tiles fit inside the side padding
+        assert!(6 * token::START_APP_TILE <= token::START_W - 2 * token::START_PAD);
+        for v in [token::TASKBAR_H, token::TASKBAR_BTN, token::START_W, token::EXPLORER_NAV_W, token::MENU_ITEM_H] {
+            assert_eq!(v % 4, 0, "{v} off the 4 px grid");
+        }
     }
 }
 
@@ -740,18 +829,21 @@ fn icon_size_file() -> Option<PathBuf> {
     Some(crate::config_dir().join("icon-size.txt"))
 }
 
-static ICON_SIZE: AtomicU8 = AtomicU8::new(60);
+/// Icon size with no stored choice: 100 %, the Win11 24 px taskbar icon.
+pub const DEFAULT_ICON_SIZE: u8 = 100;
+
+static ICON_SIZE: AtomicU8 = AtomicU8::new(DEFAULT_ICON_SIZE);
 static ICON_SIZE_AT: AtomicU64 = AtomicU64::new(0);
 
 fn valid_icon_size(v: u8) -> Option<u8> {
     (50..=100).contains(&v).then_some(v).filter(|v| v % 10 == 0)
 }
 
-/// Icon size as a percentage of the original, 60 by default. Re-read once a second.
+/// Icon size as a percentage of the original, 100 by default (a stored choice is honoured). Re-read once a second.
 pub fn icon_size() -> u8 {
     if now_ms().saturating_sub(ICON_SIZE_AT.load(Relaxed)) > 1000 {
         let v = icon_size_file().and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(60);
+            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(DEFAULT_ICON_SIZE);
         ICON_SIZE.store(v, Relaxed);
         ICON_SIZE_AT.store(now_ms(), Relaxed);
     }
@@ -759,7 +851,7 @@ pub fn icon_size() -> u8 {
 }
 
 pub fn set_icon_size(v: u8) {
-    let v = valid_icon_size(v).unwrap_or(60);
+    let v = valid_icon_size(v).unwrap_or(DEFAULT_ICON_SIZE);
     ICON_SIZE.store(v, Relaxed);
     ICON_SIZE_AT.store(now_ms(), Relaxed);
     if let Some(f) = icon_size_file() {
