@@ -391,7 +391,10 @@ try {
 $progDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\AAA Tools'
 New-Item -ItemType Directory -Force $progDir | Out-Null
 $ws = New-Object -ComObject WScript.Shell
-foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Registry Editor', "$env:SystemRoot\regedit.exe"), @('文件资源管理器', "$env:SystemRoot\System32\cmd.exe"), @('设置', "$env:SystemRoot\System32\cmd.exe"))) {
+# Chinese shortcut names via code points: this script has no BOM, so literal CJK would be mangled by the runner's code page
+$zhExplorer = -join ([char[]]@(0x6587,0x4EF6,0x8D44,0x6E90,0x7BA1,0x7406,0x5668))
+$zhSettings = -join ([char[]]@(0x8BBE,0x7F6E))
+foreach ($spec in @(@('Notepad', "$env:SystemRoot\System32\notepad.exe"), @('Registry Editor', "$env:SystemRoot\regedit.exe"), @($zhExplorer, "$env:SystemRoot\System32\cmd.exe"), @($zhSettings, "$env:SystemRoot\System32\cmd.exe"))) {
   $lnk = $ws.CreateShortcut((Join-Path $progDir ($spec[0] + '.lnk')))
   $lnk.TargetPath = $spec[1]
   $lnk.Save()
