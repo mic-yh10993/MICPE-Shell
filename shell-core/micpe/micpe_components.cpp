@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// MICPE-Shell core component wiring. See micpe_components.h and
+// shell-core/README.md ("组件接线约定") for the shared conventions.
+//
+// This file intentionally does not use the precompiled header: it only
+// needs the Windows SDK surface listed below, which keeps it independent
+// of the PExplorer precomp.h include graph.
+
+#include "micpe_components.h"
+
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <shellapi.h>
+#include <tchar.h>
+#include <strsafe.h>
+
+static void MicpeLog(LPCTSTR text)
+{
+    OutputDebugString(TEXT("MICPE-Shell: "));
+    OutputDebugString(text);
+    OutputDebugString(TEXT("\n"));
+}
+
+BOOL MicpeModuleDirPath(LPTSTR buffer, DWORD bufferChars)
+{
+    if (!buffer || bufferChars == 0)
+        return FALSE;
+    DWORD len = GetModuleFileName(NULL, buffer, bufferChars);
+    if (len == 0 || len >= bufferChars)
+        return FALSE;
+    LPTSTR slash = _tcsrchr(buffer, TEXT('\\'));
+    if (!slash)
+        return FALSE;
+    *slash = TEXT('\0');
+    return TRUE;
+}
+
+BOOL MicpeSiblingPath(LPCTSTR fileName, LPTSTR buffer, DWORD bufferChars)
+{
+    if (!MicpeModuleDirPath(buffer, bufferChars))
+        return FALSE;
+    if (FAILED(StringCchCat(buffer, bufferChars, TEXT("\\"))))
+        return FALSE;
+    if (FAILED(StringCchCat(buffer, bufferChars, fileName)))
+        return FALSE;
+    return TRUE;
+}
+
+BOOL MicpeLaunchComponent(HWND hwnd, LPCTSTR exeName, LPCTSTR parameters)
+{
+    TCHAR path[MAX_PATH];
+    if (!MicpeSiblingPath(exeName, path, MAX_PATH)) {
+        MicpeLog(TEXT("cannot resolve component path"));
+        return FALSE;
+    }
+    TCHAR dir[MAX_PATH];
+    MicpeModuleDirPath(dir, MAX_PATH);
+    HINSTANCE inst = ShellExecute(hwnd, TEXT("open"), path, parameters, dir, SW_SHOWNORMAL);
+    if ((INT_PTR)inst <= 32) {
+        TCHAR msg[MAX_PATH + 64];
+        StringCchPrintf(msg, MAX_PATH + 64, TEXT("launch failed (%d): %s"),
+                        (int)(INT_PTR)inst, path);
+        MicpeLog(msg);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void MicpeLaunchTaskMgr(HWND hwnd)
+{
+    MicpeLaunchComponent(hwnd, MICPE_EXE_TASKMGR, NULL);
+}
+
+void MicpeLaunchSettings(HWND hwnd, LPCTSTR page)
+{
+    if (!page || !*page) {
+        MicpeLaunchComponent(hwnd, MICPE_EXE_SETTINGS, NULL);
+        return;
+    }
+    TCHAR params[128];
+    StringCchPrintf(params, 128, TEXT("--page %s"), page);
+    MicpeLaunchComponent(hwnd, MICPE_EXE_SETTINGS, params);
+}
+
+void MicpeLaunchPanels(HWND hwnd, LPCTSTR mode)
+{
+    MicpeLaunchComponent(hwnd, MICPE_EXE_PANELS, mode);
+}
+
+UINT MicpeReloadConfigMessage()
+{
+    static UINT msg = 0;
+    if (msg == 0)
+        msg = RegisterWindowMessage(MICPE_RELOAD_MSG_NAME);
+    return msg;
+}
+
+BOOL MicpeDirUsable(LPCTSTR dirPath)
+{
+    if (!dirPath || !*dirPath)
+        return FALSE;
+    DWORD attrs = GetFileAttributes(dirPath);
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return FALSE;
+    TCHAR probe[MAX_PATH];
+    if (FAILED(StringCchCopy(probe, MAX_PATH, dirPath)))
+        return FALSE;
+    if (FAILED(StringCchCat(probe, MAX_PATH, TEXT("\\.micpe-write-probe"))))
+        return FALSE;
+    HANDLE h = CreateFile(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return FALSE;
+    CloseHandle(h);
+    return TRUE;
+}
+
+// ---------------------------------------------------------------------------
+// First-run seeding
+// ---------------------------------------------------------------------------
+
+// Create a .lnk file if it does not exist yet. Exactly one of targetPath /
+// targetPidl describes the target. workDir and iconPath may be NULL.
+static void MicpeCreateShortcut(LPCTSTR linkPath, LPCTSTR targetPath,
+                                LPCITEMIDLIST targetPidl, LPCTSTR workDir,
+                                LPCTSTR iconPath)
+{
+    if (GetFileAttributes(linkPath) != INVALID_FILE_ATTRIBUTES)
+        return; // already seeded; never overwrite the user's shortcut
+
+    IShellLink *link = NULL;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                  IID_IShellLink, (void **)&link);
+    if (FAILED(hr) || !link)
+        return;
+
+    if (targetPidl)
+        link->SetIDList(targetPidl);
+    else if (targetPath)
+        link->SetPath(targetPath);
+    if (workDir)
+        link->SetWorkingDirectory(workDir);
+    if (iconPath)
+        link->SetIconLocation(iconPath, 0);
+
+    IPersistFile *persist = NULL;
+    hr = link->QueryInterface(IID_IPersistFile, (void **)&persist);
+    if (SUCCEEDED(hr) && persist) {
+        persist->Save(linkPath, TRUE);
+        persist->Release();
+    }
+    link->Release();
+}
+
+static void MicpeSeedProgramsShortcuts()
+{
+    TCHAR programsDir[MAX_PATH];
+    if (!SHGetSpecialFolderPath(NULL, programsDir, CSIDL_PROGRAMS, TRUE))
+        return;
+    SHCreateDirectoryEx(NULL, programsDir, NULL);
+
+    TCHAR moduleDir[MAX_PATH];
+    MicpeModuleDirPath(moduleDir, MAX_PATH);
+
+    TCHAR linkPath[MAX_PATH];
+    TCHAR targetPath[MAX_PATH];
+
+    // 设置 / 任务管理器: sibling component exes.
+    if (MicpeSiblingPath(MICPE_EXE_SETTINGS, targetPath, MAX_PATH)) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\设置.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, targetPath, NULL, moduleDir, targetPath);
+    }
+    if (MicpeSiblingPath(MICPE_EXE_TASKMGR, targetPath, MAX_PATH)) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\任务管理器.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, targetPath, NULL, moduleDir, targetPath);
+    }
+
+    // 此电脑: shell namespace item, linked by PIDL so it opens the
+    // namespace folder rather than a file path.
+    PIDLIST_ABSOLUTE pidl = NULL;
+    if (SUCCEEDED(SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+                                     NULL, &pidl, 0, NULL)) && pidl) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\此电脑.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, NULL, pidl, NULL, NULL);
+        CoTaskMemFree(pidl);
+    }
+
+    // 文件资源管理器: the core itself (a second instance opens a file
+    // window through explorer_main when the desktop is already running).
+    TCHAR selfPath[MAX_PATH];
+    if (GetModuleFileName(NULL, selfPath, MAX_PATH) > 0) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\文件资源管理器.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, selfPath, NULL, moduleDir, selfPath);
+    }
+
+    // 记事本 / 命令提示符: system tools.
+    TCHAR expanded[MAX_PATH];
+    if (ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\notepad.exe"),
+                                 expanded, MAX_PATH) > 0) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\记事本.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, expanded, NULL, NULL, expanded);
+    }
+    if (ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\cmd.exe"),
+                                 expanded, MAX_PATH) > 0) {
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\命令提示符.lnk"), programsDir);
+        MicpeCreateShortcut(linkPath, expanded, NULL, NULL, expanded);
+    }
+}
+
+static BOOL MicpeNameSpaceHasMyComputer(HKEY root)
+{
+    HKEY key = NULL;
+    LONG rc = RegOpenKeyEx(root,
+        TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+        0, KEY_READ, &key);
+    if (rc != ERROR_SUCCESS)
+        return FALSE;
+    RegCloseKey(key);
+    return TRUE;
+}
+
+static void MicpeSeedDesktopFallback()
+{
+    // The desktop shell view shows 此电脑 only when the NameSpace
+    // registration exists. When the PE registry lacks it, drop a plain
+    // shortcut on the desktop so the entry is never missing.
+    if (MicpeNameSpaceHasMyComputer(HKEY_LOCAL_MACHINE) ||
+        MicpeNameSpaceHasMyComputer(HKEY_CURRENT_USER))
+        return;
+
+    TCHAR desktopDir[MAX_PATH];
+    if (!SHGetSpecialFolderPath(NULL, desktopDir, CSIDL_DESKTOPDIRECTORY, TRUE))
+        return;
+
+    PIDLIST_ABSOLUTE pidl = NULL;
+    if (SUCCEEDED(SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+                                     NULL, &pidl, 0, NULL)) && pidl) {
+        TCHAR linkPath[MAX_PATH];
+        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\此电脑.lnk"), desktopDir);
+        MicpeCreateShortcut(linkPath, NULL, pidl, NULL, NULL);
+        CoTaskMemFree(pidl);
+    }
+}
+
+// Write one HKCU shell verb: <classesKey>\shell\<verbKey> with the display
+// name as default value and <verbKey>\command pointing at the archive exe.
+// commandTemplate uses %1 (item) or %V (background folder) placeholders.
+static void MicpeWriteVerb(LPCTSTR classesKey, LPCTSTR verbKey,
+                           LPCTSTR displayName, LPCTSTR archivePath,
+                           LPCTSTR verbArg, LPCTSTR placeholder)
+{
+    TCHAR keyPath[MAX_PATH];
+    StringCchPrintf(keyPath, MAX_PATH, TEXT("%s\\shell\\%s"), classesKey, verbKey);
+
+    HKEY key = NULL;
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, keyPath, 0, NULL, 0, KEY_WRITE,
+                       NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    RegSetValueEx(key, NULL, 0, REG_SZ, (const BYTE *)displayName,
+                  (DWORD)((_tcslen(displayName) + 1) * sizeof(TCHAR)));
+    RegCloseKey(key);
+
+    StringCchPrintf(keyPath, MAX_PATH, TEXT("%s\\shell\\%s\\command"),
+                    classesKey, verbKey);
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, keyPath, 0, NULL, 0, KEY_WRITE,
+                       NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    TCHAR command[MAX_PATH + 64];
+    StringCchPrintf(command, MAX_PATH + 64, TEXT("\"%s\" %s \"%s\""),
+                    archivePath, verbArg, placeholder);
+    RegSetValueEx(key, NULL, 0, REG_SZ, (const BYTE *)command,
+                  (DWORD)((_tcslen(command) + 1) * sizeof(TCHAR)));
+    RegCloseKey(key);
+}
+
+static void MicpeSeedArchiveVerbs()
+{
+    TCHAR archivePath[MAX_PATH];
+    if (!MicpeSiblingPath(MICPE_EXE_ARCHIVE, archivePath, MAX_PATH))
+        return;
+
+    // Archive extensions. SystemFileAssociations verbs apply to every file
+    // with the extension regardless of its ProgID association; the plain
+    // extension key is written as well for associations that resolve
+    // through it. HKCU only, never HKLM.
+    static const LPCTSTR archiveExts[] = {
+        TEXT(".7z"), TEXT(".zip"), TEXT(".rar"), TEXT(".tar"),
+        TEXT(".gz"), TEXT(".bz2"), TEXT(".xz"), TEXT(".cab"),
+    };
+    for (size_t i = 0; i < sizeof(archiveExts) / sizeof(archiveExts[0]); ++i) {
+        TCHAR classesKey[MAX_PATH];
+        StringCchPrintf(classesKey, MAX_PATH,
+                        TEXT("Software\\Classes\\SystemFileAssociations\\%s"),
+                        archiveExts[i]);
+        MicpeWriteVerb(classesKey, TEXT("MICPEExtractHere"), TEXT("解压到此处"),
+                       archivePath, TEXT("extract-here"), TEXT("%1"));
+        MicpeWriteVerb(classesKey, TEXT("MICPEExtractTo"), TEXT("解压到文件夹"),
+                       archivePath, TEXT("extract-to"), TEXT("%1"));
+
+        StringCchPrintf(classesKey, MAX_PATH, TEXT("Software\\Classes\\%s"),
+                        archiveExts[i]);
+        MicpeWriteVerb(classesKey, TEXT("MICPEExtractHere"), TEXT("解压到此处"),
+                       archivePath, TEXT("extract-here"), TEXT("%1"));
+        MicpeWriteVerb(classesKey, TEXT("MICPEExtractTo"), TEXT("解压到文件夹"),
+                       archivePath, TEXT("extract-to"), TEXT("%1"));
+    }
+
+    // Folders: compress. Directory\Background uses %V (the folder whose
+    // background was right-clicked); Directory uses %1.
+    MicpeWriteVerb(TEXT("Software\\Classes\\Directory"), TEXT("MICPECompress"),
+                   TEXT("压缩为 7z"), archivePath, TEXT("compress"), TEXT("%1"));
+    MicpeWriteVerb(TEXT("Software\\Classes\\Directory\\Background"),
+                   TEXT("MICPECompress"), TEXT("压缩为 7z"),
+                   archivePath, TEXT("compress"), TEXT("%V"));
+
+    // ISO images: mount / open.
+    MicpeWriteVerb(TEXT("Software\\Classes\\SystemFileAssociations\\.iso"),
+                   TEXT("MICPEMountIso"), TEXT("挂载"),
+                   archivePath, TEXT("mount-iso"), TEXT("%1"));
+    MicpeWriteVerb(TEXT("Software\\Classes\\SystemFileAssociations\\.iso"),
+                   TEXT("MICPEOpenIso"), TEXT("打开"),
+                   archivePath, TEXT("open-iso"), TEXT("%1"));
+    MicpeWriteVerb(TEXT("Software\\Classes\\.iso"), TEXT("MICPEMountIso"),
+                   TEXT("挂载"), archivePath, TEXT("mount-iso"), TEXT("%1"));
+    MicpeWriteVerb(TEXT("Software\\Classes\\.iso"), TEXT("MICPEOpenIso"),
+                   TEXT("打开"), archivePath, TEXT("open-iso"), TEXT("%1"));
+}
+
+void MicpeSeedFirstRun()
+{
+    // Each step is independent and best-effort; a failure anywhere must
+    // not block shell startup.
+    MicpeSeedProgramsShortcuts();
+    MicpeSeedDesktopFallback();
+    MicpeSeedArchiveVerbs();
+}
+
+// ---------------------------------------------------------------------------
+// Best-effort Ctrl+Alt+Del capture (not a real SAS; see header note)
+// ---------------------------------------------------------------------------
+
+static HHOOK g_sasHook = NULL;
+
+static LRESULT CALLBACK MicpeSasHookProc(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HC_ACTION &&
+        (wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN)) {
+        const KBDLLHOOKSTRUCT *kb = (const KBDLLHOOKSTRUCT *)lparam;
+        if (kb && kb->vkCode == VK_DELETE &&
+            (GetAsyncKeyState(VK_CONTROL) & 0x8000) &&
+            (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+            MicpeLaunchTaskMgr(NULL);
+            return 1; // swallow the combination we handled
+        }
+    }
+    return CallNextHookEx(g_sasHook, code, wparam, lparam);
+}
+
+void MicpeInstallSasHook()
+{
+    if (g_sasHook)
+        return;
+    g_sasHook = SetWindowsHookEx(WH_KEYBOARD_LL, MicpeSasHookProc,
+                                 GetModuleHandle(NULL), 0);
+    if (!g_sasHook)
+        MicpeLog(TEXT("WH_KEYBOARD_LL install failed; Ctrl+Alt+Del capture off"));
+}
+
+void MicpeRemoveSasHook()
+{
+    if (g_sasHook) {
+        UnhookWindowsHookEx(g_sasHook);
+        g_sasHook = NULL;
+    }
+}

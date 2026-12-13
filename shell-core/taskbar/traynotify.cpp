@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -33,6 +34,7 @@
 #include "../resource.h"
 
 #include "traynotify.h"
+#include "../micpe/micpe_components.h"
 
 #ifdef USE_NOTIFYHOOK
 #include "../notifyhook/notifyhook.h"
@@ -1369,8 +1371,11 @@ LRESULT ClockWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         Paint();
         break;
 
-    case WM_LBUTTONDBLCLK:
-        launch_cpanel(_hwnd, TEXT("timedate.cpl"));
+    case WM_LBUTTONUP:
+        // MICPE-Shell: clicking the tray clock opens the quick-settings
+        // panel (the upstream timedate.cpl double-click is gone; PE has
+        // no control-panel applet to show).
+        MicpeLaunchPanels(_hwnd, TEXT("--quick"));
         break;
 
     default:

@@ -1,3 +1,6 @@
+// WinXShell project file (slorelee), distributed with PExplorer under
+// LGPL-2.1-or-later; see shell-core/README.md for provenance.
+// Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
 ﻿
 #include <string>
 #include <fstream>
@@ -23,6 +26,10 @@ int g_JCfg_taskbar_startmenu_iconsize = 32;
 int g_JCfg_DPI_SX = 96;
 int g_JCfg_DPI_SY = 96;
 HBRUSH g_JCfg_taskbar_bkbrush = NULL;
+// MICPE-Shell: cached taskbar height, invalidated by JCfg_init on every
+// (re)load so MICPE_ShellReloadConfig can change the bar height live.
+// Upstream cached it in a function-local static that never refreshed.
+static int g_JCfg_desktopbar_height = -1;
 
 //default jcfg data
 const wstring def_jcfg = L"{\"JS_SYSTEMINFO\":{\"langid\":\"0\"},"
@@ -172,8 +179,11 @@ bool JCfg_GetDesktopBarUseSmallIcon();
 
 static void
 JCfg_init() {
-    /* init taskbar background brush */
+    /* init taskbar background brush (recreated on config reload) */
+    if (g_JCfg_taskbar_bkbrush)
+        DeleteObject(g_JCfg_taskbar_bkbrush);
     g_JCfg_taskbar_bkbrush = CreateSolidBrush(TASKBAR_BKCOLOR());
+    g_JCfg_desktopbar_height = -1;
     JCfg_GetDesktopBarUseSmallIcon();
 
     HDC hdcScreen = GetDC(NULL);
@@ -313,15 +323,14 @@ JValueToColor(Value val)
 int
 JCfg_GetDesktopBarHeight()
 {
-    static int height = -1;
-    if (height == -1) {
-        height = DEF_TASKBARHEIGHT;
+    if (g_JCfg_desktopbar_height == -1) {
+        g_JCfg_desktopbar_height = DEF_TASKBARHEIGHT;
         Value v = JCFG2("JS_TASKBAR", "height");
         if (v.GetType() == IntVal) {
-            height = v;
+            g_JCfg_desktopbar_height = v;
         }
     }
-    return height;
+    return g_JCfg_desktopbar_height;
 }
 
 bool

@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -32,6 +33,7 @@
 #include "../resource.h"
 
 #include "../taskbar/desktopbar.h"
+#include "../micpe/micpe_components.h"
 #include "../taskbar/taskbar.h" // for PM_GET_LAST_ACTIVE
 
 enum WallPaperStyle {
@@ -390,6 +392,12 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     }
 
     RegisterHotkeys();
+
+    // MICPE-Shell: first-run seeding (idempotent, best-effort) and the
+    // best-effort Ctrl+Alt+Del capture hook. Both run after the desktop
+    // and taskbar exist; neither may block startup.
+    MicpeSeedFirstRun();
+    MicpeInstallSasHook();
     return 0;
 }
 
@@ -404,6 +412,7 @@ void DesktopWindow::RegisterHotkeys(BOOL unreg)
     AUTOREGISTERHOTKEY(unreg, _hwnd, IDHK_EXPLORER, MOD_WIN, 'E');
     AUTOREGISTERHOTKEY(unreg, _hwnd, IDHK_RUN, MOD_WIN, 'R');
     AUTOREGISTERHOTKEY(unreg, _hwnd, IDHK_LOGOFF, MOD_WIN, 'L');
+    AUTOREGISTERHOTKEY(unreg, _hwnd, IDHK_TASKMGR, MOD_CONTROL | MOD_SHIFT, VK_ESCAPE);
     if (g_Globals._hwndDesktopBar == (HWND)0) {
         AUTOREGISTERHOTKEY(unreg, _hwnd, IDHK_DESKTOP, MOD_WIN, 'D');
     }
@@ -427,6 +436,10 @@ void DesktopWindow::ProcessHotKey(int id_hotkey)
 
     case IDHK_DESKTOP:
          g_Globals._desktop.ToggleMinimize();
+        break;
+
+    case IDHK_TASKMGR:
+        MicpeLaunchTaskMgr(_hwnd);
         break;
     //@todo implement all common hotkeys
     }
@@ -559,6 +572,31 @@ void DesktopWindow::NotificationReceipt(WPARAM wparam, LPARAM lparam)
 
 LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 {
+    // MICPE-Shell: configuration reload. The settings program rewrites
+    // WinXShell.jcfg and broadcasts MICPE_ShellReloadConfig; re-read the
+    // file and re-apply what can be applied live: taskbar geometry and
+    // work area, taskbar/desktop repaint (colors come from the refreshed
+    // jcfg brush and values). Start-menu structure is rebuilt on next
+    // open from the same in-memory config.
+    UINT reloadMsg = MicpeReloadConfigMessage();
+    if (reloadMsg != 0 && nmsg == reloadMsg) {
+        g_Globals.load_config();
+        g_Globals.get_systeminfo();
+        if (_desktopBar) {
+            int sw = GetSystemMetrics(SM_CXSCREEN);
+            int sh = GetSystemMetrics(SM_CYSCREEN);
+            MoveWindow(_desktopBar, 0, sh - DESKTOPBARBAR_HEIGHT, sw,
+                       DESKTOPBARBAR_HEIGHT, TRUE);
+        }
+        NotifySetWorkArea();
+        InvalidateRect(_hwnd, NULL, TRUE);
+        if (g_Globals._hwndShellView)
+            InvalidateRect(g_Globals._hwndShellView, NULL, TRUE);
+        if (_desktopBar)
+            InvalidateRect(_desktopBar, NULL, TRUE);
+        return 0;
+    }
+
     //_log_(FmtString(TEXT("%d 0x%x 0x%x"), nmsg, wparam, lparam));
     switch (nmsg) {
     case WM_LBUTTONDBLCLK:
@@ -1288,8 +1326,10 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
     if (JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString() != TEXT("")) {
         hmenuNew = GetWinXNewContextMenu();
         if (!hmenuNew) {
-            return S_FALSE;
-        }
+            // MICPE-Shell: a missing WinXNew registry cascade (common in
+            // a minimal PE) must not take the whole desktop context menu
+            // down with it; continue without the cascade.
+        } else {
         _pcmMenuMap[hmenuNew] = &cmNew_ifs;
 
 #if _DEBUG
@@ -1299,19 +1339,27 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
 #endif
 
         SetNewSubMenu(hmenuSV, hmenuNew, cmSV_ifs._pctxmenu);
+        }
     }
 
     hmenu = hmenuSV;
 
     SetMenuCursorPos(x, y);
     SetMenuDefaultItem(hmenu, -1, FALSE);
+    // MICPE-Shell: desktop-background "个性化" entry. FCIDM_SHVIEWLAST is
+    // outside the id range handed to QueryContextMenu (which ends at
+    // FCIDM_SHVIEWLAST - 1), so it cannot collide with shell verbs.
+    AppendMenu(hmenu, MF_SEPARATOR, 0, NULL);
+    AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST, TEXT("个性化"));
     if (GetKeyState(VK_SHIFT) < 0) {
-        AppendMenu(hmenu, MF_SEPARATOR, 0, NULL);
         AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST - 1, ResString(IDS_ABOUT_EXPLORER));
     }
     UINT idCmd = TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, _hwnd, NULL);
 
-    if (idCmd == FCIDM_SHVIEWLAST - 1) {
+    if (idCmd == FCIDM_SHVIEWLAST) {
+        SetMenuCursorPos(-1, -1);
+        MicpeLaunchSettings(_hwnd, TEXT("personalization"));
+    } else if (idCmd == FCIDM_SHVIEWLAST - 1) {
         SetMenuCursorPos(-1, -1);
         explorer_about(_hwnd);
     } else if (idCmd) {

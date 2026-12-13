@@ -51,6 +51,7 @@
 //#include "dialogs/settings.h"    // for MdiSdiDlg
 
 #include "services/shellservices.h"
+#include "micpe/micpe_components.h"
 #include "jconfig/jcfg.h"
 
 DynamicLoadLibFct<void(__stdcall *)(BOOL)> g_SHDOCVW_ShellDDEInit(TEXT("SHDOCVW"), 118);
@@ -1266,6 +1267,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
     }
 
     FileExplorerWindow::ReleaseHook();
+    MicpeRemoveSasHook();
 
     if (!any_desktop_running) {
         // shutdown the shell DDE server

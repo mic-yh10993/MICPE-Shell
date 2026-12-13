@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -64,6 +65,7 @@
 #define IDHK_DESKTOP 2
 #define IDHK_LOGOFF 3
 #define IDHK_STARTMENU 4
+#define IDHK_TASKMGR 5
 
 /// desktop bar window, also known as "system tray"
 struct DesktopBar : public

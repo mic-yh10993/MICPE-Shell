@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -31,6 +32,7 @@
 #include "../resource.h"
 
 #include "desktopbar.h"
+#include "../micpe/micpe_components.h"
 #include "taskbar.h"
 #include "startmenu.h"
 #include "traynotify.h"
@@ -625,7 +627,9 @@ int DesktopBar::Command(int id, int code)
         break;
 
     case ID_DESKTOPBAR_SETTINGS:
-        ExplorerPropertySheet(g_Globals._hwndDesktop);
+        // MICPE-Shell: the unified settings program replaces the upstream
+        // property sheet as the settings entry point.
+        MicpeLaunchSettings(_hwnd, TEXT("taskbar"));
         break;
 
     case ID_MINIMIZE_ALL:
@@ -637,7 +641,7 @@ int DesktopBar::Command(int id, int code)
         break;
     }
     case ID_TASKMGR:
-        launch_file(_hwnd, TEXT("taskmgr.exe"), SW_SHOWNORMAL);
+        MicpeLaunchTaskMgr(_hwnd);
         break;
     case FCIDM_SHVIEWLAST - 1: {
         DestroyWindow(g_Globals._hwndDesktopBar);

@@ -42,6 +42,7 @@
 #include "../dialogs/settings.h"
 
 #include "../jconfig/jcfg.h"
+#include "../micpe/micpe_components.h"
 
 #define SHELLPATH_CONTROL_PANEL     TEXT("::{21EC2020-3AEA-1069-A2DD-08002B30309D}")
 #define SHELLPATH_PRINTERS          TEXT("::{2227A280-3AEA-1069-A2DE-08002B30309D}")
@@ -1721,14 +1722,16 @@ LRESULT StartMenuRoot::Init(LPCREATESTRUCT pcs)
     //AddButton(ResString(IDS_FAVORITES),     ICID_FAVORITES, true, IDC_FAVORITES);
 
     if (!JCFG2_DEF("JS_STARTMENU", "nosettings", true).ToBool())
-        AddButton(ResString(IDS_SETTINGS),      ICID_CONFIG, true, IDC_SETTINGS);
+        AddButton(ResString(IDS_SETTINGS),      ICID_CONFIG, false, IDC_SETTINGS);
+
+    AddButton(TEXT("任务管理器"), ICID_ACTION, false, ID_TASKMGR);
 
     if (!JCFG2_DEF("JS_STARTMENU", "nobrowse", false).ToBool())
         AddButton(ResString(IDS_BROWSE),        ICID_FOLDER, true, IDC_BROWSE);
 
     //if (!g_Globals._SHRestricted || !SHRestricted(REST_NOFIND))
     if (!JCFG2_DEF("JS_STARTMENU", "nofind", true).ToBool())
-        AddButton(ResString(IDS_SEARCH),    ICID_SEARCH, true, IDC_SEARCH);
+        AddButton(ResString(IDS_SEARCH),    ICID_SEARCH, false, IDC_SEARCH);
 
     //AddButton(ResString(IDS_START_HELP),    ICID_INFO, false, IDC_START_HELP);
 
@@ -1891,11 +1894,18 @@ int StartMenuHandler::Command(int id, int code)
         break;
 
     case IDC_SETTINGS:
-        CreateSubmenu(id, ResString(IDS_SETTINGS), STARTMENU_CREATOR(SettingsMenu));
+        CloseStartMenu(id);
+        MicpeLaunchSettings(_hwnd, NULL);
+        break;
+
+    case ID_TASKMGR:
+        CloseStartMenu(id);
+        MicpeLaunchTaskMgr(_hwnd);
         break;
 
     case IDC_SEARCH:
-        CreateSubmenu(id, ResString(IDS_SEARCH), STARTMENU_CREATOR(SearchMenu));
+        CloseStartMenu(id);
+        MicpeLaunchPanels(_hwnd, TEXT("--search"));
         break;
 
     case IDC_START_HELP:
@@ -1931,7 +1941,7 @@ int StartMenuHandler::Command(int id, int code)
 
     case ID_DESKTOPBAR_SETTINGS:
         CloseStartMenu(id);
-        ExplorerPropertySheet(g_Globals._hwndDesktopBar);
+        MicpeLaunchSettings(_hwnd, NULL);
         break;
 
     case IDC_CONTROL_PANEL: {
