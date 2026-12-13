@@ -175,28 +175,7 @@ LRESULT StartMenu::Init(LPCREATESTRUCT pcs)
         if (super::Init(pcs))
             return 1;
 
-        // create buttons for registered entries in _entries
-        for (ShellEntryMap::const_iterator it = _entries.begin(); it != _entries.end(); ++it) {
-            const StartMenuEntry &sme = it->second;
-            bool hasSubmenu = false;
-
-            for (ShellEntrySet::const_iterator it = sme._entries.begin(); it != sme._entries.end(); ++it)
-                if ((*it)->_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                    hasSubmenu = true;
-
-#ifdef _LIGHT_STARTMENU
-            _buttons.push_back(SMBtnInfo(sme, it->first, hasSubmenu));
-#else
-            AddButton(sme._title, sme._hIcon, hasSubmenu, it->first);
-#endif
-        }
-
-#ifdef _LIGHT_STARTMENU
-        if (_buttons.empty())
-#else
-        if (!GetWindow(_hwnd, GW_CHILD))
-#endif
-            AddButton(ResString(IDS_EMPTY), ICID_NONE, false, 0, false);
+        BuildEntryButtons();
 
 #ifdef _LIGHT_STARTMENU
         ResizeToButtons();
@@ -210,6 +189,35 @@ LRESULT StartMenu::Init(LPCREATESTRUCT pcs)
     }
 
     return 0;
+}
+
+// Create buttons for registered entries in _entries. Extracted from
+// StartMenu::Init so StartMenuRoot::RefreshEntries can rebuild the same
+// buttons after rescanning its folders.
+void StartMenu::BuildEntryButtons()
+{
+    // create buttons for registered entries in _entries
+    for (ShellEntryMap::const_iterator it = _entries.begin(); it != _entries.end(); ++it) {
+        const StartMenuEntry &sme = it->second;
+        bool hasSubmenu = false;
+
+        for (ShellEntrySet::const_iterator it = sme._entries.begin(); it != sme._entries.end(); ++it)
+            if ((*it)->_data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                hasSubmenu = true;
+
+#ifdef _LIGHT_STARTMENU
+        _buttons.push_back(SMBtnInfo(sme, it->first, hasSubmenu));
+#else
+        AddButton(sme._title, sme._hIcon, hasSubmenu, it->first);
+#endif
+    }
+
+#ifdef _LIGHT_STARTMENU
+    if (_buttons.empty())
+#else
+    if (!GetWindow(_hwnd, GW_CHILD))
+#endif
+        AddButton(ResString(IDS_EMPTY), ICID_NONE, false, 0, false);
 }
 
 void StartMenu::AddEntries()
@@ -1640,6 +1648,8 @@ void StartMenuRoot::TrackStartmenu()
     _selected_id = -1;
 #endif
 
+    RefreshEntries(); // pick up shortcuts added since the last open
+
 #ifdef _LIGHT_STARTMENU
     // recalculate start menu root position
     RECT rect;
@@ -1709,6 +1719,21 @@ LRESULT StartMenuRoot::Init(LPCREATESTRUCT pcs)
     if (super::Init(pcs))
         return 1;
 
+    AddHardcodedButtons();
+
+#ifdef _LIGHT_STARTMENU
+    // set the window size to fit all buttons
+    ResizeToButtons();
+#endif
+
+    return 0;
+}
+
+
+// Separator + hardcoded root buttons. Extracted from
+// StartMenuRoot::Init so RefreshEntries() can re-add them after a rescan.
+void StartMenuRoot::AddHardcodedButtons()
+{
     AddSeparator();
 
     // insert hard coded start entries
@@ -1754,15 +1779,48 @@ LRESULT StartMenuRoot::Init(LPCREATESTRUCT pcs)
 
     if (!JCFG2_DEF("JS_STARTMENU", "noterm", true).ToBool())
         AddButton(ResString(IDS_TERMINATE), ICID_TERMINATE, false, IDC_TERMINATE);
-
-#ifdef _LIGHT_STARTMENU
-    // set the window size to fit all buttons
-    ResizeToButtons();
-#endif
-
-    return 0;
 }
 
+void StartMenuRoot::RefreshEntries()
+{
+#ifdef _LIGHT_STARTMENU
+    // The root menu window is created once with the taskbar and merely
+    // shown/hidden afterwards, while submenus are rebuilt on every open.
+    // Without a rescan, shortcuts added to CSIDL_STARTMENU after shell
+    // start (including first-run seeding on a profile whose start-menu
+    // folder did not exist yet at taskbar creation) never appear until
+    // the shell restarts. Rebuild the entry buttons from a fresh scan;
+    // AddHardcodedButtons() re-adds the fixed buttons. The non-LIGHT
+    // variant builds real child button windows and keeps the old
+    // scan-once behaviour (the shipped build defines _LIGHT_STARTMENU).
+    CloseSubmenus();
+
+    _entries.clear();
+    _buttons.clear();
+    _next_id = IDC_FIRST_MENU;
+    _selected_id = -1;
+    _scroll_pos = 0;
+    _scroll_mode = SCROLL_NOT;
+
+    for (StartMenuShellDirs::iterator it = _dirs.begin(); it != _dirs.end(); ++it)
+        it->_dir._scanned = false; // smart_scan() frees the old entries
+
+    try {
+        AddEntries();          // rescans _dirs, re-adds the Explore button
+        BuildEntryButtons();   // buttons for _entries
+        AddHardcodedButtons(); // separator + 程序/设置/任务管理器/...
+    } catch (COMException &) {
+        // Folder scan failed (e.g. a special folder vanished); open with
+        // whatever buttons were built instead of taking the menu down,
+        // mirroring StartMenu::Init's handling.
+    }
+    ResizeToButtons();
+
+#ifdef _LAZY_ICONEXTRACT
+    PostMessage(_hwnd, PM_UPDATE_ICONS, 0, 0);
+#endif
+#endif
+}
 
 void StartMenuRoot::AddEntries()
 {

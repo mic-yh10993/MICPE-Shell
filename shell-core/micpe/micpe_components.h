@@ -41,9 +41,12 @@ void MicpeLaunchPanels(HWND hwnd, LPCTSTR mode);
 // failed; callers compare window messages against this value.
 UINT MicpeReloadConfigMessage();
 
-// First-run seeding, run once after the desktop is up. Idempotent and
+// First-run seeding, run once during desktop startup (before the
+// taskbar is created, so the start menu's first scan sees the seeds).
+// Idempotent and
 // best-effort: every step is independent, failures are ignored, and the
-// shell keeps starting no matter what. Creates Start-menu shortcuts,
+// shell keeps starting no matter what. Creates Start-menu shortcuts
+// (CSIDL_STARTMENU root layer plus CSIDL_PROGRAMS, existence-checked),
 // a desktop "此电脑" fallback shortcut when the namespace registration is
 // missing, and HKCU archive/ISO context-menu verbs for MICPE-Archive.exe.
 void MicpeSeedFirstRun();

@@ -153,59 +153,141 @@ static void MicpeCreateShortcut(LPCTSTR linkPath, LPCTSTR targetPath,
     link->Release();
 }
 
-static void MicpeSeedProgramsShortcuts()
+// TRUE when path names an existing file (not a directory).
+static BOOL MicpeFileExists(LPCTSTR path)
 {
-    TCHAR programsDir[MAX_PATH];
-    if (!SHGetSpecialFolderPath(NULL, programsDir, CSIDL_PROGRAMS, TRUE))
-        return;
-    SHCreateDirectoryEx(NULL, programsDir, NULL);
+    DWORD attrs = GetFileAttributes(path);
+    return attrs != INVALID_FILE_ATTRIBUTES &&
+           !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
 
-    TCHAR moduleDir[MAX_PATH];
+// Expand a %SystemRoot%-relative tool path and verify the tool exists.
+// Returns FALSE when the tool is absent from this PE image, so the start
+// menu never gains dead shortcuts.
+static BOOL MicpeSystemToolPath(LPCTSTR relativePath, LPTSTR buffer, DWORD bufferChars)
+{
+    TCHAR pattern[MAX_PATH];
+    if (FAILED(StringCchPrintf(pattern, MAX_PATH, TEXT("%%SystemRoot%%\\%s"), relativePath)))
+        return FALSE;
+    DWORD len = ExpandEnvironmentStrings(pattern, buffer, bufferChars);
+    if (len == 0 || len > bufferChars)
+        return FALSE;
+    return MicpeFileExists(buffer);
+}
+
+// Seed one "<linkName>.lnk" into one directory (idempotent via
+// MicpeCreateShortcut: an existing shortcut is never overwritten).
+static void MicpeSeedShortcut(LPCTSTR dir, LPCTSTR linkName, LPCTSTR targetPath,
+                              LPCITEMIDLIST targetPidl, LPCTSTR workDir,
+                              LPCTSTR iconPath)
+{
+    TCHAR linkPath[MAX_PATH];
+    if (FAILED(StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\%s.lnk"), dir, linkName)))
+        return;
+    MicpeCreateShortcut(linkPath, targetPath, targetPidl, workDir, iconPath);
+}
+
+// Seed one shortcut into both start-menu layers. Either directory may be
+// empty when its special folder could not be resolved; the other layer is
+// still seeded.
+static void MicpeSeedShortcutBoth(LPCTSTR startMenuDir, LPCTSTR programsDir,
+                                  LPCTSTR linkName, LPCTSTR targetPath,
+                                  LPCITEMIDLIST targetPidl, LPCTSTR workDir,
+                                  LPCTSTR iconPath)
+{
+    if (startMenuDir && *startMenuDir)
+        MicpeSeedShortcut(startMenuDir, linkName, targetPath, targetPidl, workDir, iconPath);
+    if (programsDir && *programsDir)
+        MicpeSeedShortcut(programsDir, linkName, targetPath, targetPidl, workDir, iconPath);
+}
+
+static void MicpeSeedStartMenuShortcuts()
+{
+    // Which layer shows where (taskbar/startmenu.cpp, StartMenuRoot):
+    // the root menu enumerates CSIDL_STARTMENU and shows its entries at
+    // the top level (only the "Programs" folder entry itself is hidden
+    // there), while CSIDL_PROGRAMS entries appear solely inside the
+    // 程序 submenu. Seed both layers: the CSIDL_STARTMENU copies are
+    // what the user sees on first open, the CSIDL_PROGRAMS copies keep
+    // the canonical location populated. Seeding only Programs left the
+    // entries one submenu deep, which read as "not in the start menu".
+    TCHAR startMenuDir[MAX_PATH] = TEXT("");
+    if (SHGetSpecialFolderPath(NULL, startMenuDir, CSIDL_STARTMENU, TRUE))
+        SHCreateDirectoryEx(NULL, startMenuDir, NULL);
+    else
+        startMenuDir[0] = TEXT('\0');
+
+    TCHAR programsDir[MAX_PATH] = TEXT("");
+    if (SHGetSpecialFolderPath(NULL, programsDir, CSIDL_PROGRAMS, TRUE))
+        SHCreateDirectoryEx(NULL, programsDir, NULL);
+    else
+        programsDir[0] = TEXT('\0');
+
+    if (!*startMenuDir && !*programsDir)
+        return;
+
+    TCHAR moduleDir[MAX_PATH] = TEXT("");
     MicpeModuleDirPath(moduleDir, MAX_PATH);
 
-    TCHAR linkPath[MAX_PATH];
     TCHAR targetPath[MAX_PATH];
 
-    // 设置 / 任务管理器: sibling component exes.
-    if (MicpeSiblingPath(MICPE_EXE_SETTINGS, targetPath, MAX_PATH)) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\设置.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, targetPath, NULL, moduleDir, targetPath);
-    }
-    if (MicpeSiblingPath(MICPE_EXE_TASKMGR, targetPath, MAX_PATH)) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\任务管理器.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, targetPath, NULL, moduleDir, targetPath);
-    }
+    // 设置 / 任务管理器: sibling component exes, seeded only when the
+    // component is actually present next to the core.
+    if (MicpeSiblingPath(MICPE_EXE_SETTINGS, targetPath, MAX_PATH) &&
+        MicpeFileExists(targetPath))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("设置"),
+                              targetPath, NULL, moduleDir, targetPath);
+    if (MicpeSiblingPath(MICPE_EXE_TASKMGR, targetPath, MAX_PATH) &&
+        MicpeFileExists(targetPath))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("任务管理器"),
+                              targetPath, NULL, moduleDir, targetPath);
 
     // 此电脑: shell namespace item, linked by PIDL so it opens the
     // namespace folder rather than a file path.
     PIDLIST_ABSOLUTE pidl = NULL;
     if (SUCCEEDED(SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
                                      NULL, &pidl, 0, NULL)) && pidl) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\此电脑.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, NULL, pidl, NULL, NULL);
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("此电脑"),
+                              NULL, pidl, NULL, NULL);
         CoTaskMemFree(pidl);
     }
 
     // 文件资源管理器: the core itself (a second instance opens a file
     // window through explorer_main when the desktop is already running).
     TCHAR selfPath[MAX_PATH];
-    if (GetModuleFileName(NULL, selfPath, MAX_PATH) > 0) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\文件资源管理器.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, selfPath, NULL, moduleDir, selfPath);
-    }
+    if (GetModuleFileName(NULL, selfPath, MAX_PATH) > 0)
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("文件资源管理器"),
+                              selfPath, NULL, moduleDir, selfPath);
 
-    // 记事本 / 命令提示符: system tools.
-    TCHAR expanded[MAX_PATH];
-    if (ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\notepad.exe"),
-                                 expanded, MAX_PATH) > 0) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\记事本.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, expanded, NULL, NULL, expanded);
-    }
-    if (ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\cmd.exe"),
-                                 expanded, MAX_PATH) > 0) {
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\命令提示符.lnk"), programsDir);
-        MicpeCreateShortcut(linkPath, expanded, NULL, NULL, expanded);
-    }
+    // PE standard system tools. Each target is existence-checked first;
+    // a tool missing from this PE image is skipped, never seeded as a
+    // dead shortcut. notepad/regedit also exist directly under
+    // %SystemRoot% on some images, so fall back to that location.
+    if (MicpeSystemToolPath(TEXT("System32\\notepad.exe"), targetPath, MAX_PATH) ||
+        MicpeSystemToolPath(TEXT("notepad.exe"), targetPath, MAX_PATH))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("记事本"),
+                              targetPath, NULL, NULL, targetPath);
+
+    TCHAR system32Dir[MAX_PATH] = TEXT("");
+    ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32"), system32Dir, MAX_PATH);
+    if (MicpeSystemToolPath(TEXT("System32\\cmd.exe"), targetPath, MAX_PATH))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("命令提示符"),
+                              targetPath, NULL,
+                              *system32Dir ? system32Dir : NULL, targetPath);
+
+    if (MicpeSystemToolPath(TEXT("System32\\regedit.exe"), targetPath, MAX_PATH) ||
+        MicpeSystemToolPath(TEXT("regedit.exe"), targetPath, MAX_PATH))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("注册表编辑器"),
+                              targetPath, NULL, NULL, targetPath);
+
+    if (MicpeSystemToolPath(TEXT("System32\\mspaint.exe"), targetPath, MAX_PATH))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("画图"),
+                              targetPath, NULL, NULL, targetPath);
+
+    if (MicpeSystemToolPath(TEXT("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                            targetPath, MAX_PATH))
+        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("Windows PowerShell"),
+                              targetPath, NULL, NULL, targetPath);
 }
 
 static BOOL MicpeNameSpaceHasMyComputer(HKEY root)
@@ -331,7 +413,7 @@ void MicpeSeedFirstRun()
 {
     // Each step is independent and best-effort; a failure anywhere must
     // not block shell startup.
-    MicpeSeedProgramsShortcuts();
+    MicpeSeedStartMenuShortcuts();
     MicpeSeedDesktopFallback();
     MicpeSeedArchiveVerbs();
 }

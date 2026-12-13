@@ -266,6 +266,11 @@ protected:
 
     virtual void AddEntries();
 
+    // Create buttons for the entries registered in _entries (plus the
+    // "(empty)" placeholder when there are none). Split out of Init() so
+    // StartMenuRoot can rebuild its buttons after a rescan.
+    void    BuildEntryButtons();
+
     ShellEntryMap::iterator AddEntry(const String &title, ICON_ID icon_id, Entry *entry);
     ShellEntryMap::iterator AddEntry(const String &title, ICON_ID icon_id = ICID_NONE, int id = -1);
     ShellEntryMap::iterator AddEntry(const ShellFolder folder, ShellEntry *entry);
@@ -371,6 +376,16 @@ protected:
 
     virtual void AddEntries();
     virtual void ProcessKey(int vk);
+
+    // Separator + hardcoded root buttons: 程序/设置/任务管理器/运行/...
+    // Split out of Init() so RefreshEntries() can re-add them after a
+    // rescan rebuilds the entry buttons.
+    void    AddHardcodedButtons();
+
+    // Rescan the start-menu folders and rebuild all buttons. The root
+    // window lives as long as the taskbar and is only shown/hidden, so
+    // without this, shortcuts added after shell start never appear.
+    void    RefreshEntries();
 
     void    Paint(PaintCanvas &canvas);
 

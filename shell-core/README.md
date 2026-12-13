@@ -128,10 +128,17 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 
 核心在桌面模式启动后执行一次种子（`micpe/micpe_components.cpp` 的 `MicpeSeedFirstRun`）：
 
-1. **开始菜单 Programs 快捷方式**（`CSIDL_PROGRAMS` 解析目录，已存在不覆盖）：
-   设置、任务管理器、此电脑（`::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`）、
-   文件资源管理器（核心自身路径）、记事本（`%SystemRoot%\System32\notepad.exe`）、
-   命令提示符（`%SystemRoot%\System32\cmd.exe`）。
+1. **开始菜单快捷方式**（双写两层，已存在不覆盖）：根菜单枚举
+   `CSIDL_STARTMENU` 并在顶层显示其条目，`CSIDL_PROGRAMS` 条目只出现在
+   「程序」子菜单里，因此同一批快捷方式同时种到两层（根层保证打开
+   开始菜单第一眼可见，Programs 层保持标准位置）。清单：设置、
+   任务管理器（同目录组件 exe）、此电脑（`::{20D04FE0-3AEA-1069-A2D8-08002B30309D}`）、
+   文件资源管理器（核心自身路径）、记事本、命令提示符、注册表编辑器、
+   画图、Windows PowerShell。每个目标先做存在性检查（`%SystemRoot%\System32`
+   等路径，记事本/注册表编辑器另查 `%SystemRoot%` 根目录），映像里缺失的
+   工具直接跳过、不留死链。种子在任务栏创建之前执行，且根菜单每次打开
+   时重扫（`StartMenuRoot::RefreshEntries`），首启即可见、之后新增的
+   快捷方式下次打开即出现。
 2. **桌面「此电脑」兜底**：检查 HKLM/HKCU
    `Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace`
    是否含此电脑 CLSID 子键，缺失时在桌面目录（`CSIDL_DESKTOPDIRECTORY`）放

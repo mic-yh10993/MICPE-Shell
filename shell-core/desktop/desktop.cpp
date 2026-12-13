@@ -383,6 +383,13 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     _hSHNotify = SHChangeNotifyRegister(_hwnd, fSources,
                                         SHCNE_CREATE | SHCNE_MKDIR, WM_SHNOTIFY, 1, &ps);
 
+    // MICPE-Shell: first-run seeding runs BEFORE the taskbar is created.
+    // StartMenuRoot scans CSIDL_STARTMENU/CSIDL_PROGRAMS when the taskbar
+    // builds it, so shortcuts seeded afterwards would be missing from
+    // the root menu on first boot (the root also rescans on open; see
+    // StartMenuRoot::RefreshEntries).
+    MicpeSeedFirstRun();
+
     // create the explorer bar
     if (JCFG_TB(2, "notaskbar").ToBool() == FALSE) {
         _desktopBar = DesktopBar::Create();
@@ -393,10 +400,8 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
 
     RegisterHotkeys();
 
-    // MICPE-Shell: first-run seeding (idempotent, best-effort) and the
-    // best-effort Ctrl+Alt+Del capture hook. Both run after the desktop
-    // and taskbar exist; neither may block startup.
-    MicpeSeedFirstRun();
+    // MICPE-Shell: best-effort Ctrl+Alt+Del capture hook (seeding ran
+    // above, before taskbar creation). Neither may block startup.
     MicpeInstallSasHook();
     return 0;
 }
