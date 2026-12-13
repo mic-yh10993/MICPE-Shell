@@ -1,12 +1,35 @@
-
-
+// WinXShell project file (slorelee), distributed with PExplorer under
+// LGPL-2.1-or-later; see shell-core/README.md for provenance.
+// Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
 #include <precomp.h>
-#include <Dwmapi.h>
 
 #include "../resource.h" /* IDI_EXPLORER */
 #include "fileexplorer.h"
 
-#pragma comment(lib, "Dwmapi.lib")
+// MICPE-Shell: dwmapi.dll is not guaranteed in System32 when DWM is off in
+// the target PE, so DwmGetWindowAttribute is resolved dynamically instead of
+// linking Dwmapi.lib. Missing DLL or export => treated as "DWM not enabled".
+typedef HRESULT (WINAPI *PFN_DwmGetWindowAttribute)(HWND, DWORD, PVOID, DWORD);
+#ifndef DWMWA_NCRENDERING_ENABLED
+#define DWMWA_NCRENDERING_ENABLED 1
+#endif
+static BOOL MicpeDwmNcRenderingEnabled(HWND hwnd)
+{
+    static PFN_DwmGetWindowAttribute s_pfn = NULL;
+    static BOOL s_tried = FALSE;
+    if (!s_tried) {
+        s_tried = TRUE;
+        HMODULE hDwm = LoadLibrary(TEXT("dwmapi.dll"));
+        if (hDwm)
+            s_pfn = (PFN_DwmGetWindowAttribute)GetProcAddress(hDwm, "DwmGetWindowAttribute");
+    }
+    if (!s_pfn)
+        return FALSE;
+    BOOL enabled = FALSE;
+    if (FAILED(s_pfn(hwnd, DWMWA_NCRENDERING_ENABLED, &enabled, sizeof(BOOL))))
+        return FALSE;
+    return enabled;
+}
 
 #define CLSID_MyComputerName     TEXT("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
 #define CLSID_RecycleBinName     TEXT("::{645FF040-5081-101B-9F08-00AA002F954E}")
@@ -128,7 +151,7 @@ HWND FileExplorerWindow::Create(HWND hwnd, String path)
 
     BOOL minbutton_hook = JCFG2_DEF("JS_FILEEXPLORER", "minbutton_hook", false).ToBool();
 
-    DwmGetWindowAttribute(hFrame, DWMWA_NCRENDERING_ENABLED, &dwmEnabled, sizeof(BOOL));
+    dwmEnabled = MicpeDwmNcRenderingEnabled(hFrame);
     if (!minbutton_hook && dwmEnabled) {
         TCHAR sysPathBuff[MAX_PATH] = { 0 };
         GetWindowsDirectory(sysPathBuff, MAX_PATH);
