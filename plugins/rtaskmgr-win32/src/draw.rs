@@ -429,7 +429,6 @@ fn agg_text(d: &Data, m: Metric) -> String {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SettingId {
     Theme,
-    Tray,
     Autostart,
     Etw,
     GpuTemp,
@@ -438,7 +437,6 @@ pub enum SettingId {
 pub fn setting_text(id: SettingId) -> (&'static str, &'static str) {
     match id {
         SettingId::Theme => (t!("Тема оформления", "Theme", ja: "テーマ", pt: "Tema", zh: "主题"), t!("Светлая, тёмная или как в системе", "Light, dark or follow the system", ja: "ライト、ダーク、またはシステムに従う", pt: "Claro, escuro ou seguir o sistema", zh: "浅色、深色或跟随系统")),
-        SettingId::Tray => (t!("Закрытие окна сворачивает в трей", "Closing the window minimizes to tray", ja: "ウィンドウを閉じるとトレイに最小化", pt: "Fechar a janela minimiza para a bandeja", zh: "关闭窗口时最小化到托盘"), t!("Программа продолжит собирать историю и применять правила; вернуть окно можно по Ctrl+Alt+T", "The program keeps collecting history and applying rules; bring the window back with Ctrl+Alt+T", ja: "プログラムは履歴の収集とルールの適用を続けます。ウィンドウは Ctrl+Alt+T で戻せます", pt: "O programa continua coletando o histórico e aplicando as regras; traga a janela de volta com Ctrl+Alt+T", zh: "程序会持续收集历史记录并应用规则；按 Ctrl+Alt+T 可将窗口调回来")),
         SettingId::Autostart => (t!("Запускать при входе в Windows", "Start with Windows", ja: "Windows と同時に起動", pt: "Iniciar com o Windows", zh: "随 Windows 启动"), t!("Сразу в трей, без окна", "Straight to the tray, no window", ja: "ウィンドウを表示せず、直接トレイへ", pt: "Direto na bandeja, sem janela", zh: "直接进托盘，不显示窗口")),
         SettingId::Etw => (t!("Сеть по процессам", "Per-process network", ja: "プロセスごとのネットワーク", pt: "Rede por processo", zh: "按进程统计网络"), t!("Колонка «Сеть» в процессах (ETW). Требуются права администратора", "'Network' column in Processes (ETW). Needs administrator rights", ja: "「プロセス」の「ネットワーク」列 (ETW)。管理者権限が必要です", pt: "Coluna 'Rede' em Processos (ETW). Exige direitos de administrador", zh: "进程中的「网络」列（ETW）。需要管理员权限")),
         SettingId::GpuTemp => (t!("Всегда читать температуру GPU", "Always read GPU temperature", ja: "GPU 温度を常に読み取る", pt: "Sempre ler a temperatura da GPU", zh: "始终读取 GPU 温度"), t!("Иначе температура читается только на странице GPU. Постоянный опрос может будить дискретную видеокарту ноутбука", "Otherwise the temperature is read only on the GPU page. Constant polling can wake a laptop's discrete GPU", ja: "オフの場合、温度は GPU ページでのみ読み取られます。常時ポーリングするとノート PC の外部 GPU が起動することがあります", pt: "Caso contrário, a temperatura é lida só na página da GPU. A leitura constante pode acordar a GPU dedicada de um notebook", zh: "否则温度仅在 GPU 页面读取。持续轮询可能唤醒笔记本的独立显卡")),
@@ -448,7 +446,6 @@ pub fn setting_text(id: SettingId) -> (&'static str, &'static str) {
 pub fn setting_on(id: SettingId, d: &Data) -> bool {
     match id {
         SettingId::Theme => false,
-        SettingId::Tray => d.cfg.to_tray,
         SettingId::Autostart => crate::startup::self_autostart(),
         SettingId::Etw => d.etw.is_some(),
         SettingId::GpuTemp => d.cfg.gpu_temp_always,
