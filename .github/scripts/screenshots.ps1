@@ -189,7 +189,9 @@ try {
   $defview = [U32]::FindChildByClass($progman, 'SHELLDLL_DefView')
   Assert ($defview -ne [IntPtr]::Zero) 'desktop shell view (SHELLDLL_DefView) hosted'
   $lp = [IntPtr]((300 -shl 16) -bor 300)
-  [U32]::SendMessage($defview, 0x007B, $defview, $lp) | Out-Null  # WM_CONTEXTMENU
+  # PostMessage, not SendMessage: the shell view shows its menu with a modal TrackPopupMenu
+  # loop, so a synchronous SendMessage would never return (run 79 hung here).
+  [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null  # WM_CONTEXTMENU
   $menu = WaitWindow 'desktop context menu (#32768)' 8 { [U32]::FindByClass('#32768') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop context menu opens'
   CaptureScreen 'desktop-menu.png'
@@ -198,7 +200,8 @@ try {
   # ---- start menu + seeded standard apps (acceptance 6) ----
   $startBtn = [U32]::FindChildByClass($tray, 'Start')
   Assert ($startBtn -ne [IntPtr]::Zero) 'start button exists'
-  [U32]::SendMessage($startBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null  # BM_CLICK
+  # PostMessage BM_CLICK: the start menu also runs a modal loop; SendMessage would block.
+  [U32]::PostMessage($startBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null  # BM_CLICK
   $startMenu = WaitWindow 'start menu (ReactosStartmenuClass)' 8 { [U32]::FindByClassPid('ReactosStartmenuClass', $corePid) }
   Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens'
   Start-Sleep -Seconds 1
