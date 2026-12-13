@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // MICPE-Shell core component wiring: launching the Rust plugin executables
 // that live next to MICPE-Shell.exe, first-run seeding, the configuration
 // reload message and the best-effort Ctrl+Alt+Del capture.

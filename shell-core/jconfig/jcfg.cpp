@@ -1,7 +1,7 @@
-// WinXShell project file (slorelee), distributed with PExplorer under
+﻿// WinXShell project file (slorelee), distributed with PExplorer under
 // LGPL-2.1-or-later; see shell-core/README.md for provenance.
 // Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
-﻿
+
 #include <string>
 #include <fstream>
 #include <sstream>

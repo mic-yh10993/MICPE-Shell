@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // MICPE-Shell core component wiring. See micpe_components.h and
 // shell-core/README.md ("组件接线约定") for the shared conventions.
 //
@@ -10,6 +10,7 @@
 
 #include <shlobj.h>
 #include <shobjidl.h>
+#include <shlguid.h>
 #include <shellapi.h>
 #include <tchar.h>
 #include <strsafe.h>
