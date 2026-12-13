@@ -75,6 +75,12 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  public static void MinimizeByClass(string cls) {
+    EnumWindows((h, l) => {
+      if (ClassOf(h) == cls && IsWindowVisible(h)) { ShowWindow(h, 6); } // SW_MINIMIZE
+      return true;
+    }, IntPtr.Zero);
+  }
   public static bool AnyDialogOfPid(uint pid) {
     bool any = false;
     EnumWindows((h, l) => {
@@ -182,6 +188,10 @@ try {
   Assert ($progman -ne [IntPtr]::Zero) 'desktop Progman window exists'
   Assert ($tray -ne [IntPtr]::Zero) 'taskbar Shell_TrayWnd window exists'
   Start-Sleep -Seconds 3
+  # keep runner terminal windows out of the screen captures
+  [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
+  [U32]::MinimizeByClass('ConsoleWindowClass')
+  Start-Sleep -Milliseconds 600
   CaptureScreen 'desktop.png'
   CaptureWindow $tray 'taskbar.png'
 
@@ -205,6 +215,7 @@ try {
   $startMenu = WaitWindow 'start menu (ReactosStartmenuClass)' 8 { [U32]::FindByClassPid('ReactosStartmenuClass', $corePid) }
   Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens'
   Start-Sleep -Seconds 1
+  CaptureWindow $startMenu 'start-menu.png'
   CaptureScreen 'start.png'
   $startRoot = [Environment]::GetFolderPath('StartMenu')
   $programs = [Environment]::GetFolderPath('Programs')
@@ -309,10 +320,18 @@ try {
   Start-Sleep -Seconds 1
 
   # ---- hardlink launches (explorer.exe / Taskmgr.exe) ----
-  $linkDir = Join-Path $env:RUNNER_TEMP 'micpe-links'
+  # links must live on the same volume as the install dir (C:); RUNNER_TEMP is on D: and
+  # hardlinks cannot cross volumes (run 80 failed here). Fall back to symlinks.
+  $linkDir = Join-Path $env:SystemRoot 'Temp\micpe-links'
   New-Item -ItemType Directory -Force $linkDir | Out-Null
-  cmd /c "mklink /H `"$linkDir\explorer.exe`" `"$core`"" | Out-Null
-  cmd /c "mklink /H `"$linkDir\Taskmgr.exe`" `"$(Join-Path $install 'MICPE-TaskMgr.exe')`"" | Out-Null
+  function MakeLink($link, $target) {
+    if (Test-Path $link) { Remove-Item $link -Force }
+    cmd /c "mklink /H `"$link`" `"$target`"" | Out-Host
+    if (-not (Test-Path $link)) { cmd /c "mklink `"$link`" `"$target`"" | Out-Host }
+    Assert (Test-Path $link) "link created: $link"
+  }
+  MakeLink (Join-Path $linkDir 'explorer.exe') $core
+  MakeLink (Join-Path $linkDir 'Taskmgr.exe') (Join-Path $install 'MICPE-TaskMgr.exe')
   $lt = Start-Process (Join-Path $linkDir 'Taskmgr.exe') -PassThru
   $ltWin = WaitWindow 'taskmgr via Taskmgr.exe link' 20 { [U32]::FindMainWindow([uint32]$lt.Id) }
   Assert ($ltWin -ne [IntPtr]::Zero) 'Taskmgr.exe hardlink launches task manager'
