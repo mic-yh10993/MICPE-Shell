@@ -9,6 +9,7 @@ members = [
     "plugins/rust-settings",
     "plugins/photoview",
     "plugins/panels",
+    "plugins/archive",
     "hookdll",
 ]
 
