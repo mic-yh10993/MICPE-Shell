@@ -100,9 +100,9 @@ BEGIN
     "BEGIN\r\n"
     "IDS_VERSION_STR ""V2.0 RC4""\r\n"
     "#ifdef UNICODE\r\n"
-    "IDS_EXPLORER_VERSION_STR ""WinXShell %0s""\r\n"
+    "IDS_EXPLORER_VERSION_STR ""MICPE-Shell %0s""\r\n"
     "#else\r\n"
-    "IDS_EXPLORER_VERSION_STR ""WinXShell Ansi %0s""\r\n"
+    "IDS_EXPLORER_VERSION_STR ""MICPE-Shell Ansi %0s""\r\n"
     "#endif\r\n"
     "END\r\n"
     "#endif\r\n"
@@ -204,11 +204,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "FreeMan"
-            VALUE "FileDescription", "Windows WinXShell"
+            VALUE "FileDescription", "MICPE-Shell"
             VALUE "FileVersion", "1,0,8,15"
-            VALUE "InternalName", "WinXShell"
+            VALUE "InternalName", "MICPE-Shell"
             VALUE "LegalCopyright", "(c) FreeMan. All rights reserved."
-            VALUE "OriginalFilename", "WinXShell.exe"
+            VALUE "OriginalFilename", "MICPE-Shell.exe"
             VALUE "ProductName", "WINXSHELL.EXE"
             VALUE "ProductVersion", "1.0.0.0"
         END
@@ -239,9 +239,9 @@ STRINGTABLE DISCARDABLE
 BEGIN
 IDS_VERSION_STR "V2.0 RC4"
 #ifdef UNICODE
-IDS_EXPLORER_VERSION_STR "WinXShell %0s"
+IDS_EXPLORER_VERSION_STR "MICPE-Shell %0s"
 #else
-IDS_EXPLORER_VERSION_STR "WinXShell Ansi %0s"
+IDS_EXPLORER_VERSION_STR "MICPE-Shell Ansi %0s"
 #endif
 END
 #endif

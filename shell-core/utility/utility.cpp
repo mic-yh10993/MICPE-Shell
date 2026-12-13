@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -104,20 +105,20 @@ void display_error(HWND hwnd, DWORD error)  //@@ CONTEXT mit ausgeben -> display
         LOG(FmtString(TEXT("display_error(%#x): %s"), error, msg));
 
         SetLastError(0);
-        MessageBox(hwnd, msg, TEXT("WinXShell"), MB_OK);
+        MessageBox(hwnd, msg, TEXT("MICPE-Shell"), MB_OK);
 
         if (GetLastError() == ERROR_INVALID_WINDOW_HANDLE)
-            MessageBox(0, msg, TEXT("WinXShell"), MB_OK);
+            MessageBox(0, msg, TEXT("MICPE-Shell"), MB_OK);
     } else {
         LOG(FmtString(TEXT("Unknown Error %#x"), error));
 
         FmtString msg(TEXT("Unknown Error %#x"), error);
 
         SetLastError(0);
-        MessageBox(hwnd, msg, TEXT("WinXShell"), MB_OK);
+        MessageBox(hwnd, msg, TEXT("MICPE-Shell"), MB_OK);
 
         if (GetLastError() == ERROR_INVALID_WINDOW_HANDLE)
-            MessageBox(0, msg, TEXT("WinXShell"), MB_OK);
+            MessageBox(0, msg, TEXT("MICPE-Shell"), MB_OK);
     }
 
     LocalFree(msg);

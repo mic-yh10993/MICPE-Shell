@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -1221,7 +1222,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
                     "-nodesktop    disable desktop mode\r\n"
                     "-explorer        display cabinet window regardless of enabled desktop mode\r\n"
                     "\r\n"
-                    "-install        replace previous shell application with WinXShell\r\n"
+                    "-install        replace previous shell application with MICPE-Shell\r\n"
                     "\r\n"
                     "-noautostart    disable autostarts\r\n"
                     "-autostart    enable autostarts regardless of debug build\r\n"
@@ -1230,7 +1231,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
                     "\r\n"
                     "-debug        activate GDB remote debugging stub\r\n"
                     "-break        activate debugger breakpoint\r\n",
-                    "WinXShell - command line options", MB_OK);
+                    "MICPE-Shell - command line options", MB_OK);
     }
 
     Thread *pSSOThread = NULL;

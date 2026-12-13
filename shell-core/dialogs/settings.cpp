@@ -14,7 +14,8 @@
  * You should have received a copy of the GNU Lesser General Public
  * License along with this library; if not, write to the Free Software
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301  USA
- */
+  * Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
+*/
 
 
 //
@@ -42,7 +43,7 @@ void ExplorerPropertySheet(HWND hparent)
 
     ps.dwFlags |= PSH_USEICONID | PSH_PROPTITLE;
     ps.pszIcon = MAKEINTRESOURCE(IDI_WINXSHELL);
-    ps.pszCaption = TEXT("WinXShell");
+    ps.pszCaption = TEXT("MICPE-Shell");
 
     PropSheetPage psp1(IDD_DESKBAR_DESKTOP, WINDOW_CREATOR(DesktopSettingsDlg));
     psp1.dwFlags |= PSP_USETITLE;
