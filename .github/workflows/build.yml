@@ -10,6 +10,43 @@ permissions:
   contents: write
 
 jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build shell core (C++)
+        run: msbuild shell-core/MICPE-Shell.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:minimal
+
+      - name: Verify core exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path shell-core -Recurse -Filter MICPE-Shell.exe | Select-Object -First 1
+          if (-not $exe) { throw "MICPE-Shell.exe not found under shell-core" }
+          Write-Host "core exe: $($exe.FullName) $($exe.Length) bytes"
+          $bytes = [System.IO.File]::ReadAllBytes($exe.FullName)
+          $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+          $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+          Write-Host ("PE machine: 0x{0:X4}" -f $machine)
+          if ($machine -ne 0x8664) { throw "core exe is not x86-64" }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem -Path "$vs\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          $deps = & $dumpbin.FullName /dependents $exe.FullName | Out-String
+          Write-Host $deps
+          if ($deps -match 'dwmapi\.dll') { throw "dwmapi.dll must not be a link-time dependency (dynamic load required)" }
+          Copy-Item $exe.FullName core-exe-out.exe -Force
+
+      - name: Upload core exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: MICPE-Shell-core-exe
+          path: core-exe-out.exe
+
   build:
     runs-on: windows-latest
     steps:
