@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  core:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,26 +39,16 @@ jobs:
           $deps = & $dumpbin.FullName /dependents $exe.FullName | Out-String
           Write-Host $deps
           if ($deps -match 'dwmapi\.dll') { throw "dwmapi.dll must not be a link-time dependency (dynamic load required)" }
-          Copy-Item $exe.FullName core-exe-out.exe -Force
-
-      - name: Upload core exe
-        uses: actions/upload-artifact@v4
-        with:
-          name: MICPE-Shell-core-exe
-          path: core-exe-out.exe
-
-  build:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item $exe.FullName staging/MICPE-Shell.exe -Force
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build
+      - name: Build components (Rust)
         run: cargo build --release
 
-      - name: Test
+      - name: Test components (Rust)
         run: cargo test --release
 
       - name: Screenshots
@@ -70,18 +60,28 @@ jobs:
         run: |
           $dist = "dist/MICPE-Shell"
           New-Item -ItemType Directory -Force $dist | Out-Null
-          # single component + dll: the host exe carries every component, the dll only the window hook
-          $exe = "target/release/MICPE-Shell.exe"
-          if (-not (Test-Path $exe)) { throw "missing $exe" }
-          Copy-Item $exe $dist
-          Write-Host "MICPE-Shell.exe`t$((Get-Item $exe).Length) bytes"
-          $dll = "target/release/MICPE_ShellHook.dll"
-          if (-not (Test-Path $dll)) { throw "missing $dll" }
-          Copy-Item $dll (Join-Path $dist "MICPE-ShellHook.dll")
-          Write-Host "MICPE-ShellHook.dll`t$((Get-Item $dll).Length) bytes"
-          foreach ($f in @("packaging/PECMD.ini","packaging/startnet.cmd","packaging/说明文档.md","LICENSE-MIT","LICENSE-APACHE","README.md")) {
-            if (-not (Test-Path $f)) { throw "missing $f" }
-            Copy-Item $f $dist
+          # v0.5.0: C++ shell core + Rust component exes, all in one directory
+          $files = @(
+            @{ src = "staging/MICPE-Shell.exe";        dst = "MICPE-Shell.exe" },
+            @{ src = "shell-core/WinXShell.jcfg";     dst = "WinXShell.jcfg" },
+            @{ src = "packaging/wallpaper.jpg";       dst = "wallpaper.jpg" },
+            @{ src = "target/release/MICPE-TaskMgr.exe";   dst = "MICPE-TaskMgr.exe" },
+            @{ src = "target/release/MICPE-Settings.exe";  dst = "MICPE-Settings.exe" },
+            @{ src = "target/release/MICPE-Panels.exe";    dst = "MICPE-Panels.exe" },
+            @{ src = "target/release/MICPE-Archive.exe";   dst = "MICPE-Archive.exe" },
+            @{ src = "target/release/MICPE-PhotoView.exe"; dst = "MICPE-PhotoView.exe" },
+            @{ src = "packaging/PECMD.ini";           dst = "PECMD.ini" },
+            @{ src = "packaging/startnet.cmd";        dst = "startnet.cmd" },
+            @{ src = "packaging/说明文档.md";          dst = "说明文档.md" },
+            @{ src = "LICENSE";                       dst = "LICENSE" },
+            @{ src = "LICENSE-MIT";                   dst = "LICENSE-MIT" },
+            @{ src = "LICENSE-APACHE";                dst = "LICENSE-APACHE" },
+            @{ src = "README.md";                     dst = "README.md" }
+          )
+          foreach ($f in $files) {
+            if (-not (Test-Path $f.src)) { throw "missing $($f.src)" }
+            Copy-Item $f.src (Join-Path $dist $f.dst) -Force
+            Write-Host "$($f.dst)`t$((Get-Item $f.src).Length) bytes"
           }
           $zip = "dist/MICPE-Shell.zip"
           Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force

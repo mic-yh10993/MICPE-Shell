@@ -107,26 +107,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "micpe-explorer"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "windows",
- "windows-core",
- "windows-sys",
- "winrust-common",
-]
-
-[[package]]
-name = "micpe-hotkeys"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "windows-sys",
- "winrust-common",
-]
-
-[[package]]
 name = "micpe-panels"
 version = "0.1.0"
 dependencies = [
@@ -154,38 +134,6 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
- "windows-sys",
- "winrust-common",
-]
-
-[[package]]
-name = "micpe-shell"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "micpe-explorer",
- "micpe-hotkeys",
- "micpe-photoview",
- "micpe-settings",
- "micpe-taskbar",
- "micpe-taskmgr",
- "windows-sys",
- "winrust-common",
-]
-
-[[package]]
-name = "micpe-shellhook"
-version = "0.1.0"
-dependencies = [
- "windows-sys",
-]
-
-[[package]]
-name = "micpe-taskbar"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "windows",
  "windows-sys",
  "winrust-common",
 ]

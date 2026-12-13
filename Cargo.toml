@@ -1,16 +1,11 @@
 [workspace]
 members = [
     "common",
-    "ReShell",
-    "plugins/topbar",
     "plugins/rtaskmgr-win32",
-    "plugins/rust-explorer",
-    "plugins/rs-shell",
     "plugins/rust-settings",
     "plugins/photoview",
     "plugins/panels",
     "plugins/archive",
-    "hookdll",
 ]
 
 [profile.release]
