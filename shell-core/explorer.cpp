@@ -1039,6 +1039,14 @@ static void ChangeUserProfileEnv()
     TCHAR userprofile[MAX_PATH + 1] = { 0 };
     if (g_Globals._isWinPE) {
         GetEnvironmentVariable(TEXT("USERPROFILE"), userprofile, MAX_PATH);
+        // MICPE-Shell guard: the builder already prepares a usable user
+        // environment (writable profile with the folders the shell
+        // needs). When USERPROFILE already points at an existing,
+        // writable directory, leave the environment untouched instead of
+        // fighting the builder's fix; only fall back to the upstream
+        // rewrite below when the current profile is unusable.
+        if (MicpeDirUsable(userprofile))
+            return;
         if (_tcsicmp(userprofile, TEXT("X:\\windows\\system32\\config\\systemprofile")) == 0) {
             _tcscpy(userprofile, TEXT("X:\\Users\\Default"));
             SetEnvironmentVariable(TEXT("USERPROFILE"), userprofile);
@@ -1134,10 +1142,16 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
         nShowCmd = SW_HIDE;
 #endif
 
+    // MICPE-Shell: startup-item processing (services/startup.c) is off
+    // by default: the PE boot chain is owned by the builder/PECMD, and
+    // running startup.c as well would execute Run/RunOnce items twice.
+    // Only an explicit -autostart turns it back on; -noautostart still
+    // wins when both are given.
+    autostart = false;
+    if (_tcsstr(ext_options, TEXT("-autostart")))
+        autostart = true;
     if (_tcsstr(ext_options, TEXT("-noautostart")))
         autostart = false;
-    else if (_tcsstr(ext_options, TEXT("-autostart")))
-        autostart = true;
 
 #ifndef __WINE__
     if (_tcsstr(ext_options, TEXT("-console"))) {
