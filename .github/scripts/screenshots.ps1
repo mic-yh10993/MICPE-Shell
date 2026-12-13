@@ -152,15 +152,32 @@ New-Item -ItemType Directory -Force (Join-Path $testDir 'subfolder') | Out-Null
 $explorerWasRunning = $false
 try {
   # ---- run our core as the session shell ----
+  # Winlogon auto-restarts explorer.exe (AutoRestartShell) and the core only starts its desktop
+  # when no other shell runs; disable auto-restart, kill explorer, and pass -desktop (force
+  # desktop mode) to mirror the PE startup path where no competing shell exists.
+  Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 0 -ErrorAction SilentlyContinue
   if (Get-Process explorer -ErrorAction SilentlyContinue) {
     $explorerWasRunning = $true
     Stop-Process -Name explorer -Force
-    Start-Sleep -Seconds 2
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline -and (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 400 }
   }
-  $coreProc = Start-Process $core -PassThru
+  $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
-  $progman = WaitWindow 'Progman (core)' 40 { [U32]::FindByClassPid('Progman', $corePid) }
+  $progman = [IntPtr]::Zero
+  $deadline = (Get-Date).AddSeconds(40)
+  while ((Get-Date) -lt $deadline) {
+    $progman = [U32]::FindByClassPid('Progman', $corePid)
+    if ($progman -ne [IntPtr]::Zero) { break }
+    if ($coreProc.HasExited) { Log "core exited early, exitcode=$($coreProc.ExitCode)"; break }
+    Start-Sleep -Milliseconds 400
+  }
+  if ($progman -eq [IntPtr]::Zero) {
+    Log "core HasExited=$($coreProc.HasExited)"
+    Log "top-level windows of core pid: $([U32]::FindMainWindow($corePid))"
+    throw 'timeout waiting for Progman (core)'
+  }
   $tray = WaitWindow 'Shell_TrayWnd (core)' 40 { [U32]::FindByClassPid('Shell_TrayWnd', $corePid) }
   Assert ($progman -ne [IntPtr]::Zero) 'desktop Progman window exists'
   Assert ($tray -ne [IntPtr]::Zero) 'taskbar Shell_TrayWnd window exists'
@@ -310,6 +327,7 @@ finally {
     Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   }
   if ($explorerWasRunning) {
+    Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 1 -ErrorAction SilentlyContinue
     Start-Process explorer.exe
   }
 }
