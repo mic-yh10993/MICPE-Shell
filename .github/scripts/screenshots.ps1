@@ -43,6 +43,21 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  public static IntPtr FindByClassPidVisible(string cls, uint pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      if (PidOf(h) == pid && ClassOf(h) == cls && IsWindowVisible(h)) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static void ClickAt(int x, int y) {
+    SetCursorPos(x, y);
+    mouse_event(0x0002, 0, 0, 0, IntPtr.Zero); // LEFTDOWN
+    mouse_event(0x0004, 0, 0, 0, IntPtr.Zero); // LEFTUP
+  }
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   public static IntPtr FindByClass(string cls) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -210,13 +225,16 @@ try {
   # ---- start menu + seeded standard apps (acceptance 6) ----
   $startBtn = [U32]::FindChildByClass($tray, 'Start')
   Assert ($startBtn -ne [IntPtr]::Zero) 'start button exists'
-  # PostMessage BM_CLICK: the start menu also runs a modal loop; SendMessage would block.
-  [U32]::PostMessage($startBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null  # BM_CLICK
-  $startMenu = WaitWindow 'start menu (ReactosStartmenuClass)' 8 { [U32]::FindByClassPid('ReactosStartmenuClass', $corePid) }
-  Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens'
-  Start-Sleep -Seconds 1
-  CaptureWindow $startMenu 'start-menu.png'
+  # real mouse click (run 81: posted BM_CLICK left the menu closed by capture time and
+  # PrintWindow on the menu returns black; screen capture with the menu visible is the evidence)
+  $btnRect = New-Object U32+RECT
+  [U32]::GetWindowRect($startBtn, [ref]$btnRect) | Out-Null
+  [U32]::ClickAt([int](($btnRect.Left + $btnRect.Right) / 2), [int](($btnRect.Top + $btnRect.Bottom) / 2))
+  $startMenu = WaitWindow 'start menu visible (ReactosStartmenuClass)' 8 { [U32]::FindByClassPidVisible('ReactosStartmenuClass', $corePid) }
+  Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens (visible)'
+  Start-Sleep -Milliseconds 600
   CaptureScreen 'start.png'
+  CaptureWindow $startMenu 'start-menu.png'
   $startRoot = [Environment]::GetFolderPath('StartMenu')
   $programs = [Environment]::GetFolderPath('Programs')
   foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk','此电脑.lnk')) {
