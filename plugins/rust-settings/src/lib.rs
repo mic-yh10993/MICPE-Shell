@@ -15,6 +15,7 @@
 #[macro_use]
 extern crate winrust_common;
 mod audio;
+mod jcfg;
 mod bt;
 mod display;
 mod ext;
@@ -96,12 +97,13 @@ enum Op {
     HotName, // asks for the hotspot's network name
     HotPass, // asks for the hotspot's password
     UiLang, // the language of every WinRust program
-    Theme,     // light / dark of the shell
-    Accent,    // the shell accent colour
-    Align,     // taskbar alignment
-    ViewMode,  // the file manager's default view
-    Autohide,  // the taskbar hides itself
-    ShowHidden, // the file manager shows hidden items
+    Theme,     // light / dark of the shell (JS_TASKBAR/theme + colours)
+    Accent,    // the shell accent colour (JS_TASKBAR/bkcolor2)
+    WallStyle, // the wallpaper fit (JS_DESKTOP/wallpaperstyle)
+    BarHeight, // the taskbar height (JS_TASKBAR/height)
+    SmallIcon, // small taskbar icons (JS_TASKBAR/smallicon)
+    IconSize,  // the desktop icon size (JS_DESKTOP/iconsize)
+    DeskView,  // the desktop view mode (JS_DESKTOP/viewmode)
 }
 
 /// The languages the drop-down offers, in the order it shows them.
@@ -122,7 +124,6 @@ enum Cmd {
     BtScan,
     Wallpaper,
     AccentCustom,
-    ResetPins,
 }
 
 const CONFIRM_SECS: u32 = 15;
@@ -216,7 +217,25 @@ fn gb(bytes: u64) -> String {
 }
 
 /// Words that select each page, in the order of `pages()`.
-const PAGE_KEYS: [&[&str]; 8] = [&["display"], &["sound"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["personal", "color", "theme"], &["taskbar", "start"], &["explorer", "folder"], &["about"]];
+const PAGE_KEYS: [&[&str]; 8] = [&["display"], &["sound"], &["network", "wifi", "ethernet"], &["bluetooth", "airplane"], &["personal", "color", "theme", "wallpaper"], &["taskbar", "start"], &["desktop", "icon"], &["about"]];
+
+/// The page argument of an invocation: `--page <name>`, `--page=<name>`, or the legacy first
+/// positional argument (which may be an ms-settings: URI). None when there is none.
+fn page_arg(argv: &[String]) -> Option<String> {
+    let mut it = argv.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--page" {
+            return it.next().cloned();
+        }
+        if let Some(v) = a.strip_prefix("--page=") {
+            return Some(v.to_string());
+        }
+        if !a.starts_with("--") {
+            return Some(a.clone());
+        }
+    }
+    None
+}
 
 /// The page a name or an ms-settings: address points at; the first page when nothing matches.
 fn page_for(arg: &str) -> usize {
@@ -284,7 +303,7 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Theme | Op::Accent | Op::Align | Op::ViewMode)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Theme | Op::Accent | Op::WallStyle | Op::BarHeight | Op::IconSize | Op::DeskView)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -317,10 +336,12 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
             (d.iter().map(|d| d.name.clone()).collect(), d.iter().position(|d| d.default))
         }
         Op::Night => (night_labels(), ext::NIGHT_STEPS.iter().position(|&k| k == ext::night_kelvin())),
-        Op::Theme => (vec![t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色").to_string(), t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").to_string()], Some(if winrust_common::style::style().light() { 0 } else { 1 })),
-        Op::Accent => (ACCENT_NAMES.iter().map(|n| n.to_string()).collect(), ACCENTS.iter().position(|&c| c == winrust_common::style::pal().accent)),
-        Op::Align => (vec![t!("По центру", "Center", ja: "中央", pt: "Centro", zh: "居中").to_string(), t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左对齐").to_string()], Some(winrust_common::style::align_left() as usize)),
-        Op::ViewMode => (vec![t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息").to_string(), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标").to_string(), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标").to_string(), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").to_string(), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表").to_string(), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺").to_string()], Some(view_mode())),
+        Op::Theme => (vec![t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色").to_string(), t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").to_string()], Some(theme_dark() as usize)),
+        Op::Accent => (ACCENT_NAMES.iter().map(|n| n.to_string()).collect(), ACCENTS.iter().position(|&c| c == accent_color())),
+        Op::WallStyle => (vec![t!("Растянуть", "Stretch", ja: "引き伸ばす", pt: "Esticar", zh: "拉伸").to_string(), t!("Замостить", "Tile", ja: "並べて表示", pt: "Lado a lado", zh: "平铺").to_string(), t!("По центру", "Center", ja: "中央", pt: "Centralizar", zh: "居中").to_string()], Some(wall_style())),
+        Op::BarHeight => (BAR_HEIGHTS.iter().map(|h| format!("{h} px")).collect(), Some(bar_height_idx())),
+        Op::IconSize => (ICON_SIZES.iter().map(|s| format!("{s} px")).collect(), Some(icon_size_idx())),
+        Op::DeskView => (vec![t!("Значки", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标").to_string(), t!("Мелкие значки", "Small icons", ja: "小アイコン", pt: "Ícones pequenos", zh: "小图标").to_string(), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表").to_string(), t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息").to_string(), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺").to_string()], Some(desk_view_idx())),
         Op::Plan => power::plans(),
         Op::Screen => power::timeouts(power::Timeout::Screen),
         Op::Sleep => power::timeouts(power::Timeout::Sleep),
@@ -397,14 +418,23 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             winrust_common::style::set_style(if light { winrust_common::style::Style::Road } else { winrust_common::style::Style::Normal });
             sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", light as u32);
             sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", light as u32);
+            jcfg_apply(|j| {
+                j.set_str("JS_TASKBAR", "theme", if light { "light" } else { "dark" });
+                j.set_color("JS_TASKBAR", "bkcolor", if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) });
+                j.set_color("JS_TASKBAR", "textcolor", if light { rgb(27, 27, 27) } else { rgb(255, 255, 255) });
+                j.set_color("JS_DESKTOP", "bkcolor", if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) });
+            });
         }
         (Op::Accent, _) => {
             if let Some(&c) = ACCENTS.get(i) {
                 winrust_common::style::set_custom_color(4, Some(c));
+                jcfg_apply(|j| j.set_color("JS_TASKBAR", "bkcolor2", c));
             }
         }
-        (Op::Align, _) => winrust_common::style::set_align_left(i == 1),
-        (Op::ViewMode, _) => set_view_mode(i),
+        (Op::WallStyle, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "wallpaperstyle", i as i64)),
+        (Op::BarHeight, _) => jcfg_apply(|j| j.set_i64("JS_TASKBAR", "height", BAR_HEIGHTS.get(i).copied().unwrap_or(40))),
+        (Op::IconSize, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "iconsize", ICON_SIZES.get(i).copied().unwrap_or(32))),
+        (Op::DeskView, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "viewmode", DESK_VIEWS.get(i).copied().unwrap_or(1))),
         (Op::Night, _) => ext::set_night(ext::NIGHT_STEPS.get(i).copied().unwrap_or(0)),
         (Op::Plan, _) => power::set_plan(i),
         (Op::Screen, _) => power::set_timeout(power::Timeout::Screen, i),
@@ -703,9 +733,10 @@ fn apps_rows(list: &[ext::App]) -> Vec<Row> {
 /// The rows of the pages that change by themselves; the others are built once.
 fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
     match page {
-        0 => Some(display_rows()),
+        // The power rows live on the Display page; they used to be keyed to page 2, which
+        // shadowed NET_PAGE and replaced the Network page's rows with power rows on refresh.
+        0 => Some(display_rows().into_iter().chain(power_rows()).collect()),
         1 => Some(sound_rows()),
-        2 => Some(power_rows()),
         NET_PAGE => Some(network_rows()),
         BT_PAGE => Some(bt_rows()),
         _ => None,
@@ -716,53 +747,81 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
 const ACCENTS: [u32; 8] = [0x00C06700, 0x00D47800, 0x00B86487, 0x00878303, 0x00058249, 0x001050CA, 0x001C2BC4, 0x008C00E3];
 const ACCENT_NAMES: [&str; 8] = ["蓝", "天蓝", "紫", "青", "绿", "橙", "红", "粉"];
 
+/// Writes WinXShell.jcfg through jcfg::update and reports a failure in the bottom bar.
+fn jcfg_apply(f: impl FnOnce(&mut jcfg::Jcfg)) {
+    if let Err(e) = jcfg::update(f) {
+        note(e);
+    }
+}
+
+fn theme_dark() -> bool {
+    jcfg::read().get_str("JS_TASKBAR", "theme").map(|s| s == "dark").unwrap_or_else(|| !winrust_common::style::style().light())
+}
+
+fn accent_color() -> u32 {
+    jcfg::read().get_color("JS_TASKBAR", "bkcolor2").unwrap_or_else(|| winrust_common::style::pal().accent)
+}
+
 fn theme_text() -> String {
-    if winrust_common::style::style().light() { t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色").into() } else { t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").into() }
+    if theme_dark() { t!("Тёмная", "Dark", ja: "ダーク", pt: "Escuro", zh: "深色").into() } else { t!("Светлая", "Light", ja: "ライト", pt: "Claro", zh: "浅色").into() }
 }
 
 fn accent_text() -> String {
-    let a = winrust_common::style::pal().accent;
+    let a = accent_color();
     ACCENTS.iter().position(|&c| c == a).map(|i| ACCENT_NAMES[i].to_string()).unwrap_or_else(|| format!("#{:02X}{:02X}{:02X}", a & 255, a >> 8 & 255, a >> 16 & 255))
 }
 
-fn align_text() -> String {
-    if winrust_common::style::align_left() { t!("Слева", "Left", ja: "左", pt: "Esquerda", zh: "左对齐").into() } else { t!("По центру", "Center", ja: "中央", pt: "Centro", zh: "居中").into() }
+const BAR_HEIGHTS: [i64; 4] = [32, 40, 48, 56];
+const ICON_SIZES: [i64; 4] = [32, 48, 64, 96];
+const DESK_VIEWS: [i64; 5] = [1, 2, 3, 4, 6]; // FVM_ICON, FVM_SMALLICON, FVM_LIST, FVM_DETAILS, FVM_TILE
+
+fn nearest_idx(vals: &[i64], v: i64) -> usize {
+    vals.iter().position(|&x| x == v).unwrap_or_else(|| vals.iter().enumerate().min_by_key(|(_, x)| (*x - v).abs()).map(|(i, _)| i).unwrap_or(0))
 }
 
-fn view_file() -> std::path::PathBuf {
-    winrust_common::config_dir().join("view.txt")
+fn wall_style() -> usize {
+    jcfg::read().get_i64("JS_DESKTOP", "wallpaperstyle").unwrap_or(0).clamp(0, 2) as usize
 }
 
-fn view_mode() -> usize {
-    std::fs::read_to_string(view_file()).ok().and_then(|t| t.trim().parse().ok()).filter(|&m| m <= 5).unwrap_or(0)
+fn wall_style_text() -> String {
+    [t!("Растянуть", "Stretch", ja: "引き伸ばす", pt: "Esticar", zh: "拉伸"), t!("Замостить", "Tile", ja: "並べて表示", pt: "Lado a lado", zh: "平铺"), t!("По центру", "Center", ja: "中央", pt: "Centralizar", zh: "居中")][wall_style()].into()
 }
 
-fn set_view_mode(m: usize) {
-    let f = view_file();
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = std::fs::write(f, m.to_string());
+fn bar_height_idx() -> usize {
+    nearest_idx(&BAR_HEIGHTS, jcfg::read().get_i64("JS_TASKBAR", "height").unwrap_or(40))
 }
 
-fn view_text() -> String {
-    [t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), t!("Крупные значки", "Large icons", ja: "大きいアイコン", pt: "Ícones grandes", zh: "大图标"), t!("Средние значки", "Medium icons", ja: "中アイコン", pt: "Ícones médios", zh: "中图标"), t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标"), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺")][view_mode()].into()
+fn bar_height_text() -> String {
+    format!("{} px", jcfg::read().get_i64("JS_TASKBAR", "height").unwrap_or(40))
 }
 
-fn hidden_file() -> std::path::PathBuf {
-    winrust_common::config_dir().join("hidden.txt")
+fn small_icon() -> bool {
+    jcfg::read().get_bool("JS_TASKBAR", "smallicon").unwrap_or(false)
 }
 
-fn show_hidden() -> bool {
-    std::fs::read_to_string(hidden_file()).is_ok_and(|t| t.trim() == "1")
+fn icon_size_idx() -> usize {
+    let s = jcfg::read().get_i64("JS_DESKTOP", "iconsize").unwrap_or(0);
+    if s <= 0 { 0 } else { nearest_idx(&ICON_SIZES, s) }
 }
 
-fn set_show_hidden(on: bool) {
-    let f = hidden_file();
-    if let Some(d) = f.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let _ = std::fs::write(f, if on { "1" } else { "0" });
+fn icon_size_text() -> String {
+    format!("{} px", ICON_SIZES[icon_size_idx()])
+}
+
+fn desk_view_idx() -> usize {
+    let v = jcfg::read().get_i64("JS_DESKTOP", "viewmode").unwrap_or(1);
+    DESK_VIEWS.iter().position(|&x| x == v).unwrap_or(0)
+}
+
+fn desk_view_text() -> String {
+    [t!("Значки", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标"), t!("Мелкие значки", "Small icons", ja: "小アイコン", pt: "Ícones pequenos", zh: "小图标"), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表"), t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息"), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺")][desk_view_idx()].into()
+}
+
+/// The current wallpaper's file name: the core's jcfg value first, the registry value as fallback.
+fn wallpaper_text() -> String {
+    let p = jcfg::read().get_str("JS_DESKTOP", "wallpaper").map(str::to_string).unwrap_or_default();
+    let name = p.rsplit('\\').next().unwrap_or_default().to_string();
+    if name.is_empty() { sys::wallpaper_name() } else { name }
 }
 
 /// The icon and one-line description of a Personalization row, like Windows 11's cards (glyph only, no plate).
@@ -773,6 +832,7 @@ fn pers_meta(row: &Row) -> Option<(&'static str, String, &'static str)> {
         Row::Cycle(_, _, Op::UiLang) => Some(("\u{E774}", t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面显示语言").into(), "language")),
         Row::Item(_, _, Cmd::AccentCustom) => Some(("\u{E70F}", t!("Выбрать свой цвет темы", "Pick a custom accent colour", ja: "カスタム テーマ色を選ぶ", pt: "Escolher uma cor personalizada", zh: "选择自定义主题色").into(), "accent_custom")),
         Row::Item(_, _, Cmd::Wallpaper) => Some(("\u{E8B9}", t!("Выбрать картинку фона", "Choose a background picture", ja: "背景画像を選ぶ", pt: "Escolher imagem de fundo", zh: "选择桌面背景图片").into(), "wallpaper")),
+        Row::Cycle(_, _, Op::WallStyle) => Some(("\u{E8B9}", t!("Как картинка заполняет рабочий стол", "How the picture fills the desktop", ja: "画像の表示方法", pt: "Como a imagem preenche a área de trabalho", zh: "图片如何填充桌面").into(), "wallpaper")),
         _ => None,
     }
 }
@@ -785,7 +845,8 @@ fn personalization_rows() -> Vec<Row> {
         Row::Cycle(t!("Акцентный цвет", "Accent colour", ja: "アクセント カラー", pt: "Cor de destaque", zh: "强调色").into(), accent_text, Op::Accent),
         Row::Item(t!("Свой акцентный цвет…", "Custom accent colour…", ja: "カスタム アクセント カラー…", pt: "Cor de destaque personalizada…", zh: "自定义强调色…").into(), accent_text(), Cmd::AccentCustom),
         head(t!("Фон рабочего стола", "Desktop background", ja: "デスクトップの背景", pt: "Plano de fundo", zh: "桌面背景")),
-        Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…").into(), sys::wallpaper_name(), Cmd::Wallpaper),
+        Row::Item(t!("Выбрать картинку…", "Choose a picture…", ja: "画像を選択…", pt: "Escolher imagem…", zh: "选择图片…").into(), wallpaper_text(), Cmd::Wallpaper),
+        Row::Cycle(t!("Заполнение фона", "Wallpaper fit", ja: "壁紙の表示", pt: "Ajuste do plano de fundo", zh: "壁纸填充方式").into(), wall_style_text, Op::WallStyle),
         head(t!("Язык", "Language", ja: "言語", pt: "Idioma", zh: "语言")),
         Row::Cycle(t!("Язык интерфейса", "Interface language", ja: "表示言語", pt: "Idioma da interface", zh: "界面语言").into(), lang_text, Op::UiLang),
     ]
@@ -795,20 +856,20 @@ fn taskbar_rows() -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     vec![
         head(t!("Панель задач", "Taskbar", ja: "タスク バー", pt: "Barra de tarefas", zh: "任务栏")),
-        Row::Cycle(t!("Выравнивание", "Alignment", ja: "配置", pt: "Alinhamento", zh: "对齐方式").into(), align_text, Op::Align),
-        Row::Switch(t!("Скрывать панель автоматически", "Hide the taskbar automatically", ja: "タスク バーを自動的に隠す", pt: "Ocultar a barra automaticamente", zh: "自动隐藏任务栏").into(), || Some(winrust_common::style::autohide()), Op::Autohide),
-        Row::Info(t!("Поиск и представление задач", "Search and Task View", ja: "検索とタスク ビュー", pt: "Pesquisa e Visão de Tarefas", zh: "搜索和任务视图").into(), t!("слева", "at the left", ja: "左端", pt: "à esquerda", zh: "在最左边").into()),
+        Row::Cycle(t!("Высота панели задач", "Taskbar height", ja: "タスク バーの高さ", pt: "Altura da barra de tarefas", zh: "任务栏高度").into(), bar_height_text, Op::BarHeight),
+        Row::Switch(t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").into(), || Some(small_icon()), Op::SmallIcon),
         head(t!("Меню «Пуск»", "Start menu", ja: "スタート メニュー", pt: "Menu Iniciar", zh: "开始菜单")),
-        Row::Item(t!("Сбросить закреплённые приложения", "Reset pinned apps", ja: "ピン留めをリセット", pt: "Redefinir fixados", zh: "重置固定项").into(), String::new(), Cmd::ResetPins),
+        Row::Info(t!("Программы в меню «Пуск»", "Start menu programs", ja: "スタート メニューのプログラム", pt: "Programas do menu Iniciar", zh: "开始菜单程序").into(), t!("из папки «Программы»", "from the Programs folder", ja: "プログラム フォルダーから", pt: "da pasta Programas", zh: "来自 Programs 文件夹").into()),
     ]
 }
 
-fn explorer_rows() -> Vec<Row> {
+fn desktop_rows() -> Vec<Row> {
     let head = |s: &str| Row::Header(s.into());
     vec![
-        head(t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器")),
-        Row::Cycle(t!("Вид по умолчанию", "Default view", ja: "既定の表示", pt: "Exibição padrão", zh: "默认查看方式").into(), view_text, Op::ViewMode),
-        Row::Switch(t!("Скрытые элементы", "Hidden items", ja: "隠しファイル", pt: "Itens ocultos", zh: "隐藏的项目").into(), || Some(show_hidden()), Op::ShowHidden),
+        head(t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面")),
+        Row::Cycle(t!("Размер значков", "Icon size", ja: "アイコン サイズ", pt: "Tamanho dos ícones", zh: "图标大小").into(), icon_size_text, Op::IconSize),
+        Row::Cycle(t!("Вид значков", "Icon view", ja: "アイコンの表示", pt: "Exibição de ícones", zh: "图标视图").into(), desk_view_text, Op::DeskView),
+        Row::Cycle(t!("Заполнение фона", "Wallpaper fit", ja: "壁紙の表示", pt: "Ajuste do plano de fundo", zh: "壁纸填充方式").into(), wall_style_text, Op::WallStyle),
     ]
 }
 
@@ -820,13 +881,13 @@ fn pages() -> Vec<Page> {
     let ram = if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 { gb(mem.ullTotalPhys) } else { "?".into() };
     let head = |s: &str| Row::Header(s.into());
     vec![
-        Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器").into(), rows: display_rows() },
+        Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器").into(), rows: display_rows().into_iter().chain(power_rows()).collect() },
         Page { title: t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音").into(), rows: sound_rows() },
         Page { title: t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络").into(), rows: network_rows() },
         Page { title: "Bluetooth".into(), rows: bt_rows() },
         Page { title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化").into(), rows: personalization_rows() },
         Page { title: t!("Панель задач и Пуск", "Taskbar & Start", ja: "タスク バーとスタート", pt: "Barra de tarefas e Iniciar", zh: "任务栏和开始菜单").into(), rows: taskbar_rows() },
-        Page { title: t!("Проводник", "File Explorer", ja: "エクスプローラー", pt: "Explorador de Arquivos", zh: "文件资源管理器").into(), rows: explorer_rows() },
+        Page { title: t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面").into(), rows: desktop_rows() },
         Page {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
             rows: vec![
@@ -1452,8 +1513,10 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
                 hotspot::set(!on, ping);
             }
         }
-        Op::Autohide => winrust_common::style::set_autohide(!winrust_common::style::autohide()),
-        Op::ShowHidden => set_show_hidden(!show_hidden()),
+        Op::SmallIcon => jcfg_apply(|j| {
+            let on = j.get_bool("JS_TASKBAR", "smallicon").unwrap_or(false);
+            j.set_bool("JS_TASKBAR", "smallicon", !on);
+        }),
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },
         Op::Proxy => unsafe { open_prompt(_hwnd, Prompt::Proxy(false)) },
@@ -1581,16 +1644,13 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::AccentCustom => {
                         if let Some(c) = pick_accent(hwnd) {
                             winrust_common::style::set_custom_color(4, Some(c));
+                            jcfg_apply(|j| j.set_color("JS_TASKBAR", "bkcolor2", c));
                         }
                     }
-                    Cmd::ResetPins => {
-                        let f = winrust_common::data_dir().join("topbar-start.txt");
-                        let _ = std::fs::remove_file(f);
-                        say(t!("Закреплённые приложения сброшены", "Pinned apps reset", ja: "ピン留めをリセットしました", pt: "Fixados redefinidos", zh: "固定项已重置").into());
-                    }
                     Cmd::Wallpaper => {
-                        if sys::pick_wallpaper(hwnd).is_ok() {
-                            say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado").into());
+                        if let Ok(path) = sys::pick_wallpaper(hwnd) {
+                            jcfg_apply(|j| j.set_str("JS_DESKTOP", "wallpaper", &path));
+                            say(t!("Обои изменены", "Wallpaper changed", ja: "壁紙を変更しました", pt: "Plano de fundo alterado", zh: "壁纸已更换").into());
                         }
                     }
                     Cmd::EmptyBin => {
@@ -2236,7 +2296,8 @@ pub fn run_with_args(args: Vec<String>) {
         winrust_common::dynapi::gdip::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let start = winrust_common::host::argv().into_iter().nth(1).map_or(0, |a| page_for(&a));
+        let argv: Vec<String> = winrust_common::host::argv().into_iter().collect();
+        let start = page_arg(&argv).map_or(0, |a| page_for(&a));
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
         refresh_fonts();
@@ -2316,6 +2377,13 @@ mod tests {
         assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
         assert_eq!(gb(16 << 30), "16.0 GB");
         assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (7, 0, 0, 0));
+        assert_eq!((page_for("personalization"), page_for("taskbar"), page_for("desktop"), page_for("nonsense")), (4, 5, 6, 0));
+        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(page_arg(&v(&["exe", "--page", "taskbar"])).as_deref(), Some("taskbar"));
+        assert_eq!(page_arg(&v(&["exe", "--page=desktop"])).as_deref(), Some("desktop"));
+        assert_eq!(page_arg(&v(&["exe", "personal"])).as_deref(), Some("personal"));
+        assert_eq!(page_arg(&v(&["exe", "ms-settings:personalization"])).as_deref(), Some("ms-settings:personalization"));
+        assert_eq!(page_arg(&v(&["exe"])), None);
         assert_eq!((page_for("ms-settings:sound"), page_for("ms-settings:personalization-colors")), (1, 4));
         assert_eq!((page_for("bluetooth"), page_for("apps"), page_for("network")), (BT_PAGE, 0, NET_PAGE));
         assert_eq!((page_for("ms-settings:powersleep"), page_for("ms-settings:storagesense")), (0, 0));

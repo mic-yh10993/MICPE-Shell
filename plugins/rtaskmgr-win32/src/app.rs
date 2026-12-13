@@ -150,7 +150,6 @@ pub enum Act {
     BoostOff,
     Export,
     SetTheme(u8),
-    ToggleTray,
     ToggleAutostart,
     ToggleEtw,
     ToggleGpuTemp,
@@ -277,7 +276,7 @@ impl App {
                 lay.perf_main = R::new(lay.perf_list.r + px(24.0), body.t + px(16.0), body.r - px(24.0), body.b - px(12.0));
             }
             Page::Settings => {
-                let ids = [SettingId::Theme, SettingId::Tray, SettingId::Autostart, SettingId::Etw, SettingId::GpuTemp];
+                let ids = [SettingId::Theme, SettingId::Autostart, SettingId::Etw, SettingId::GpuTemp];
                 let cw = (body.w() - px(48.0)).min(px(900.0));
                 lay.setting_cards = ids.iter().enumerate().map(|(i, id)| (R::new(body.l + px(24.0), body.t + px(16.0) + i as i32 * px(76.0), body.l + px(24.0) + cw, body.t + px(16.0) + i as i32 * px(76.0) + px(66.0)), *id)).collect();
             }
@@ -819,7 +818,6 @@ impl App {
                 let seg = ((x - ctl_l) / (((200.0 * self.scale) as i32 - (16.0 * self.scale) as i32) / 3).max(1)).clamp(0, 2);
                 self.do_act(Act::SetTheme(seg as u8));
             }
-            SettingId::Tray => self.do_act(Act::ToggleTray),
             SettingId::Autostart => self.do_act(Act::ToggleAutostart),
             SettingId::Etw => self.do_act(Act::ToggleEtw),
             SettingId::GpuTemp => self.do_act(Act::ToggleGpuTemp),
@@ -883,7 +881,6 @@ impl App {
         vec![
             MI::Item(t!("Показать окно", "Show window", ja: "ウィンドウを表示", pt: "Mostrar janela", zh: "显示窗口"), Act::ShowWindow),
             MI::Sep,
-            MI::Check(t!("Закрытие окна сворачивает в трей", "Closing the window minimizes to tray", ja: "ウィンドウを閉じるとトレイに最小化", pt: "Fechar a janela minimiza para a bandeja", zh: "关闭窗口时最小化到托盘"), Act::ToggleTray, d.cfg.to_tray),
             MI::Check(t!("Запускать при входе в Windows", "Start with Windows", ja: "Windows と同時に起動", pt: "Iniciar com o Windows", zh: "随 Windows 启动"), Act::ToggleAutostart, startup::self_autostart()),
             MI::Check(t!("Сеть по процессам (ETW, администратор)", "Per-process network (ETW, administrator)", ja: "プロセスごとのネットワーク (ETW、管理者)", pt: "Rede por processo (ETW, administrador)", zh: "按进程统计网络（ETW，管理员）"), Act::ToggleEtw, d.etw.is_some()),
             MI::Sep,
@@ -929,17 +926,6 @@ impl App {
             Act::SetTheme(t) => {
                 self.data.borrow_mut().cfg.theme = t;
                 self.apply_theme();
-                self.save_settings();
-                return;
-            }
-            Act::ToggleTray => {
-                let on = {
-                    let mut d = self.data.borrow_mut();
-                    d.cfg.to_tray = !d.cfg.to_tray;
-                    d.cfg.tray_asked = true;
-                    d.cfg.to_tray
-                };
-                self.toast(if on { t!("Закрытие окна будет сворачивать в трей", "Closing the window will minimize to tray", ja: "ウィンドウを閉じるとトレイに最小化されます", pt: "Fechar a janela vai minimizar para a bandeja", zh: "关闭窗口将最小化到托盘") } else { t!("Закрытие окна завершит программу", "Closing the window will quit the program", ja: "ウィンドウを閉じるとプログラムが終了します", pt: "Fechar a janela vai encerrar o programa", zh: "关闭窗口将退出程序") });
                 self.save_settings();
                 return;
             }
@@ -1211,31 +1197,6 @@ impl App {
         // up to 5 s old from the tray: fresh numbers right away
         self.last_tick.set(Instant::now());
         self.tick();
-    }
-
-    /// The first close: keep running in the tray, or quit? `None` = cancelled, the window stays.
-    pub fn ask_tray(&self) -> Option<bool> {
-        let text = t!(
-            "Оставить диспетчер задач работать в трее при закрытии окна?\n\nВ трее он продолжает собирать историю и применять правила. Изменить это можно в настройках или в меню значка в трее.",
-            "Keep Task Manager running in the tray when you close the window?\n\nIn the tray it keeps collecting history and applying rules. You can change this later in Settings or in the tray icon's menu.",
-            ja: "ウィンドウを閉じたときにタスク マネージャーをトレイで動作させたままにしますか?\n\nトレイでは履歴の収集とルールの適用を続けます。この設定は後で [設定] またはトレイ アイコンのメニューで変更できます。",
-            pt: "Manter o Gerenciador de Tarefas em execução na bandeja ao fechar a janela?\n\nNa bandeja ele continua coletando o histórico e aplicando as regras. Você pode mudar isso depois em Configurações ou no menu do ícone da bandeja.",
-            zh: "关闭窗口时让任务管理器继续在托盘中运行吗？\n\n在托盘中它会继续收集历史记录并执行规则。以后可以在设置或托盘图标的菜单中更改。"
-        );
-        let title = t!("Диспетчер задач", "Task Manager", ja: "タスク マネージャー", pt: "Gerenciador de Tarefas", zh: "任务管理器");
-        let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let h = self.win.handle.hwnd().unwrap_or(std::ptr::null_mut());
-        let to_tray = match unsafe { MessageBoxW(h, w(text).as_ptr(), w(title).as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION) } {
-            IDYES => true,
-            IDNO => false,
-            _ => return None,
-        };
-        {
-            let mut d = self.data.borrow_mut();
-            d.cfg.to_tray = to_tray;
-            d.cfg.tray_asked = true;
-        }
-        Some(to_tray)
     }
 
     pub fn quit(&self) {
