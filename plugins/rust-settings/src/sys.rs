@@ -86,7 +86,9 @@ pub fn wallpaper_name() -> String {
 }
 
 /// Lets the user pick a picture and sets it as the wallpaper. Err(()) when cancelled or refused.
-pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
+/// Lets the user pick a picture, sets it as the wallpaper, and returns its path (the caller
+/// records it in the core's WinXShell.jcfg).
+pub fn pick_wallpaper(owner: HWND) -> Result<String, ()> {
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
     let mut file = [0u16; 1024];
     let filter: Vec<u16> = "Images\0*.jpg;*.jpeg;*.png;*.bmp;*.gif;*.tif;*.tiff;*.webp\0\0".encode_utf16().collect();
@@ -100,7 +102,12 @@ pub fn pick_wallpaper(owner: HWND) -> Result<(), ()> {
     if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
         return Err(());
     }
-    // SPI_SETDESKWALLPAPER writes the registry value and tells the desktop (rust-explorer follows it like explorer)
+    // SPI_SETDESKWALLPAPER writes the registry value and tells the desktop
     let ok = unsafe { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, file.as_mut_ptr() as _, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
-    if ok != 0 { Ok(()) } else { Err(()) }
+    if ok != 0 {
+        let end = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+        Ok(String::from_utf16_lossy(&file[..end]))
+    } else {
+        Err(())
+    }
 }
