@@ -342,6 +342,38 @@ using System.Text;
 public static class U32B {
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] public static extern IntPtr VirtualAllocEx(IntPtr proc, IntPtr addr, UIntPtr size, uint type, uint protect);
+  [DllImport("kernel32.dll")] public static extern bool VirtualFreeEx(IntPtr proc, IntPtr addr, UIntPtr size, uint type);
+  [DllImport("kernel32.dll")] public static extern bool WriteProcessMemory(IntPtr proc, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr written);
+  [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr proc, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr read);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+  const uint PROCESS_VM = 0x0008 | 0x0010 | 0x0020; // VM_OPERATION | VM_READ | VM_WRITE
+  static IntPtr OpenLvProcess(IntPtr lv) {
+    uint pid; GetWindowThreadProcessId(lv, out pid);
+    return OpenProcess(PROCESS_VM, false, pid);
+  }
+  static IntPtr RemoteAlloc(IntPtr proc, int size) {
+    return VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)size, 0x1000 | 0x2000, 0x04); // COMMIT|RESERVE, READWRITE
+  }
+  static void RemoteWrite(IntPtr proc, IntPtr addr, byte[] data) {
+    UIntPtr w; WriteProcessMemory(proc, addr, data, (UIntPtr)data.Length, out w);
+  }
+  static byte[] RemoteRead(IntPtr proc, IntPtr addr, int size) {
+    var buf = new byte[size]; UIntPtr r;
+    ReadProcessMemory(proc, addr, buf, (UIntPtr)size, out r);
+    return buf;
+  }
+  static byte[] StructBytes(object o) {
+    int n = Marshal.SizeOf(o);
+    var buf = new byte[n];
+    IntPtr p = Marshal.AllocHGlobal(n);
+    Marshal.StructureToPtr(o, p, false);
+    Marshal.Copy(p, buf, 0, n);
+    Marshal.FreeHGlobal(p);
+    return buf;
+  }
   public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
   public struct LVITEMW {
@@ -353,24 +385,42 @@ public static class U32B {
   public static int LvCount(IntPtr lv) { return (int)SendMessage(lv, 0x1004, IntPtr.Zero, IntPtr.Zero); }
   public static int LvView(IntPtr lv) { return (int)SendMessage(lv, 0x108F, IntPtr.Zero, IntPtr.Zero); }
   public static string LvText(IntPtr lv, int idx) {
-    var buf = Marshal.AllocHGlobal(512);
+    // LVM_GETITEMTEXTW pointers must live in the listview's process.
+    IntPtr proc = OpenLvProcess(lv);
+    if (proc == IntPtr.Zero) return "";
+    IntPtr rbuf = RemoteAlloc(proc, 512);
+    IntPtr ritem = RemoteAlloc(proc, Marshal.SizeOf(typeof(LVITEMW)));
     try {
       var item = new LVITEMW();
-      item.iItem = idx; item.iSubItem = 0; item.pszText = buf; item.cchTextMax = 256;
-      IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(item));
-      Marshal.StructureToPtr(item, p, false);
-      SendMessage(lv, 0x1073, (IntPtr)idx, p);
-      Marshal.FreeHGlobal(p);
-      return Marshal.PtrToStringUni(buf) ?? "";
-    } finally { Marshal.FreeHGlobal(buf); }
+      item.iItem = idx; item.iSubItem = 0; item.pszText = rbuf; item.cchTextMax = 256;
+      RemoteWrite(proc, ritem, StructBytes(item));
+      SendMessage(lv, 0x1073, (IntPtr)idx, ritem);
+      byte[] data = RemoteRead(proc, rbuf, 512);
+      return Encoding.Unicode.GetString(data).Split('\0')[0];
+    } finally {
+      VirtualFreeEx(proc, rbuf, UIntPtr.Zero, 0x8000);
+      VirtualFreeEx(proc, ritem, UIntPtr.Zero, 0x8000);
+      CloseHandle(proc);
+    }
   }
   public static int[] LvItemCenter(IntPtr lv, int idx) {
+    IntPtr proc = OpenLvProcess(lv);
     var r = new RECT(); r.Left = 2; // LVIR_LABEL
-    IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(r));
-    Marshal.StructureToPtr(r, p, false);
-    SendMessage(lv, 0x100E, (IntPtr)idx, p);
-    r = (RECT)Marshal.PtrToStructure(p, typeof(RECT));
-    Marshal.FreeHGlobal(p);
+    if (proc != IntPtr.Zero) {
+      IntPtr rp = RemoteAlloc(proc, Marshal.SizeOf(typeof(RECT)));
+      try {
+        RemoteWrite(proc, rp, StructBytes(r));
+        SendMessage(lv, 0x100E, (IntPtr)idx, rp);
+        byte[] data = RemoteRead(proc, rp, Marshal.SizeOf(typeof(RECT)));
+        IntPtr p = Marshal.AllocHGlobal(data.Length);
+        Marshal.Copy(data, 0, p, data.Length);
+        r = (RECT)Marshal.PtrToStructure(p, typeof(RECT));
+        Marshal.FreeHGlobal(p);
+      } finally {
+        VirtualFreeEx(proc, rp, UIntPtr.Zero, 0x8000);
+        CloseHandle(proc);
+      }
+    }
     RECT wr; GetWindowRect(lv, out wr);
     return new int[] { wr.Left + (r.Left + r.Right) / 2, wr.Top + (r.Top + r.Bottom) / 2 };
   }
