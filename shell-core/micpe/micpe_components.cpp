@@ -469,6 +469,67 @@ static void MicpeSeedArchiveVerbs()
                    TEXT("打开"), archivePath, TEXT("open-iso"), TEXT("%1"));
 }
 
+// Built-in icon set (icon rule: the shell's own icons are embedded,
+// never solely from the system icon chain, which is unreliable in a
+// minimal PE). The icons live as ICON resources in MICPE-Shell.exe;
+// HKCU DefaultIcon overrides point the shell namespace at them so
+// DefView (desktop, file windows, This PC) renders our icons for
+// folders, drives, known folders and common file types even when
+// the system icon chain returns blanks. Per-file icons from real
+// applications (exe resources) are untouched.
+static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId)
+{
+    TCHAR keyPath[MAX_PATH];
+    StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), classesKey);
+    HKEY key = NULL;
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, keyPath, 0, NULL, 0, KEY_WRITE,
+                       NULL, &key, NULL) != ERROR_SUCCESS)
+        return;
+    TCHAR value[MAX_PATH + 16];
+    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
+    RegSetValueEx(key, NULL, 0, REG_SZ, (const BYTE *)value,
+                  (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
+    RegCloseKey(key);
+}
+
+static void MicpeSeedBuiltinIcons()
+{
+    TCHAR exePath[MAX_PATH];
+    if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
+        return;
+    struct IconMap { LPCTSTR key; int resId; };
+    static const IconMap maps[] = {
+        { TEXT("Folder"), 200 },
+        { TEXT("Directory"), 200 },
+        { TEXT("Drive"), 201 },
+        { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), 202 }, // This PC
+        { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), 203 }, // Recycle Bin
+        { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), 202 }, // Desktop
+        { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), 200 }, // Documents
+        { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), 200 }, // Downloads
+        { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), 205 }, // Pictures
+        { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), 208 }, // Music
+        { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), 209 }, // Videos
+        { TEXT("txtfile"), 204 },
+        { TEXT(".txt"), 204 }, { TEXT(".log"), 204 }, { TEXT(".md"), 204 },
+        { TEXT(".ini"), 204 }, { TEXT(".cfg"), 204 },
+        { TEXT(".png"), 205 }, { TEXT(".jpg"), 205 }, { TEXT(".jpeg"), 205 },
+        { TEXT(".bmp"), 205 }, { TEXT(".gif"), 205 }, { TEXT(".webp"), 205 },
+        { TEXT(".zip"), 206 }, { TEXT(".7z"), 206 }, { TEXT(".rar"), 206 },
+        { TEXT(".gz"), 206 }, { TEXT(".tar"), 206 }, { TEXT(".cab"), 206 },
+        { TEXT(".mp3"), 208 }, { TEXT(".wav"), 208 }, { TEXT(".flac"), 208 }, { TEXT(".ogg"), 208 },
+        { TEXT(".mp4"), 209 }, { TEXT(".mkv"), 209 }, { TEXT(".avi"), 209 },
+        { TEXT(".mov"), 209 }, { TEXT(".webm"), 209 },
+        { TEXT(".bat"), 211 }, { TEXT(".cmd"), 211 }, { TEXT(".msi"), 211 },
+        { TEXT("lnkfile"), 207 },
+        { TEXT("Unknown"), 207 },
+    };
+    for (size_t i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i)
+        MicpeWriteDefaultIcon(maps[i].key, exePath, maps[i].resId);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    MicpeLog(TEXT("built-in icon overrides written"));
+}
+
 void MicpeSeedFirstRun()
 {
     // Each step is independent and best-effort; a failure anywhere must
@@ -476,6 +537,7 @@ void MicpeSeedFirstRun()
     MicpeSeedStartMenuShortcuts();
     MicpeSeedDesktopFallback();
     MicpeSeedArchiveVerbs();
+    MicpeSeedBuiltinIcons();
 }
 
 // ---------------------------------------------------------------------------

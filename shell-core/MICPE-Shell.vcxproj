@@ -352,6 +352,18 @@
     <Image Include="res\appicon.ico" />
     <Image Include="res\apps.ico" />
     <Image Include="res\arrow.ico" />
+    <Image Include="res\micpe-icons\folder.ico" />
+    <Image Include="res\micpe-icons\drive.ico" />
+    <Image Include="res\micpe-icons\computer.ico" />
+    <Image Include="res\micpe-icons\recycle.ico" />
+    <Image Include="res\micpe-icons\text.ico" />
+    <Image Include="res\micpe-icons\image.ico" />
+    <Image Include="res\micpe-icons\archive.ico" />
+    <Image Include="res\micpe-icons\file.ico" />
+    <Image Include="res\micpe-icons\music.ico" />
+    <Image Include="res\micpe-icons\video.ico" />
+    <Image Include="res\micpe-icons\shortcut.ico" />
+    <Image Include="res\micpe-icons\app.ico" />
     <Image Include="res\arrow_dwn.ico" />
     <Image Include="res\arrow_up.ico" />
     <Image Include="res\arrowsel.ico" />
@@ -416,7 +428,7 @@
     <ResourceCompile Include="explorer_intres.rc" />
   </ItemGroup>
   <ItemGroup>
-    <Manifest Include="WinXShell.exe.manifest" />
+    <Manifest Include="MICPE-Shell.exe.manifest" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
