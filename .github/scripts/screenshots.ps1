@@ -425,6 +425,28 @@ public static class U32B {
   $rwPid = [U32]::PidOf($rw)
 
   # command bar: New > Folder creates on disk and enters rename
+  $r0 = New-Object U32B+RECT
+  [U32B]::GetWindowRect($rw, [ref]$r0) | Out-Null
+  Log "rw rect L=$($r0.Left) T=$($r0.Top) R=$($r0.Right) B=$($r0.Bottom)"
+  Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class U32C {
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(int x, int y);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder sb, int max);
+}
+'@
+  $ptH = [U32C]::WindowFromPoint($r0.Left + 58, $r0.Top + 96)
+  $sb = New-Object System.Text.StringBuilder 128
+  [U32C]::GetClassName($ptH, $sb, 128) | Out-Null
+  $sb2 = New-Object System.Text.StringBuilder 128
+  [U32C]::GetWindowText($ptH, $sb2, 128) | Out-Null
+  Log "window at New click point: hwnd=$ptH class=$sb title=$sb2 rw=$rw"
+  $fg = [U32C]::GetForegroundWindow()
+  Log "foreground hwnd=$fg"
   ClickClient $rw 58 96
   CaptureScreen 'explorer-menu-screen.png'
   if (Test-Path $openLog) { Log '--- open log after New click ---'; Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }

@@ -511,7 +511,12 @@ pub fn run() {
         s.signal_ready();
 
         let mut msg: MSG = std::mem::zeroed();
+        let mut loop_n = 0;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            loop_n += 1;
+            if loop_n <= 60 {
+                log(&format!("loop[{loop_n}] msg=0x{:04X} hwnd={:p}", msg.message, msg.hwnd));
+            }
             if !pretranslate(s, &msg) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
