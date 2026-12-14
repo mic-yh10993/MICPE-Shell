@@ -11,7 +11,11 @@
 #pragma once
 
 #include <windows.h>
-#include "../utility/shellclasses.h"
+
+// Defined in utility/shellclasses.h (pulled in by precomp.h at every
+// call site); forward-declared here because that header has no include
+// guard and must not be included twice.
+struct CtxMenuInterfaces;
 
 // Resolves the IContextMenu interfaces that own a given (sub)menu.
 // The desktop merges two context menus (shell view + New cascade);
