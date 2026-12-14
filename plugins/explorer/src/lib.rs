@@ -638,6 +638,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             s.invalidate();
             return 0;
         }
+        if msg == WM_CLOSE {
+            log("WM_CLOSE received (pre-match)");
+            let r = DestroyWindow(hwnd);
+            log(&format!("DestroyWindow ret={r}"));
+            return 0;
+        }
+        if msg == WM_DESTROY {
+            log("WM_DESTROY received (pre-match)");
+            browser::destroy_view(s);
+            PostQuitMessage(0);
+            return 0;
+        }
         if msg == WM_LBUTTONDOWN {
             log("LBUTTONDOWN pre-match handler");
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
