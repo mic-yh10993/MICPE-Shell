@@ -283,10 +283,13 @@ try {
   $menu = WaitWindow 'desktop Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
   CaptureScreen 'desktop-menu.png'
-  # New submenu creates a folder on the desktop. Its mnemonic (W) is
-  # unique in this menu; position clicks are brittle because shell
-  # extension items come and go between runs.
-  MenuChar $menu 'w'
+  # New submenu creates a folder on the desktop. Click New by its
+  # distance from the menu bottom (sep, Display settings, Personalize,
+  # sep, Personalize-entry below it = 114px + 4px pad + half item):
+  # extension items above New come and go between runs.
+  $mr = New-Object U32+RECT
+  [U32]::GetWindowRect($menu, [ref]$mr) | Out-Null
+  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 134)
   $sub = MenuSubmenu $menu
   Assert ($sub -ne [IntPtr]::Zero) 'desktop menu New submenu opens'
   CaptureScreen 'desktop-menu-new.png'
