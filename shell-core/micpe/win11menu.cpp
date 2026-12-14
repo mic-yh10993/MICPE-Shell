@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Win11-style context menu surface; see win11menu.h.
 
-#include "../precomp.h"
+#include <precomp.h>
 #include "win11menu.h"
 #include "../jconfig/jcfg.h"
 #include <vector>
