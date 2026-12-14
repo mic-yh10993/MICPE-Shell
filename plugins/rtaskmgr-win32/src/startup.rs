@@ -267,7 +267,11 @@ fn tasks() -> Vec<Item> {
 
 const SERVICES_KEY: &str = r"SYSTEM\CurrentControlSet\Services";
 /// Службы, отключённые здесь (Start 2 → 3): имя значения = имя службы.
-const SVC_OFF: &str = r"SOFTWARE\WinRust\rtaskmgr\StartupSvc";
+// MICPE-Shell v0.5.1: renamed from SOFTWARE\WinRust\rtaskmgr\StartupSvc;
+// reads fall back to the old key (see svc_off_old) so a service disabled
+// by an older build stays disabled.
+const SVC_OFF: &str = r"SOFTWARE\MICPE-Shell\rtaskmgr\StartupSvc";
+const SVC_OFF_OLD: &str = r"SOFTWARE\WinRust\rtaskmgr\StartupSvc";
 
 fn create(r: HKEY, path: &str) -> Option<HKEY> {
     let mut k: HKEY = null_mut();
@@ -326,11 +330,16 @@ pub fn third_party_image(image: &str) -> bool {
 }
 
 fn services() -> Vec<Item> {
-    let ours = open(HKEY_LOCAL_MACHINE, SVC_OFF, KEY_READ).map_or(vec![], |k| {
+    // services disabled here, under the current key and the pre-rename one
+    let mut ours = open(HKEY_LOCAL_MACHINE, SVC_OFF, KEY_READ).map_or(vec![], |k| {
         let v = value_names(k);
         unsafe { RegCloseKey(k) };
         v
     });
+    if let Some(k) = open(HKEY_LOCAL_MACHINE, SVC_OFF_OLD, KEY_READ) {
+        ours.extend(value_names(k));
+        unsafe { RegCloseKey(k) };
+    }
     let mut out = vec![];
     for name in subkeys(HKEY_LOCAL_MACHINE, SERVICES_KEY) {
         let Some(k) = open(HKEY_LOCAL_MACHINE, &format!(r"{SERVICES_KEY}\{name}"), KEY_READ) else { continue };

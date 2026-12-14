@@ -63,6 +63,18 @@ fn run_task_dialog() {
     unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
         unsafe {
             match m {
+                // Win11 caption: DWM's when composition exists, self-painted without DWM
+                WM_NCPAINT => {
+                    let r = DefWindowProcW(h, m, wp, lp);
+                    winrust_common::style::caption::paint(h as isize);
+                    r
+                }
+                WM_NCHITTEST => {
+                    if let Some(r) = winrust_common::style::caption::hit(h as isize, lp) { r } else { DefWindowProcW(h, m, wp, lp) }
+                }
+                WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
+                    if let Some(r) = winrust_common::style::caption::mouse(h as isize, m, wp, lp) { r } else { DefWindowProcW(h, m, wp, lp) }
+                }
                 WM_COMMAND if wp & 0xFFFF == 1 => {
                     let mut buf = [0u16; 1024];
                     let n = GetDlgItemTextW(h, 1001, buf.as_mut_ptr(), 1024);
@@ -88,7 +100,7 @@ fn run_task_dialog() {
         RegisterClassW(&wc);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let win = CreateWindowExW(WS_EX_DLGMODALFRAME, class.as_ptr(), wide(t!("Запустить новую задачу", "Run new task", ja: "新しいタスクを実行", pt: "Executar nova tarefa", zh: "运行新任务")).as_ptr(), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, (sw - 460) / 2, (sh - 190) / 2, 460, 190, null_mut(), null_mut(), inst, null_mut());
-        winrust_common::style::win11_chrome(win as isize);
+        winrust_common::style::caption::apply(win as isize);
         let label = CreateWindowExW(0, wide("STATIC").as_ptr(), wide(t!("Открыть:", "Open:", ja: "名前:", pt: "Abrir:", zh: "打开:")).as_ptr(), WS_CHILD | WS_VISIBLE, 24, 24, 412, 22, win, null_mut(), inst, null_mut());
         let _ = label;
         let edit = CreateWindowExW(0, wide("EDIT").as_ptr(), null(), WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 24, 52, 412, 28, win, 1001 as HMENU, inst, null_mut());

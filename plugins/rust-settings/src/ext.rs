@@ -257,14 +257,19 @@ pub fn empty_bin(hwnd: HWND) -> bool {
 // Windows' own night light is an undocumented per-build registry blob, so this is a colour-temperature filter of its own:
 // a gamma ramp on every display, kept by a small background process of this exe (`--nightlight`) that follows the setting.
 
-const NIGHT: &str = r"Software\WinRust\NightLight";
+// MICPE-Shell v0.5.1: renamed from Software\WinRust\NightLight; reads
+// fall back to the old key so an enabled filter survives the rename.
+const NIGHT: &str = r"Software\MICPE-Shell\NightLight";
+const NIGHT_OLD: &str = r"Software\WinRust\NightLight";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// The strengths on offer: Kelvin (0 = off).
 pub const NIGHT_STEPS: [u32; 5] = [0, 5500, 4800, 4200, 3600];
 
 pub fn night_kelvin() -> u32 {
-    sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin").unwrap_or(0)
+    sys::dword(HKEY_CURRENT_USER, NIGHT, "Kelvin")
+        .or_else(|| sys::dword(HKEY_CURRENT_USER, NIGHT_OLD, "Kelvin"))
+        .unwrap_or(0)
 }
 
 pub fn night_text() -> String {
@@ -281,12 +286,14 @@ pub fn set_night(k: u32) {
         if let Ok(exe) = std::env::current_exe() {
             // hosted, the main exe dispatches by component: the helper needs the component switch too
             let helper: &[&str] = if winrust_common::host::hosted() { &["--component", "settings", "--nightlight"] } else { &["--nightlight"] };
-            sys::set_hkcu_string(RUN, "WinRustNightLight", &format!("\"{}\" {}", exe.display(), helper.join(" ")));
+            sys::set_hkcu_string(RUN, "MicpeNightLight", &format!("\"{}\" {}", exe.display(), helper.join(" ")));
+            sys::set_hkcu_string(RUN, "WinRustNightLight", ""); // pre-rename value
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new(exe).args(helper).creation_flags(0x0800_0000).spawn();
         }
     } else {
-        sys::set_hkcu_string(RUN, "WinRustNightLight", "");
+        sys::set_hkcu_string(RUN, "MicpeNightLight", "");
+        sys::set_hkcu_string(RUN, "WinRustNightLight", ""); // pre-rename value
     }
 }
 
@@ -337,7 +344,7 @@ fn apply_ramp(k: u32) {
 pub fn night_helper() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     unsafe {
-        let m = CreateMutexW(null(), 0, wide("WinRustNightLight").as_ptr());
+        let m = CreateMutexW(null(), 0, wide("MicpeNightLight").as_ptr());
         if m.is_null() || GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }

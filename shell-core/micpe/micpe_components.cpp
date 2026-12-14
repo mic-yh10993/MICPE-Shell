@@ -161,6 +161,61 @@ static BOOL MicpeFileExists(LPCTSTR path)
            !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// MICPE-Shell v0.5.1: prune a seeded shortcut whose filesystem target no
+// longer exists in this image. MicpeCreateShortcut never overwrites an
+// existing .lnk, so a stale dead link (left by an older image or a
+// pre-seeded profile, e.g. a 注册表编辑器 link in an image without
+// regedit.exe) would otherwise stay dead forever. PIDL targets (此电脑)
+// carry no filesystem path and are kept.
+static void MicpePruneDeadShortcut(LPCTSTR linkPath)
+{
+    if (GetFileAttributes(linkPath) == INVALID_FILE_ATTRIBUTES)
+        return;
+    IShellLink *link = NULL;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                  IID_IShellLink, (void **)&link);
+    if (FAILED(hr) || !link)
+        return;
+    IPersistFile *persist = NULL;
+    hr = link->QueryInterface(IID_IPersistFile, (void **)&persist);
+    if (SUCCEEDED(hr) && persist) {
+        if (SUCCEEDED(persist->Load(linkPath, STGM_READ))) {
+            TCHAR target[MAX_PATH] = TEXT("");
+            WIN32_FIND_DATA fd;
+            hr = link->GetPath(target, MAX_PATH, &fd, SLGP_RAWPATH);
+            if (SUCCEEDED(hr) && target[0]) {
+                TCHAR expanded[MAX_PATH];
+                DWORD len = ExpandEnvironmentStrings(target, expanded, MAX_PATH);
+                LPCTSTR check = (len > 0 && len <= MAX_PATH) ? expanded : target;
+                BOOL fsPath = (check[1] == TEXT(':')) ||
+                              (check[0] == TEXT('\\') && check[1] == TEXT('\\'));
+                if (fsPath && !MicpeFileExists(check)) {
+                    MicpeLog(TEXT("pruning dead seeded shortcut"));
+                    DeleteFile(linkPath);
+                }
+            }
+        }
+        persist->Release();
+    }
+    link->Release();
+}
+
+static void MicpePruneSeededShortcuts(LPCTSTR dir)
+{
+    static const LPCTSTR names[] = {
+        TEXT("设置"), TEXT("任务管理器"), TEXT("此电脑"),
+        TEXT("文件资源管理器"), TEXT("记事本"), TEXT("命令提示符"),
+        TEXT("注册表编辑器"), TEXT("画图"), TEXT("Windows PowerShell"),
+    };
+    if (!dir || !*dir)
+        return;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        TCHAR linkPath[MAX_PATH];
+        if (SUCCEEDED(StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\%s.lnk"), dir, names[i])))
+            MicpePruneDeadShortcut(linkPath);
+    }
+}
+
 // Expand a %SystemRoot%-relative tool path and verify the tool exists.
 // Returns FALSE when the tool is absent from this PE image, so the start
 // menu never gains dead shortcuts.
@@ -225,6 +280,11 @@ static void MicpeSeedStartMenuShortcuts()
 
     if (!*startMenuDir && !*programsDir)
         return;
+
+    // MICPE-Shell v0.5.1: drop stale seeded links whose targets are not
+    // in this image before re-seeding by existence.
+    MicpePruneSeededShortcuts(startMenuDir);
+    MicpePruneSeededShortcuts(programsDir);
 
     TCHAR moduleDir[MAX_PATH] = TEXT("");
     MicpeModuleDirPath(moduleDir, MAX_PATH);

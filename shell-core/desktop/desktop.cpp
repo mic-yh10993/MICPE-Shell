@@ -318,11 +318,30 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
         FOLDERSETTINGS fs;
         int defaultFlags = 0;
         fs.ViewMode = JCFG2_DEF("JS_DESKTOP", "viewmode", FVM_ICON).ToInt();
-        defaultFlags = FWF_DESKTOP | FWF_ALIGNLEFT | FWF_NOCLIENTEDGE | FWF_NOSCROLL | FWF_BESTFITWINDOW | FWF_SNAPTOGRID; //|FWF_AUTOARRANGE;
+        // MICPE-Shell v0.5.1: FWF_AUTOARRANGE joins the defaults. Without
+        // it (and with no saved view state in the PE) desktop icons keep
+        // whatever positions the view happened to assign and look scattered.
+        defaultFlags = FWF_DESKTOP | FWF_ALIGNLEFT | FWF_NOCLIENTEDGE | FWF_NOSCROLL | FWF_BESTFITWINDOW | FWF_SNAPTOGRID | FWF_AUTOARRANGE;
         fs.fFlags = JCFG2_DEF("JS_DESKTOP", "viewflags", defaultFlags).ToInt();
         /* PositionIcons() need remove FWF_SNAPTOGRID flag, but set the flag after the
            view be created need use IFolderView2 interface in windows vista or later. */
         ClientRect rect(_hwnd);
+        // MICPE-Shell v0.5.1: size the view to the work area (screen
+        // minus taskbar), not the full client area. The taskbar is
+        // created after this view, so ask the system for the work area
+        // and fall back to the client area minus the taskbar height.
+        {
+            RECT work = rect;
+            if (SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0)) {
+                rect.left = work.left < 0 ? 0 : work.left;
+                rect.top = work.top < 0 ? 0 : work.top;
+                rect.right = work.right;
+                rect.bottom = work.bottom;
+            } else if (!g_Globals._notaskbar) {
+                rect.bottom -= DESKTOPBARBAR_HEIGHT;
+            }
+            LOG(FmtString(TEXT("desktop view rect %d,%d-%d,%d"), rect.left, rect.top, rect.right, rect.bottom));
+        }
 
         hr = _pShellView->CreateViewWindow(NULL, &fs, this, &rect, &hWndView);
 
@@ -344,6 +363,11 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             _pDesktopShellView = new DesktopShellView(hWndView, _pShellView);
 
             _pShellView->UIActivate(SVUIA_ACTIVATE_FOCUS);
+
+            // MICPE-Shell v0.5.1: view hosted and icon size set; pin the
+            // grid spacing and arrange so icons land on the grid even
+            // when the image has no saved desktop view state.
+            _pDesktopShellView->ArrangeIcons();
 
             /*
                 IShellView2* pShellView2;
@@ -566,6 +590,11 @@ void DesktopWindow::NotificationReceipt(WPARAM wparam, LPARAM lparam)
         if (_pFolderView) {
             hr = _pFolderView->GetSelectedItem(0, &item);
             if (hr != S_OK) {   // no desktop item selected
+                // MICPE-Shell v0.5.1: snap the drop point to the icon
+                // grid first. Positioning at the raw cursor point put
+                // the new icon (and its rename edit box) off-grid,
+                // overlapping neighbours in the PE.
+                pt = _pDesktopShellView->SnapToGrid(pt);
                 _pFolderView->SelectAndPositionItems(1, (LPCITEMIDLIST *)&shns.dwItem1, &pt, SVSI_EDIT | SVSI_DESELECTOTHERS);
             }
         }
@@ -1004,6 +1033,7 @@ LRESULT DesktopShellView::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
                 SystemParametersInfo(SPI_GETWORKAREA, 0, &work_area, 0);
                 _work_area = work_area;
                 ListView_SetWorkAreas(_hwndListView, 1, &work_area);
+                ArrangeIcons();
                 break;
             case SPI_SETDESKWALLPAPER:
                 //I don't know why get this message twice
@@ -1020,6 +1050,7 @@ LRESULT DesktopShellView::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         if (JCFG_TB(2, "notaskbar").ToBool() == TRUE) {
             NotifySetWorkArea();
         }
+        ArrangeIcons();
         return super::WndProc(nmsg, wparam, lparam);
     }
     case WM_ERASEBKGND:
@@ -1445,6 +1476,50 @@ static const POINTS s_align_dir2[] = {
 typedef pair<int, int> IconPos;
 typedef map<IconPos, int> IconMap;
 
+void DesktopShellView::ArrangeIcons()
+{
+    if (!_hwndListView)
+        return;
+    int iconSize = JCFG2_DEF("JS_DESKTOP", "iconsize", 48).ToInt();
+    if (iconSize <= 0)
+        iconSize = 48;
+    // Win11 desktop grid cell: icon + ~27px padding (48 -> 75x75)
+    int cx = iconSize + 27;
+    int cy = iconSize + 27;
+    ListView_SetIconSpacing(_hwndListView, cx, cy);
+    ListView_SetExtendedListViewStyleEx(_hwndListView, LVS_EX_SNAPTOGRID, LVS_EX_SNAPTOGRID);
+    ListView_Arrange(_hwndListView, LVA_ALIGNLEFT);
+    ListView_Arrange(_hwndListView, LVA_SNAPTOGRID);
+    LOG(FmtString(TEXT("desktop icons arranged: icon=%d spacing=%dx%d"), iconSize, cx, cy));
+}
+
+POINT DesktopShellView::SnapToGrid(POINT pt)
+{
+    if (!_hwndListView)
+        return pt;
+    DWORD spacing = ListView_GetItemSpacing(_hwndListView, FALSE);
+    int cx = LOWORD(spacing);
+    int cy = HIWORD(spacing);
+    if (cx <= 0 || cy <= 0)
+        return pt;
+    int iconW = GetSystemMetrics(SM_CXICON);
+    int iconH = GetSystemMetrics(SM_CYICON);
+    HIMAGELIST himl = ListView_GetImageList(_hwndListView, LVSIL_NORMAL);
+    if (himl)
+        ImageList_GetIconSize(himl, &iconW, &iconH);
+    int xoffset = (cx - iconW) / 2;
+    int yoffset = (cy - iconH) / 2;
+    int col = (pt.x - xoffset + cx / 2) / cx;
+    int row = (pt.y - yoffset + cy / 2) / cy;
+    if (col < 0)
+        col = 0;
+    if (row < 0)
+        row = 0;
+    pt.x = col * cx + xoffset;
+    pt.y = row * cy + yoffset;
+    return pt;
+}
+
 void DesktopShellView::PositionIcons(int dir)
 {
     DWORD spacing = ListView_GetItemSpacing(_hwndListView, FALSE);
@@ -1469,8 +1544,16 @@ void DesktopShellView::PositionIcons(int dir)
     int dx2 = dir_x2 * cx;
     int dy2 = dir_y2 * cy;
 
-    int xoffset = (cx - GetSystemMetrics(SM_CXICON)) / 2;
-    int yoffset = (cy - GetSystemMetrics(SM_CYICON)) / 2;
+    // MICPE-Shell v0.5.1: center on the actual image-list icon size
+    // (the configured 48px), not SM_CXICON (32px). The old offset
+    // misplaced icons and their label edit rectangles in the PE.
+    int iconW = GetSystemMetrics(SM_CXICON);
+    int iconH = GetSystemMetrics(SM_CYICON);
+    HIMAGELIST himl = ListView_GetImageList(_hwndListView, LVSIL_NORMAL);
+    if (himl)
+        ImageList_GetIconSize(himl, &iconW, &iconH);
+    int xoffset = (cx - iconW) / 2;
+    int yoffset = (cy - iconH) / 2;
 
     int start_x = start_pos.x * (work_area.right - cx) + xoffset;
     int start_y = start_pos.y * (work_area.bottom - cy) + yoffset;

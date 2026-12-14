@@ -245,7 +245,7 @@ pub fn msg() -> u32 {
     static M: AtomicU32 = AtomicU32::new(0);
     match M.load(Relaxed) {
         0 => {
-            let n: Vec<u16> = "WinRustStyleChanged\0".encode_utf16().collect();
+            let n: Vec<u16> = "MicpeShellStyleChanged\0".encode_utf16().collect();
             let m = unsafe { RegisterWindowMessageW(n.as_ptr()) };
             M.store(m, Relaxed);
             m
@@ -1133,12 +1133,16 @@ pub mod caption {
                 if HOT.replace(b) != b { repaint(h); }
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
                 TrackMouseEvent(&mut tme);
-                None
+                // MICPE-Shell v0.5.1: over a button the message is fully
+                // ours. Returning None let DefWindowProc draw the classic
+                // themed hover button over the painted Win11 caption
+                // (the red block with a gradient button inside it).
+                if b >= 0 { Some(0) } else { None }
             }
             WM_NCMOUSELEAVE => {
                 if HOT.replace(-1) != -1 { repaint(h); }
                 PRESS.set(-1);
-                None
+                Some(0)
             }
             WM_NCLBUTTONDOWN => {
                 let b = match wp as isize { HTMIN => 0, HTMAX => 1, HTCLOSE_ => 2, _ => -1 };
@@ -1163,7 +1167,13 @@ pub mod caption {
                 }
                 None
             }
-            WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
+            WM_NCACTIVATE => {
+                // MICPE-Shell v0.5.1: activation repaint is ours too;
+                // DefWindowProc would redraw the classic caption.
+                repaint(h);
+                Some(1)
+            }
+            WM_SETTEXT | WM_SETICON => {
                 repaint(h);
                 None
             }

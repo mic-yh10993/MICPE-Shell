@@ -2,6 +2,8 @@
 #define _INCLUDE_FILEEXPLORER_H
 
 #include <ShObjIdl.h>
+#include <vector>
+#include "../utility/shellbrowserimpl.h"
 
 enum OPEN_WINDOW_MODE {
     OWM_EXPLORE = 1, /// window in explore mode
@@ -68,8 +70,18 @@ protected:
 HRESULT CFileDialogEventHandler_CreateInstance(REFIID riid, void **ppv);
 
 #define FILEEXPLORERWINDOWCLASSNAME TEXT("FileExplorerClass")
-struct FileExplorerWindow : public Window {
-    typedef Window super;
+
+// MICPE-Shell v0.5.1: the file window is an IShellView host window (Plan B).
+// The previous route hosted the system IFileOpenDialog as a pseudo file
+// manager; in the real PE that route fails silently (CoCreateInstance /
+// Show failing with no window and no error), so folder windows never
+// opened. The shell view hosted here is the same mechanism the desktop
+// uses (DesktopWindow), which is proven to work in the PE: the desktop
+// shell view renders and its context menus work on real hardware.
+// Every step of the open chain logs its HRESULT to %TEMP%\micpe-open.log
+// so a PE failure names the exact step instead of staying silent.
+struct FileExplorerWindow : public PreTranslateWindow, public IShellBrowserImpl {
+    typedef PreTranslateWindow super;
     static HWND _hFrame;
     static HHOOK HookHandle;
     FileExplorerWindow(HWND hwnd);
@@ -77,9 +89,70 @@ struct FileExplorerWindow : public Window {
     static void ReleaseHook();
     static HWND Create();
     static HWND Create(HWND hwnd, String path);
-    static int OpenDialog(HWND hwnd, String path);
+    static HRESULT OpenDialog(HWND hwnd, String path);
+
+    // *** IOleWindow methods ***
+    virtual HRESULT STDMETHODCALLTYPE GetWindow(HWND *lphwnd)
+    {
+        *lphwnd = _hwnd;
+        return S_OK;
+    }
+
+    // *** IShellBrowser methods ***
+    virtual HRESULT STDMETHODCALLTYPE QueryActiveShellView(IShellView **ppshv)
+    {
+        if (!_pShellView)
+            return E_FAIL;
+        _pShellView->AddRef();
+        *ppshv = _pShellView;
+        return S_OK;
+    }
+    virtual HRESULT STDMETHODCALLTYPE GetControlWindow(UINT id, HWND *lphwnd)
+    {
+        return E_NOTIMPL;
+    }
+    virtual HRESULT STDMETHODCALLTYPE SendControlMsg(UINT id, UINT uMsg, WPARAM wParam, LPARAM lParam, LRESULT *pret)
+    {
+        return E_NOTIMPL;
+    }
+    virtual HRESULT STDMETHODCALLTYPE BrowseObject(LPCITEMIDLIST pidl, UINT wFlags);
+    virtual HRESULT STDMETHODCALLTYPE OnViewWindowActive(IShellView *ppshv)
+    {
+        return S_OK;
+    }
+    virtual HRESULT STDMETHODCALLTYPE SetStatusTextSB(LPCOLESTR lpszStatusText)
+    {
+        return S_OK;
+    }
+
 protected:
+    virtual HRESULT OnDefaultCommand(LPIDA pida);
+
+    LRESULT Init(LPCREATESTRUCT pcs);
     LRESULT WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam);
+    int Command(int id, int code);
+
+    HRESULT NavigateToPidl(LPCITEMIDLIST pidl, BOOL pushHistory);
+    HRESULT NavigateToPath(LPCTSTR path);
+    HRESULT GoBack();
+    HRESULT GoForward();
+    HRESULT GoUp();
+    void DestroyView();
+    void LayoutView();
+    void UpdateChrome();
+    RECT ViewRect() const;
+
+    IShellView *_pShellView;
+    IShellFolder *_pFolder;
+    LPITEMIDLIST _pidl;
+    HWND _hView;
+    HWND _hBack;
+    HWND _hForward;
+    HWND _hUp;
+    HWND _hAddress;
+    std::vector<LPITEMIDLIST> _back;
+    std::vector<LPITEMIDLIST> _forward;
+    static int s_windowCount;
 };
 
 

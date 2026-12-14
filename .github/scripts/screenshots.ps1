@@ -1,4 +1,4 @@
-# MICPE-Shell CI screenshots (v0.5.0): run the WinXShell-based core + Rust components on the Windows
+# MICPE-Shell CI screenshots (v0.5.1): run the WinXShell-based core + Rust components on the Windows
 # runner as the session shell (explorer.exe stopped first), capture each surface, and hard-gate the
 # acceptance items that a runner can prove: desktop/taskbar/start windows exist, desktop context
 # menu opens, start menu exposes seeded PE standard apps (Notepad etc.), file window + This PC
@@ -165,6 +165,13 @@ foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MI
   Copy-Item "target/release/$c" $install -Force
 }
 $core = Join-Path $install 'MICPE-Shell.exe'
+# v0.5.1: force the self-painted Win11 caption in the Rust components so
+# the captures prove the no-DWM caption (the runner has DWM, the PE does
+# not). The core ignores this variable.
+$env:MICPE_FORCE_CUSTOM_CAPTION = '1'
+# v0.5.1: the open-chain diagnostic log starts empty for this run
+$openLog = Join-Path $env:TEMP 'micpe-open.log'
+if (Test-Path $openLog) { Remove-Item $openLog -Force }
 $testDir = Join-Path $env:RUNNER_TEMP 'micpe-test'
 New-Item -ItemType Directory -Force $testDir | Out-Null
 Set-Content (Join-Path $testDir 'hello.txt') 'micpe'
@@ -210,6 +217,27 @@ try {
   CaptureScreen 'desktop.png'
   CaptureWindow $tray 'taskbar.png'
 
+  # ---- desktop icon grid (v0.5.1: spacing pinned + arranged) ----
+  $defview0 = [U32]::FindChildByClass($progman, 'SHELLDLL_DefView')
+  $lv0 = [U32]::FindChildByClass($defview0, 'SysListView32')
+  Assert ($lv0 -ne [IntPtr]::Zero) 'desktop listview exists'
+  $spacing = [U32]::SendMessage($lv0, 0x1033, [IntPtr]::Zero, [IntPtr]::Zero)  # LVM_GETITEMSPACING
+  $spx = [int]($spacing.ToInt64() -band 0xFFFF)
+  $spy = [int](($spacing.ToInt64() -shr 16) -band 0xFFFF)
+  Log "desktop icon spacing: ${spx}x${spy}"
+  Assert ($spx -ge 70 -and $spx -le 85 -and $spy -ge 70 -and $spy -le 85) 'desktop icon spacing pinned to 75px grid (48px icons)'
+  $count0 = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()  # LVM_GETITEMCOUNT
+  Log "desktop item count before: $count0"
+  $gridDir = Join-Path ([Environment]::GetFolderPath('Desktop')) 'micpe-grid-test'
+  New-Item -ItemType Directory -Force $gridDir | Out-Null
+  Start-Sleep -Seconds 2
+  $count1 = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  Log "desktop item count after new folder: $count1"
+  Assert ($count1 -gt $count0) 'new desktop folder appears in the view'
+  CaptureScreen 'desktop-newfolder.png'
+  Remove-Item $gridDir -Force -Recurse
+  Start-Sleep -Seconds 1
+
   # ---- desktop context menu (acceptance 1 entry point) ----
   $defview = [U32]::FindChildByClass($progman, 'SHELLDLL_DefView')
   Assert ($defview -ne [IntPtr]::Zero) 'desktop shell view (SHELLDLL_DefView) hosted'
@@ -241,6 +269,19 @@ try {
     $found = (Test-Path (Join-Path $startRoot $lnk)) -or (Test-Path (Join-Path $programs $lnk))
     Assert $found "seeded start-menu shortcut exists: $lnk"
   }
+  # v0.5.1: seeded links must resolve to targets that exist (dead-link
+  # prune + existence-checked seeding). 此电脑 is a PIDL link and may
+  # report an empty file target; the others must name a real file.
+  $wsh = New-Object -ComObject WScript.Shell
+  foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk','此电脑.lnk')) {
+    $path = Join-Path $startRoot $lnk
+    if (-not (Test-Path $path)) { $path = Join-Path $programs $lnk }
+    $target = $wsh.CreateShortcut($path).TargetPath
+    Log "seeded link $lnk -> '$target'"
+    if ($lnk -ne '此电脑.lnk') {
+      Assert ($target -and (Test-Path $target)) "seeded link target exists: $lnk"
+    }
+  }
   Esc
 
   # ---- file window for a folder (acceptance 2, folder path) ----
@@ -248,6 +289,15 @@ try {
   $fw = WaitWindow 'file window (test folder)' 20 { [U32]::FindTitleContains('micpe-test', 0) }
   Assert ($fw -ne [IntPtr]::Zero) 'file window opens for folder'
   Start-Sleep -Seconds 1
+  # v0.5.1: the window must host a real shell view (SysListView32), and
+  # the open-chain log must show CreateViewWindow succeeding
+  $fwLv = [U32]::FindChildByClass($fw, 'SysListView32')
+  Assert ($fwLv -ne [IntPtr]::Zero) 'file window hosts a shell view (SysListView32)'
+  Assert (Test-Path $openLog) 'open-chain log written'
+  $logText = Get-Content $openLog -Raw
+  Assert ($logText -match 'CreateViewWindow hr=0x00000000') 'open log: CreateViewWindow succeeded'
+  Assert ($logText -match 'NAVIGATE OK') 'open log: navigation completed'
+  Assert ($logText -match 'R1 probe') 'open log: R1 availability probe recorded'
   CaptureWindow $fw 'explorer.png'
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
@@ -261,8 +311,23 @@ try {
   }
   Assert ($thispc -ne [IntPtr]::Zero) 'This PC opens'
   Start-Sleep -Seconds 1
+  $pcLv = [U32]::FindChildByClass($thispc, 'SysListView32')
+  Assert ($pcLv -ne [IntPtr]::Zero) 'This PC hosts a shell view (SysListView32)'
   CaptureWindow $thispc 'thispc.png'
   [U32]::PostMessage($thispc, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+
+  # ---- shell:MyComputerFolder (v0.5.1: the exact command that died in the PE) ----
+  Start-Process $core -ArgumentList 'shell:MyComputerFolder' | Out-Null
+  $shellpc = WaitWindow 'This PC via shell:MyComputerFolder' 20 {
+    $h = [U32]::FindTitleContains('此电脑', 0)
+    if ($h -eq [IntPtr]::Zero) { $h = [U32]::FindTitleContains('This PC', 0) }
+    $h
+  }
+  Assert ($shellpc -ne [IntPtr]::Zero) 'shell:MyComputerFolder opens This PC'
+  Start-Sleep -Seconds 1
+  CaptureWindow $shellpc 'thispc-shell.png'
+  [U32]::PostMessage($shellpc, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
   # ---- task manager closes directly, no tray dialog (acceptance 4) ----
@@ -309,6 +374,14 @@ try {
   Assert ($stWin -ne [IntPtr]::Zero) 'settings opens'
   Start-Sleep -Seconds 1
   CaptureWindow $stWin 'settings.png'
+  # v0.5.1: hover the close button — the capture must show the painted
+  # Win11 red hover, not a classic themed button drawn over it
+  $stRect = New-Object U32+RECT
+  [U32]::GetWindowRect($stWin, [ref]$stRect) | Out-Null
+  [U32]::SetCursorPos([int]($stRect.Right - 23), [int]($stRect.Top + 16)) | Out-Null
+  Start-Sleep -Milliseconds 700
+  CaptureWindow $stWin 'settings-caption-hover.png'
+  [U32]::SetCursorPos([int](($stRect.Left + $stRect.Right) / 2), [int](($stRect.Top + $stRect.Bottom) / 2)) | Out-Null
   [U32]::PostMessage($stWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
@@ -359,6 +432,9 @@ try {
   $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains('micpe-test', 0) }
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+
+  # v0.5.1: keep the open-chain log with the evidence
+  if (Test-Path $openLog) { Copy-Item $openLog (Join-Path $shots 'micpe-open.log') -Force }
 
   Log 'ALL ACCEPTANCE GATES PASSED'
 }

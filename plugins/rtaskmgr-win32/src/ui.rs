@@ -275,6 +275,16 @@ impl<'a> G<'a> {
 
     /// Символ из шрифта значков по центру прямоугольника.
     pub fn glyph(&self, r: R, ch: char, c: Rgb, small: bool) {
+        // MICPE-Shell v0.5.1: without the icon font (slim PE) the
+        // private-use glyph renders as nothing; draw the GDI shape
+        // stand-in instead so navigation/buttons stay visible.
+        if !winrust_common::style::icon_glyphs() {
+            let px = ((r.r - r.l).min(r.b - r.t)).clamp(8, 32);
+            let x = r.l + ((r.r - r.l) - px) / 2;
+            let y = r.t + ((r.b - r.t) - px) / 2;
+            unsafe { winrust_common::shell_icon::draw_fluent_fallback(self.dc as isize, ch as u32, x, y, px, c.c()) };
+            return;
+        }
         let mut b = [0u8; 4];
         self.text_center(r, ch.encode_utf8(&mut b), if small { Font::IconsSm } else { Font::Icons }, c);
     }

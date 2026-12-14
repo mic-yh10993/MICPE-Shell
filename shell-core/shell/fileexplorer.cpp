@@ -72,15 +72,39 @@ BOOL IsWow64()
 */
 
 HHOOK FileExplorerWindow::HookHandle = NULL;
+int FileExplorerWindow::s_windowCount = 0;
+
 FileExplorerWindow::FileExplorerWindow(HWND hwnd)
-    : super(hwnd)
+    : super(hwnd),
+      _pShellView(NULL),
+      _pFolder(NULL),
+      _pidl(NULL),
+      _hView(NULL),
+      _hBack(NULL),
+      _hForward(NULL),
+      _hUp(NULL),
+      _hAddress(NULL)
 {
+    ++s_windowCount;
 }
 
 FileExplorerWindow::~FileExplorerWindow()
 {
-    // don't exit desktop when closing file manager window
-    if (!g_Globals._desktop_mode) {
+    DestroyView();
+    if (_pidl) {
+        ILFree(_pidl);
+        _pidl = NULL;
+    }
+    for (size_t i = 0; i < _back.size(); ++i)
+        ILFree(_back[i]);
+    for (size_t i = 0; i < _forward.size(); ++i)
+        ILFree(_forward[i]);
+    _back.clear();
+    _forward.clear();
+
+    // don't exit desktop when closing file manager window; in a separate
+    // file-window process, quit only when the last file window closes
+    if (!g_Globals._desktop_mode && --s_windowCount <= 0) {
         ReleaseHook();
         PostQuitMessage(0);
     }
@@ -97,14 +121,143 @@ void FileExplorerWindow::ReleaseHook()
 #define WM_OPENDIALOG (WM_USER+1)
 #define WM_CUSTOMDIALOG (WM_USER+2)
 
+
+// ---------------------------------------------------------------------------
+// MICPE-Shell v0.5.1: open-chain diagnostics + path/PIDL helpers (Plan B)
+// ---------------------------------------------------------------------------
+
+#define WM_OPENFOLDER (WM_USER + 3)
+#define FE_TOOLBAR_HEIGHT 36
+#define IDC_FE_BACK 1001
+#define IDC_FE_FORWARD 1002
+#define IDC_FE_UP 1003
+#define IDC_FE_ADDRESS 1004
+
+static String MicpeOpenLogPath()
+{
+    TCHAR dir[MAX_PATH] = {0};
+    DWORD n = GetTempPath(MAX_PATH, dir);
+    if (n == 0 || n > MAX_PATH)
+        return String(TEXT("micpe-open.log"));
+    String path(dir);
+    path += TEXT("micpe-open.log");
+    return path;
+}
+
+// Append one line to %TEMP%\micpe-open.log (UTF-8) and mirror it to the
+// debug output / core log. The PE acceptance reads this file to name the
+// exact open-chain step that failed.
+static void MicpeOpenLog(LPCTSTR fmt, ...)
+{
+    TCHAR buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    _vsntprintf(buf, COUNTOF(buf), fmt, args);
+    va_end(args);
+    buf[COUNTOF(buf) - 1] = TEXT('\0');
+    LOG(buf);
+
+    String path = MicpeOpenLogPath();
+    HANDLE h = CreateFile(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    TCHAR line[1200];
+    _sntprintf(line, COUNTOF(line), TEXT("%02d:%02d:%02d.%03d [pid=%lu] %s\r\n"),
+               st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+               (unsigned long)GetCurrentProcessId(), buf);
+    char utf8[2400];
+    int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (len > 1) {
+        DWORD written = 0;
+        WriteFile(h, utf8, (DWORD)(len - 1), &written, NULL);
+    }
+    CloseHandle(h);
+}
+
+static String MicpePidlName(LPCITEMIDLIST pidl, SIGDN kind)
+{
+    if (!pidl)
+        return String();
+    PWSTR name = NULL;
+    HRESULT hr = SHGetNameFromIDList(pidl, kind, &name);
+    if (FAILED(hr) || !name)
+        return String();
+    String out(name);
+    CoTaskMemFree(name);
+    return out;
+}
+
+// Resolve a command-line target (filesystem path, ::{CLSID} parsing name,
+// or shell: name) to an absolute PIDL. Every step logs its HRESULT.
+static HRESULT MicpePidlFromPath(LPCTSTR path, LPITEMIDLIST *ppidl)
+{
+    *ppidl = NULL;
+    if (!path || !*path)
+        return E_INVALIDARG;
+    String p(path);
+    if (_tcsnicmp(p.c_str(), TEXT("shell:"), 6) == 0) {
+        LPCTSTR name = p.c_str() + 6;
+        if (_tcsicmp(name, TEXT("MyComputerFolder")) == 0)
+            p = CLSID_MyComputerName;
+        else if (_tcsicmp(name, TEXT("RecycleBinFolder")) == 0)
+            p = CLSID_RecycleBinName;
+        else if (_tcsicmp(name, TEXT("UsersFilesFolder")) == 0)
+            p = CLSID_UsersFilesName;
+        else if (_tcsicmp(name, TEXT("Personal")) == 0)
+            p = CLSID_MyDocumentsName;
+        // other shell: names fall through to SHParseDisplayName as-is
+    }
+    HRESULT hr = SHParseDisplayName(p.c_str(), NULL, ppidl, 0, NULL);
+    MicpeOpenLog(TEXT("SHParseDisplayName(%s) hr=0x%08X"), p.c_str(), (unsigned)hr);
+    if (SUCCEEDED(hr) && *ppidl)
+        return S_OK;
+    IShellItem *item = NULL;
+    hr = SHCreateItemFromParsingName(p.c_str(), NULL, IID_PPV_ARGS(&item));
+    MicpeOpenLog(TEXT("SHCreateItemFromParsingName(%s) hr=0x%08X"), p.c_str(), (unsigned)hr);
+    if (FAILED(hr) || !item)
+        return FAILED(hr) ? hr : E_FAIL;
+    hr = SHGetIDListFromObject(item, ppidl);
+    MicpeOpenLog(TEXT("SHGetIDListFromObject hr=0x%08X"), (unsigned)hr);
+    item->Release();
+    return hr;
+}
+
+// One-shot R1 availability probe: records whether the system file dialog
+// can even be created in this image, so PE evidence separates "R1 dead"
+// from "Plan B dead" without another test round.
+static void MicpeProbeR1Once()
+{
+    static BOOL probed = FALSE;
+    if (probed)
+        return;
+    probed = TRUE;
+    IFileOpenDialog *pDlg = NULL;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&pDlg));
+    MicpeOpenLog(TEXT("R1 probe CoCreateInstance(CLSID_FileOpenDialog) hr=0x%08X"), (unsigned)hr);
+    if (pDlg)
+        pDlg->Release();
+}
+
 HWND FileExplorerWindow::Create()
 {
     static IconWindowClass wcFileExplorer(FILEEXPLORERWINDOWCLASSNAME, IDI_EXPLORER);
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfo(SPI_GETWORKAREA, 0, &work, 0);
+    int w = 1024;
+    int h = 640;
+    if (w > work.right - work.left)
+        w = work.right - work.left;
+    if (h > work.bottom - work.top)
+        h = work.bottom - work.top;
+    int x = work.left + ((work.right - work.left) - w) / 2;
+    int y = work.top + ((work.bottom - work.top) - h) / 2;
     HWND hFrame = Window::Create(WINDOW_CREATOR(FileExplorerWindow), 0,
-        wcFileExplorer, TEXT("File Explorer"),
-        WS_OVERLAPPEDWINDOW, //WS_VISIBLE | WS_CHILD | SS_SIMPLE,
-        CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, 0);
-    //ShowWindow(hFrame, SW_SHOW);
+        wcFileExplorer, TEXT("\u6587\u4ef6\u8d44\u6e90\u7ba1\u7406\u5668"),
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
+        x, y, w, h, 0);
     return hFrame;
 }
 
@@ -175,43 +328,400 @@ HWND FileExplorerWindow::Create(HWND hwnd, String path)
             (HOOKPROC)MinButtonHooker, (HINSTANCE)NULL, (DWORD)GetCurrentThreadId());
     }
 
+    if (!hFrame) {
+        MicpeOpenLog(TEXT("FileExplorerWindow::Create: frame creation failed, path=%s"), path.c_str());
+        return NULL;
+    }
     String *dirpath = new String(path);
-    PostMessage(hFrame, WM_OPENDIALOG, (WPARAM)hFrame, (LPARAM)dirpath);
+    PostMessage(hFrame, WM_OPENFOLDER, (WPARAM)hFrame, (LPARAM)dirpath);
     return hFrame;
+}
+
+LRESULT FileExplorerWindow::Init(LPCREATESTRUCT pcs)
+{
+    if (super::Init(pcs))
+        return 1;
+
+    HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    _hBack = CreateWindowEx(0, TEXT("BUTTON"), TEXT("\u540e\u9000"),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, _hwnd, (HMENU)(INT_PTR)IDC_FE_BACK, g_Globals._hInstance, NULL);
+    _hForward = CreateWindowEx(0, TEXT("BUTTON"), TEXT("\u524d\u8fdb"),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, _hwnd, (HMENU)(INT_PTR)IDC_FE_FORWARD, g_Globals._hInstance, NULL);
+    _hUp = CreateWindowEx(0, TEXT("BUTTON"), TEXT("\u4e0a\u4e00\u7ea7"),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, _hwnd, (HMENU)(INT_PTR)IDC_FE_UP, g_Globals._hInstance, NULL);
+    _hAddress = CreateWindowEx(WS_EX_CLIENTEDGE, TEXT("STATIC"), TEXT(""),
+        WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE | SS_PATHELLIPSIS,
+        0, 0, 0, 0, _hwnd, (HMENU)(INT_PTR)IDC_FE_ADDRESS, g_Globals._hInstance, NULL);
+    HWND ctrls[4] = {_hBack, _hForward, _hUp, _hAddress};
+    for (int i = 0; i < 4; ++i)
+        if (ctrls[i])
+            SendMessage(ctrls[i], WM_SETFONT, (WPARAM)font, TRUE);
+    LayoutView();
+    UpdateChrome();
+    return 0;
+}
+
+RECT FileExplorerWindow::ViewRect() const
+{
+    RECT rc;
+    GetClientRect(_hwnd, &rc);
+    rc.top += FE_TOOLBAR_HEIGHT;
+    if (rc.bottom < rc.top)
+        rc.bottom = rc.top;
+    return rc;
+}
+
+void FileExplorerWindow::LayoutView()
+{
+    RECT rc;
+    GetClientRect(_hwnd, &rc);
+    int bw = 64;
+    int bh = 28;
+    int y = (FE_TOOLBAR_HEIGHT - bh) / 2;
+    if (_hBack)
+        MoveWindow(_hBack, 8, y, bw, bh, TRUE);
+    if (_hForward)
+        MoveWindow(_hForward, 8 + bw + 6, y, bw, bh, TRUE);
+    if (_hUp)
+        MoveWindow(_hUp, 8 + (bw + 6) * 2, y, bw, bh, TRUE);
+    if (_hAddress) {
+        int ax = 8 + (bw + 6) * 3 + 4;
+        MoveWindow(_hAddress, ax, y, rc.right - ax - 8, bh, TRUE);
+    }
+    if (_hView) {
+        RECT vr = ViewRect();
+        MoveWindow(_hView, vr.left, vr.top, vr.right - vr.left, vr.bottom - vr.top, TRUE);
+    }
+}
+
+void FileExplorerWindow::UpdateChrome()
+{
+    if (_hBack)
+        EnableWindow(_hBack, !_back.empty());
+    if (_hForward)
+        EnableWindow(_hForward, !_forward.empty());
+    if (_hUp)
+        EnableWindow(_hUp, _pidl != NULL && _pidl->mkid.cb != 0);
+    if (!_pidl)
+        return;
+    String title = MicpePidlName(_pidl, SIGDN_NORMALDISPLAY);
+    if (!title.empty())
+        SetWindowText(_hwnd, title.c_str());
+    if (_hAddress) {
+        String addr = MicpePidlName(_pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+        if (addr.empty())
+            addr = title;
+        SetWindowText(_hAddress, addr.c_str());
+    }
+}
+
+void FileExplorerWindow::DestroyView()
+{
+    if (_pShellView) {
+        _pShellView->DestroyViewWindow();
+        _pShellView->Release();
+        _pShellView = NULL;
+    }
+    _hView = NULL;
+    if (_pFolder) {
+        _pFolder->Release();
+        _pFolder = NULL;
+    }
+}
+
+static BOOL MicpeIsMyComputerPidl(LPCITEMIDLIST pidl)
+{
+    String parsing = MicpePidlName(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+    return _tcsicmp(parsing.c_str(), CLSID_MyComputerName) == 0;
+}
+
+HRESULT FileExplorerWindow::NavigateToPidl(LPCITEMIDLIST pidl, BOOL pushHistory)
+{
+    if (!pidl)
+        return E_INVALIDARG;
+    MicpeOpenLog(TEXT("NavigateToPidl: %s"), MicpePidlName(pidl, SIGDN_DESKTOPABSOLUTEPARSING).c_str());
+
+    IShellFolder *folder = NULL;
+    HRESULT hr;
+    if (pidl->mkid.cb == 0)
+        hr = SHGetDesktopFolder(&folder);
+    else
+        hr = SHBindToObject(NULL, pidl, NULL, IID_IShellFolder, (void **)&folder);
+    MicpeOpenLog(TEXT("SHBindToObject hr=0x%08X"), (unsigned)hr);
+    if (FAILED(hr) || !folder)
+        return FAILED(hr) ? hr : E_FAIL;
+
+    IShellView *view = NULL;
+    hr = folder->CreateViewObject(_hwnd, IID_IShellView, (void **)&view);
+    MicpeOpenLog(TEXT("CreateViewObject hr=0x%08X"), (unsigned)hr);
+    if (FAILED(hr) || !view) {
+        folder->Release();
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    FOLDERSETTINGS fs;
+    fs.ViewMode = MicpeIsMyComputerPidl(pidl) ? FVM_ICON : FVM_DETAILS;
+    fs.fFlags = FWF_SHOWSELALWAYS | FWF_AUTOARRANGE;
+    RECT rc = ViewRect();
+    HWND hView = NULL;
+    hr = view->CreateViewWindow(_pShellView, &fs, this, &rc, &hView);
+    MicpeOpenLog(TEXT("CreateViewWindow hr=0x%08X hwnd=%p"), (unsigned)hr, (void *)hView);
+    if (FAILED(hr) || !hView) {
+        view->Release();
+        folder->Release();
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    // swap in the new view, then destroy the previous one
+    IShellView *oldView = _pShellView;
+    IShellFolder *oldFolder = _pFolder;
+    _pShellView = view;
+    _pFolder = folder;
+    _hView = hView;
+    if (oldView) {
+        oldView->DestroyViewWindow();
+        oldView->Release();
+    }
+    if (oldFolder)
+        oldFolder->Release();
+
+    if (pushHistory && _pidl) {
+        _back.push_back(ILClone(_pidl));
+        for (size_t i = 0; i < _forward.size(); ++i)
+            ILFree(_forward[i]);
+        _forward.clear();
+    }
+    if (_pidl)
+        ILFree(_pidl);
+    _pidl = ILClone(pidl);
+
+    view->UIActivate(SVUIA_ACTIVATE_FOCUS);
+    LayoutView();
+    UpdateChrome();
+    MicpeOpenLog(TEXT("NAVIGATE OK"));
+    return S_OK;
+}
+
+HRESULT FileExplorerWindow::NavigateToPath(LPCTSTR path)
+{
+    MicpeOpenLog(TEXT("NavigateToPath: %s"), path ? path : TEXT("(null)"));
+    MicpeProbeR1Once();
+
+    LPITEMIDLIST pidl = NULL;
+    HRESULT hr = MicpePidlFromPath(path, &pidl);
+    if (SUCCEEDED(hr) && pidl) {
+        hr = NavigateToPidl(pidl, TRUE);
+        ILFree(pidl);
+        if (SUCCEEDED(hr))
+            return S_OK;
+    }
+    MicpeOpenLog(TEXT("Plan B failed hr=0x%08X, falling back to R1 file dialog"), (unsigned)hr);
+
+    HRESULT hrR1 = OpenDialog(_hwnd, String(path));
+    if (SUCCEEDED(hrR1) || hrR1 == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        PostMessage(_hwnd, WM_CLOSE, 0, 0);
+        return S_OK;
+    }
+    MicpeOpenLog(TEXT("R1 fallback failed hr=0x%08X"), (unsigned)hrR1);
+    FmtString msg(TEXT("\u65e0\u6cd5\u6253\u5f00\u6587\u4ef6\u5939\uff1a%s\n\u9519\u8bef\uff1a0x%08X\n\u8bca\u65ad\u65e5\u5fd7\uff1a%s"),
+                  path ? path : TEXT(""), (unsigned)hr, MicpeOpenLogPath().c_str());
+    MessageBox(_hwnd, msg.c_str(), TEXT("MICPE-Shell"), MB_OK | MB_ICONERROR);
+    PostMessage(_hwnd, WM_CLOSE, 0, 0);
+    return hr;
+}
+
+HRESULT FileExplorerWindow::GoBack()
+{
+    if (_back.empty())
+        return E_FAIL;
+    LPITEMIDLIST target = _back.back();
+    _back.pop_back();
+    if (_pidl)
+        _forward.push_back(ILClone(_pidl));
+    HRESULT hr = NavigateToPidl(target, FALSE);
+    ILFree(target);
+    return hr;
+}
+
+HRESULT FileExplorerWindow::GoForward()
+{
+    if (_forward.empty())
+        return E_FAIL;
+    LPITEMIDLIST target = _forward.back();
+    _forward.pop_back();
+    if (_pidl)
+        _back.push_back(ILClone(_pidl));
+    HRESULT hr = NavigateToPidl(target, FALSE);
+    ILFree(target);
+    return hr;
+}
+
+HRESULT FileExplorerWindow::GoUp()
+{
+    if (!_pidl)
+        return E_FAIL;
+    LPITEMIDLIST parent = ILClone(_pidl);
+    if (!parent)
+        return E_OUTOFMEMORY;
+    if (!ILRemoveLastID(parent)) {
+        ILFree(parent);
+        return E_FAIL;
+    }
+    HRESULT hr = NavigateToPidl(parent, TRUE);
+    ILFree(parent);
+    return hr;
+}
+
+HRESULT FileExplorerWindow::BrowseObject(LPCITEMIDLIST pidl, UINT wFlags)
+{
+    MicpeOpenLog(TEXT("BrowseObject flags=0x%X pidl=%s"), wFlags,
+                 pidl ? MicpePidlName(pidl, SIGDN_DESKTOPABSOLUTEPARSING).c_str() : TEXT("(null)"));
+    if (wFlags & SBSP_NAVIGATEBACK)
+        return GoBack();
+    if (wFlags & SBSP_NAVIGATEFORWARD)
+        return GoForward();
+    if (wFlags & SBSP_PARENT)
+        return GoUp();
+    if (!pidl)
+        return E_INVALIDARG;
+    if (wFlags & SBSP_NEWBROWSER) {
+        String parsing = MicpePidlName(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+        if (!parsing.empty()) {
+            FileExplorerWindow::Create(NULL, parsing);
+            return S_OK;
+        }
+        return E_FAIL;
+    }
+    if ((wFlags & SBSP_RELATIVE) && _pidl) {
+        LPITEMIDLIST abs = ILCombine(_pidl, pidl);
+        if (!abs)
+            return E_OUTOFMEMORY;
+        HRESULT hr = NavigateToPidl(abs, TRUE);
+        ILFree(abs);
+        return hr;
+    }
+    return NavigateToPidl(pidl, TRUE);
+}
+
+HRESULT FileExplorerWindow::OnDefaultCommand(LPIDA pida)
+{
+    if (!pida)
+        return E_INVALIDARG;
+    LPCITEMIDLIST parentPidl = (LPCITEMIDLIST)((LPBYTE)pida + pida->aoffset[0]);
+    ShellFolder parent(parentPidl);
+    BOOL handled = FALSE;
+    for (UINT i = 1; i <= pida->cidl; ++i) {
+        LPCITEMIDLIST child = (LPCITEMIDLIST)((LPBYTE)pida + pida->aoffset[i]);
+        SFGAOF attribs = SFGAO_FOLDER;
+        HRESULT hr = parent->GetAttributesOf(1, &child, &attribs);
+        LPITEMIDLIST abs = ILCombine(parentPidl, child);
+        if (!abs)
+            continue;
+        if (SUCCEEDED(hr) && (attribs & SFGAO_FOLDER)) {
+            hr = NavigateToPidl(abs, TRUE);
+            MicpeOpenLog(TEXT("OnDefaultCommand folder hr=0x%08X"), (unsigned)hr);
+            handled = TRUE;
+            ILFree(abs);
+            break; // one folder navigation per default command
+        }
+        SHELLEXECUTEINFO sei = {0};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_IDLIST | SEE_MASK_INVOKEIDLIST;
+        sei.hwnd = _hwnd;
+        sei.lpIDList = abs;
+        sei.nShow = SW_SHOWNORMAL;
+        BOOL ok = ShellExecuteEx(&sei);
+        MicpeOpenLog(TEXT("OnDefaultCommand file ShellExecuteEx ok=%d err=%lu"), ok ? 1 : 0, ok ? 0UL : GetLastError());
+        handled = TRUE;
+        ILFree(abs);
+    }
+    return handled ? S_OK : E_NOTIMPL;
+}
+
+int FileExplorerWindow::Command(int id, int code)
+{
+    switch (id) {
+    case IDC_FE_BACK:
+        GoBack();
+        return 0;
+    case IDC_FE_FORWARD:
+        GoForward();
+        return 0;
+    case IDC_FE_UP:
+        GoUp();
+        return 0;
+    }
+    return super::Command(id, code);
 }
 
 LRESULT FileExplorerWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 {
-    //_log_(FmtString(TEXT("0x%x"), nmsg));
-    LRESULT res = 0;
-    if (nmsg == WM_OPENDIALOG) {
+    if (nmsg == WM_OPENFOLDER) {
         String *path = (String *)lparam;
-        OpenDialog((HWND)wparam, *path);
+        NavigateToPath(path->c_str());
         delete path;
-        PostMessage((HWND)wparam, WM_CLOSE, 0, 0);
         return S_OK;
+    } else if (nmsg == WM_SIZE) {
+        LayoutView();
+        return 0;
+    } else if (nmsg == WM_DESTROY) {
+        DestroyView();
+        return super::WndProc(nmsg, wparam, lparam);
     } else if (nmsg == WM_SETTINGCHANGE) {
         HandleEnvChangeBroadcast(lparam);
+    } else if (nmsg == PM_TRANSLATE_MSG) {
+        LPMSG lpmsg = (LPMSG)lparam;
+        HWND hwnd = lpmsg->hwnd;
+        while (hwnd) {
+            if (hwnd == _hwnd)
+                break;
+            hwnd = GetParent(hwnd);
+        }
+        if (hwnd) {
+            if ((lpmsg->message == WM_SYSKEYDOWN || lpmsg->message == WM_KEYDOWN) &&
+                (GetKeyState(VK_MENU) & 0x8000)) {
+                if (lpmsg->wParam == VK_LEFT) {
+                    GoBack();
+                    return true;
+                }
+                if (lpmsg->wParam == VK_RIGHT) {
+                    GoForward();
+                    return true;
+                }
+                if (lpmsg->wParam == VK_UP) {
+                    GoUp();
+                    return true;
+                }
+            }
+            if (_pShellView)
+                return _pShellView->TranslateAccelerator(lpmsg) == S_OK;
+        }
+        return false;
     }
     return super::WndProc(nmsg, wparam, lparam);
 }
 
 
-int FileExplorerWindow::OpenDialog(HWND hwnd, String path)
+HRESULT FileExplorerWindow::OpenDialog(HWND hwnd, String path)
 {
     HRESULT hr;
     IFileOpenDialog *pDlg = NULL;
     COMDLG_FILTERSPEC aFileTypes[] = {
         { L"All files", L"*.*" }
     };
+    (void)aFileTypes;
     // Create the file-open dialog COM object.
     hr = CoCreateInstance(CLSID_FileOpenDialog,
         NULL,
         CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(&pDlg));
+    MicpeOpenLog(TEXT("R1 CoCreateInstance(CLSID_FileOpenDialog) hr=0x%08X"), (unsigned)hr);
 
     if (FAILED(hr))
-        return 0;
+        return hr;
 
     // Set the dialog's caption text and the available file types.
     // NOTE: Error handling omitted here for clarity.
@@ -225,6 +735,7 @@ int FileExplorerWindow::OpenDialog(HWND hwnd, String path)
     //hr = SHCreateItemFromIDList(pidlControlPanel, IID_PPV_ARGS(&psi));
     //hr = SHCreateItemInKnownFolder(CLSID_ControlPanel, 0, NULL, IID_PPV_ARGS(&psi));
     hr = SHCreateItemFromParsingName(path.c_str(), NULL, IID_PPV_ARGS(&psi));
+    MicpeOpenLog(TEXT("R1 SHCreateItemFromParsingName hr=0x%08X"), (unsigned)hr);
     if (SUCCEEDED(hr)) {
         pDlg->SetFolder(psi);
         psi->Release();
@@ -235,17 +746,21 @@ int FileExplorerWindow::OpenDialog(HWND hwnd, String path)
     hr = CFileDialogEventHandler_CreateInstance(IID_PPV_ARGS(&pfde));
     if (FAILED(hr)) goto end;
     DWORD dwCookie = -1;
-    pDlg->Advise(pfde, &dwCookie);
+    hr = pDlg->Advise(pfde, &dwCookie);
+    MicpeOpenLog(TEXT("R1 Advise hr=0x%08X"), (unsigned)hr);
     if (FAILED(hr)) goto end;
     //PostMessage(hwnd, WM_CUSTOMDIALOG, (WPARAM)pDlg, (LPARAM)0);
     // Show the dialog.
     hr = pDlg->Show(hwnd);
+    MicpeOpenLog(TEXT("R1 Show hr=0x%08X"), (unsigned)hr);
 
     // Unhook the event handler
     if (dwCookie != -1) pDlg->Unadvise(dwCookie);
 end:
+    if (pfde)
+        pfde->Release();
     pDlg->Release();
-    return 0;
+    return hr;
 }
 
 static int CustomFileDialog(IFileOpenDialog *pfd)

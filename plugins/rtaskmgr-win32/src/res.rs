@@ -4,10 +4,7 @@ use std::{
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex},
 };
-use winapi::um::{
-    shellapi::ExtractIconExW,
-    winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
-};
+use winapi::um::winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 
 #[derive(Clone, Default)]
 pub struct Res {
@@ -44,9 +41,14 @@ fn load(path: &str) -> Res {
     let mut r = Res::default();
     let w = wide(path);
     unsafe {
-        let mut small = null_mut();
-        if ExtractIconExW(w.as_ptr(), 0, null_mut(), &mut small, 1) > 0 {
-            r.icon = small as isize;
+        // MICPE-Shell v0.5.1: go through the PE-reliable icon chain
+        // (resource extraction by size + pixel-usability check + drawn
+        // fallback). Direct ExtractIconExW returned blank/generic icons
+        // in the PE, which read as "all process icons are placeholders".
+        // A missing file keeps icon == 0 (the row falls back to the
+        // generic application icon).
+        if std::path::Path::new(path).exists() {
+            r.icon = winrust_common::shell_icon::file(path, 20);
         }
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);
@@ -101,11 +103,10 @@ impl ResCache {
                 }
             }
         });
-        let generic_icon = unsafe {
-            let mut small = null_mut();
-            let w = wide("shell32.dll");
-            if ExtractIconExW(w.as_ptr(), 2, null_mut(), &mut small, 1) > 0 { small as isize } else { 0 } // значок 2 — «приложение»
-        };
+        // MICPE-Shell v0.5.1: the generic application icon also comes
+        // from the checked chain (shell32 resource, stock, then a drawn
+        // glyph), never a bare relative-path extraction.
+        let generic_icon = unsafe { winrust_common::shell_icon::known("app", 20) };
         Self { map, tx, generic_icon }
     }
 

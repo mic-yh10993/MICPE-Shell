@@ -385,19 +385,19 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                     unsafe { refresh_page(hwnd) };
                     note(if written {
                         t!(
-                            "Язык изменён во всех программах WinRust.",
-                            "Language changed in every WinRust program.",
-                            ja: "すべての WinRust プログラムの言語を変更しました。",
-                            pt: "Idioma alterado em todos os programas da WinRust.",
-                            zh: "所有 WinRust 程序的语言都已切换。"
+                            "Язык изменён во всех программах MICPE-Shell.",
+                            "Language changed in every MICPE-Shell program.",
+                            ja: "すべての MICPE-Shell プログラムの言語を変更しました。",
+                            pt: "Idioma alterado em todos os programas do MICPE-Shell.",
+                            zh: "所有 MICPE-Shell 程序的语言都已切换。"
                         )
                     } else {
                         t!(
-                            "Язык переключён только в этом окне: %ProgramData%\\WinRust\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
-                            "Only this window switched: %ProgramData%\\WinRust\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
-                            ja: "このウィンドウだけが切り替わりました: %ProgramData%\\WinRust\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
-                            pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\WinRust\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
-                            zh: "只有这个窗口切换了：无法写入 %ProgramData%\\WinRust\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
+                            "Язык переключён только в этом окне: %ProgramData%\\MICPE-Shell\\lang.txt защищён от записи. Запустите установщик от имени администратора, чтобы он применился везде.",
+                            "Only this window switched: %ProgramData%\\MICPE-Shell\\lang.txt could not be written. Run the installer as administrator to apply the language everywhere.",
+                            ja: "このウィンドウだけが切り替わりました: %ProgramData%\\MICPE-Shell\\lang.txt に書き込めません。すべてに反映するにはインストーラーを管理者として実行してください。",
+                            pt: "Somente esta janela mudou: não foi possível gravar %ProgramData%\\MICPE-Shell\\lang.txt. Execute o instalador como administrador para aplicar o idioma em todos.",
+                            zh: "只有这个窗口切换了：无法写入 %ProgramData%\\MICPE-Shell\\lang.txt。请以管理员身份运行安装程序，才能让所有程序都生效。"
                         )
                     }.to_string());
                 }
@@ -993,6 +993,32 @@ unsafe fn text(dc: HDC, font: isize, s: &str, mut r: RECT, color: u32, flags: u3
     }
 }
 
+/// An icon-font glyph, or its self-drawn shape stand-in when the image has no icon font
+/// (MICPE-Shell v0.5.1: in the PE the Fluent glyphs rendered as nothing, so every settings
+/// chevron/check/nav icon was dead). Alignment follows `flags` like `text`.
+unsafe fn glyph_text(dc: HDC, font: isize, s: &str, r: RECT, color: u32, flags: u32) {
+    unsafe {
+        if winrust_common::style::icon_glyphs() {
+            text(dc, font, s, r, color, flags);
+            return;
+        }
+        let cp = s.chars().next().map_or(0, |c| c as u32);
+        if cp == 0 {
+            return;
+        }
+        let px = ((r.bottom - r.top) / 2).clamp(10, 26);
+        let x = if flags & DT_RIGHT != 0 {
+            r.right - px - 2
+        } else if flags & DT_CENTER != 0 {
+            (r.left + r.right - px) / 2
+        } else {
+            r.left
+        };
+        let y = (r.top + r.bottom - px) / 2;
+        winrust_common::shell_icon::draw_fluent_fallback(dc as isize, cp, x, y, px, color);
+    }
+}
+
 /// Width of one line of `s` in `font` (device px).
 unsafe fn text_width(dc: HDC, font: isize, s: &str) -> i32 {
     unsafe {
@@ -1149,7 +1175,7 @@ unsafe fn paint(hwnd: HWND) {
                 const NAV_ICONS: [&str; 8] = ["display", "sound", "network", "bluetooth", "personalization", "taskbar", "explorer", "about"];
                 let drawn = NAV_ICONS.get(i).is_some_and(|name| winrust_common::shell_icon::draw_named(mem as isize, name, tr.left + p(3), tr.top + p(3), p(20)));
                 if !drawn {
-                    text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
+                    glyph_text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
                 }
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
             }
@@ -1217,7 +1243,7 @@ unsafe fn paint(hwnd: HWND) {
                         match if a.page == 4 { pers_meta(row) } else { None } {
                             Some((glyph, desc, iname)) => {
                                 if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
-                                    text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
                                 }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, t.fg, DT_LEFT);
@@ -1232,13 +1258,13 @@ unsafe fn paint(hwnd: HWND) {
                         if chev {
                             // a list opens (chevron down, up while open); other rows act on a click
                             let g = if !listed(*op) { "\u{E76C}" } else if open { "\u{E70E}" } else { "\u{E70D}" };
-                            text(mem, icon_s, g, inner, if open { t.accent } else { t.dim }, DT_RIGHT);
+                            glyph_text(mem, icon_s, g, inner, if open { t.accent } else { t.dim }, DT_RIGHT);
                         }
                     }
                     Row::Adapter(ad, open) => {
                         let lit = ad.up && ad.internet != Some(false);
                         let glyph = if ad.wifi { "\u{E701}" } else { "\u{E839}" };
-                        text(mem, icon, glyph, RECT { right: inner.left + p(22), ..inner }, if lit { t.accent } else { t.dim }, DT_CENTER);
+                        glyph_text(mem, icon, glyph, RECT { right: inner.left + p(22), ..inner }, if lit { t.accent } else { t.dim }, DT_CENTER);
                         let tl = inner.left + p(34);
                         let st = ad.status();
                         let sw = text_width(mem, small, &st);
@@ -1256,7 +1282,7 @@ unsafe fn paint(hwnd: HWND) {
                             _ => t.accent,
                         };
                         shape(mem, RECT { left: dx, top: cy - dot / 2, right: dx + dot, bottom: cy - dot / 2 + dot }, dc, rd(dot));
-                        text(mem, icon_s, if *open { "\u{E70D}" } else { "\u{E76C}" }, inner, t.dim, DT_RIGHT);
+                        glyph_text(mem, icon_s, if *open { "\u{E70D}" } else { "\u{E76C}" }, inner, t.dim, DT_RIGHT);
                     }
                     Row::Wifi(nw, note) => {
                         let busy = a.connecting.as_ref().is_some_and(|c| c.0 == nw.ssid);
@@ -1275,9 +1301,9 @@ unsafe fn paint(hwnd: HWND) {
                         let sub = if busy { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…").into() } else { note.clone() };
                         text(mem, small, &sub, RECT { left: tl, top: r.top + p(27), right: inner.right - p(52), bottom: r.bottom - p(7) }, if busy || nw.connected { t.accent } else { t.dim }, DT_LEFT);
                         if nw.connected {
-                            text(mem, icon_s, "\u{E73E}", inner, t.accent, DT_RIGHT);
+                            glyph_text(mem, icon_s, "\u{E73E}", inner, t.accent, DT_RIGHT);
                         } else if nw.sec.is_none_or(|s| s.needs_key()) && nw.profile.is_none() {
-                            text(mem, icon_s, "\u{E72E}", inner, t.dim, DT_RIGHT);
+                            glyph_text(mem, icon_s, "\u{E72E}", inner, t.dim, DT_RIGHT);
                         }
                     }
                     Row::Item(label, value, cmd) => {
@@ -1286,7 +1312,7 @@ unsafe fn paint(hwnd: HWND) {
                         match if a.page == 4 { pers_meta(row) } else { None } {
                             Some((glyph, desc, iname)) => {
                                 if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
-                                    text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
                                 }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
@@ -1297,7 +1323,7 @@ unsafe fn paint(hwnd: HWND) {
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { value.clone() };
                         let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
-                        text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
+                        glyph_text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
                     }
                     Row::Arrange(k) => {
                         // the whole picture is drawn in every slot, clipped to it: scrolling shows the right part of it
@@ -1401,7 +1427,7 @@ unsafe fn paint(hwnd: HWND) {
                     let sel = pk.cur == Some(idx);
                     text(mem, body, &pk.items[idx], RECT { left: ir.left + p(12), right: ir.right - p(36), ..ir }, ink(if sel { t.accent } else { t.fg }), DT_LEFT);
                     if sel {
-                        text(mem, icon_s, "\u{E73E}", RECT { right: ir.right - p(12), ..ir }, ink(t.accent), DT_RIGHT);
+                        glyph_text(mem, icon_s, "\u{E73E}", RECT { right: ir.right - p(12), ..ir }, ink(t.accent), DT_RIGHT);
                     }
                 }
                 // a thin scroll thumb when not everything fits
@@ -2301,11 +2327,11 @@ pub fn run_with_args(args: Vec<String>) {
         let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
         APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
         refresh_fonts();
-        let (inst, class) = (GetModuleHandleW(null()), wide("WinRustSettings"));
+        let (inst, class) = (GetModuleHandleW(null()), wide("MicpeSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 940 * dpi / 96, 620 * dpi / 96, null_mut(), null_mut(), inst, null());
-        winrust_common::style::win11_chrome(hwnd as isize);
+        winrust_common::style::caption::apply(hwnd as isize);
         frame(hwnd);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
         wifi::watch(hwnd);

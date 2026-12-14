@@ -246,9 +246,17 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 SetBkMode(mem, TRANSPARENT as _);
                 SetTextColor(mem, pal.text);
-                SelectObject(mem, a.glyph as _);
-                let mut gr = RECT { left: r.left, top: r.top + sc(2), right: r.right, bottom: r.top + sc(24) };
-                DrawTextW(mem, wide(glyph).as_ptr(), -1, &mut gr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+                let gr = RECT { left: r.left, top: r.top + sc(2), right: r.right, bottom: r.top + sc(24) };
+                if winrust_common::style::icon_glyphs() {
+                    SelectObject(mem, a.glyph as _);
+                    let mut gr = gr;
+                    DrawTextW(mem, wide(glyph).as_ptr(), -1, &mut gr, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+                } else {
+                    // MICPE-Shell v0.5.1: no icon font in the PE — draw the shape stand-in
+                    let cp = glyph.chars().next().map_or(0, |c| c as u32);
+                    let px = sc(18);
+                    winrust_common::shell_icon::draw_fluent_fallback(mem as isize, cp, (gr.left + gr.right - px) / 2, (gr.top + gr.bottom - px) / 2, px, pal.text);
+                }
                 SelectObject(mem, a.font as _);
                 SetTextColor(mem, pal.dim);
                 let mut lr = RECT { left: r.left, top: r.bottom - sc(16), right: r.right, bottom: r.bottom };
@@ -366,10 +374,22 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         };
         let pt = || ((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32);
         match msg {
+            // Win11 caption: DWM's when composition exists, self-painted without DWM
+            WM_NCPAINT => {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                winrust_common::style::caption::paint(hwnd as isize);
+                r
+            }
+            WM_NCHITTEST => {
+                if let Some(r) = winrust_common::style::caption::hit(hwnd as isize, lp) { r } else { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
+            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_NCACTIVATE | WM_SETTEXT | WM_SETICON => {
+                if let Some(r) = winrust_common::style::caption::mouse(hwnd as isize, msg, wp, lp) { r } else { DefWindowProcW(hwnd, msg, wp, lp) }
+            }
             WM_CREATE => {
                 let dpi = GetDpiForSystem() as i32;
                 let f = CreateFontW(-(13 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::sans_face()).as_ptr());
-                let g = CreateFontW(-(18 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe Fluent Icons").as_ptr());
+                let g = CreateFontW(-(18 * dpi / 96), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide(winrust_common::style::icon_face()).as_ptr());
                 APP.with_borrow_mut(|a| (a.dpi, a.font, a.glyph) = (dpi, f as isize, g as isize));
                 DragAcceptFiles(hwnd, 1);
                 0
@@ -513,7 +533,7 @@ pub fn run_with_args(args: Vec<String>) {
         let (ww, wh) = (1280.min(aw * 94 / 100).max(320), 800.min(ah * 94 / 100).max(240));
         let (wx, wy) = (wa.left + (aw - ww) / 2, wa.top + (ah - wh) / 2);
         let hwnd = CreateWindowExW(0, class.as_ptr(), wide(t!("Фото", "Photos", ja: "フォト", pt: "Fotos", zh: "照片")).as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, wx, wy, ww, wh, null_mut(), null_mut(), inst, null());
-        winrust_common::style::win11_chrome(hwnd as isize);
+        winrust_common::style::caption::apply(hwnd as isize);
         if let Some(p) = winrust_common::host::argv().get(1).cloned() {
             open(hwnd, Path::new(&p));
         }

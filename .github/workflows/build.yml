@@ -52,6 +52,29 @@ jobs:
       - name: Test components (Rust)
         run: cargo test --release
 
+      - name: Brand and wallpaper gates
+        shell: pwsh
+        run: |
+          # v0.5.1: no user-visible WinRust branding may return. String
+          # literals containing WinRust fail the build; the two pre-rename
+          # registry migration constants are the only exception.
+          $hits = Get-ChildItem -Recurse -Filter *.rs | Select-String -Pattern '"[^"]*WinRust' |
+            Where-Object { $_.Line -notmatch 'SVC_OFF_OLD|NIGHT_OLD|pre-rename' }
+          if ($hits) {
+            $hits | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "WinRust string literal found (user-visible branding must say MICPE-Shell)"
+          }
+          Write-Host "brand gate: no WinRust string literals"
+          # v0.5.1: wallpaper must be the new 1920x1080 artwork, not the
+          # old 44,482-byte blue-gradient placeholder.
+          $wp = Get-Item packaging/wallpaper.jpg
+          if ($wp.Length -eq 44482) { throw "wallpaper.jpg is still the placeholder" }
+          Add-Type -AssemblyName System.Drawing
+          $img = [System.Drawing.Image]::FromFile($wp.FullName)
+          Write-Host "wallpaper: $($img.Width)x$($img.Height), $($wp.Length) bytes"
+          if ($img.Width -ne 1920 -or $img.Height -ne 1080) { throw "wallpaper must be 1920x1080" }
+          $img.Dispose()
+
       - name: Screenshots
         shell: pwsh
         run: .github/scripts/screenshots.ps1

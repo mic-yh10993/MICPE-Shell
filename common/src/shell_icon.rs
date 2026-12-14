@@ -527,6 +527,260 @@ pub unsafe fn draw_named(dc: isize, name: &str, x: i32, y: i32, px: i32) -> bool
     unsafe { draw(dc, known(name, px), x, y, px) }
 }
 
+/// Self-drawn stand-in for a Fluent/MDL2 private-use glyph, for images without the icon font
+/// (a slim PE has no SegoeIcons.ttf / segmdl2.ttf, so every \u{E...} glyph would render as
+/// nothing). Draws a recognisable GDI shape for the code points our components use, in `color`
+/// (COLORREF), inside the square at (x, y) of side `px`. Unknown code points get a visible
+/// framed dot rather than blank space.
+pub unsafe fn draw_fluent_fallback(dc: isize, cp: u32, x: i32, y: i32, px: i32, color: u32) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{Arc, GetStockObject, NULL_BRUSH};
+    if dc == 0 || px <= 0 {
+        return;
+    }
+    let dc = dc as windows_sys::Win32::Graphics::Gdi::HDC;
+    let u = |v: i32| x + v * px / 32;
+    let v = |w: i32| y + w * px / 32;
+    let wdt = (px / 9).clamp(1, 3);
+    unsafe {
+        let pen = CreatePen(PS_SOLID, wdt, color);
+        let brush = CreateSolidBrush(color);
+        let op = SelectObject(dc, pen as _);
+        let ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        let lines = |pts: &[(i32, i32)]| {
+            if let Some(&(a, b)) = pts.first() {
+                MoveToEx(dc, u(a), v(b), std::ptr::null_mut());
+                for &(a, b) in &pts[1..] {
+                    LineTo(dc, u(a), v(b));
+                }
+            }
+        };
+        let poly = |pts: &[(i32, i32)], filled: bool| {
+            if filled {
+                SelectObject(dc, brush as _);
+            }
+            let pts: Vec<POINT> = pts.iter().map(|&(a, b)| POINT { x: u(a), y: v(b) }).collect();
+            Polygon(dc, pts.as_ptr(), pts.len() as i32);
+            if filled {
+                SelectObject(dc, GetStockObject(NULL_BRUSH));
+            }
+        };
+        let rect = |l: i32, t: i32, r: i32, b: i32, filled: bool| {
+            if filled {
+                SelectObject(dc, brush as _);
+            }
+            Rectangle(dc, u(l), v(t), u(r), v(b));
+            if filled {
+                SelectObject(dc, GetStockObject(NULL_BRUSH));
+            }
+        };
+        let ellipse = |l: i32, t: i32, r: i32, b: i32, filled: bool| {
+            if filled {
+                SelectObject(dc, brush as _);
+            }
+            Ellipse(dc, u(l), v(t), u(r), v(b));
+            if filled {
+                SelectObject(dc, GetStockObject(NULL_BRUSH));
+            }
+        };
+        let arc = |l: i32, t: i32, r: i32, b: i32, sx: i32, sy: i32, ex: i32, ey: i32| {
+            Arc(dc, u(l), v(t), u(r), v(b), u(sx), v(sy), u(ex), v(ey));
+        };
+        let speaker = |waves: bool| {
+            poly(&[(6, 13), (11, 13), (19, 8), (19, 24), (11, 19), (6, 19)], true);
+            if waves {
+                arc(16, 9, 27, 23, 25, 11, 25, 21);
+                arc(19, 12, 25, 20, 24, 13, 24, 19);
+            } else {
+                lines(&[(22, 12), (27, 20)]);
+                lines(&[(27, 12), (22, 20)]);
+            }
+        };
+        let magnifier = |plus: bool, minus: bool| {
+            ellipse(6, 6, 23, 23, false);
+            lines(&[(20, 20), (27, 27)]);
+            if plus || minus {
+                lines(&[(10, 14), (19, 14)]);
+            }
+            if plus {
+                lines(&[(14, 10), (14, 19)]);
+            }
+        };
+        match cp {
+            0xE700 => {
+                lines(&[(6, 10), (26, 10)]);
+                lines(&[(6, 16), (26, 16)]);
+                lines(&[(6, 22), (26, 22)]);
+            }
+            0xE701 => {
+                arc(3, 10, 29, 34, 29, 22, 3, 22);
+                arc(7, 14, 25, 30, 25, 22, 7, 22);
+                arc(11, 18, 21, 26, 21, 22, 11, 22);
+                ellipse(14, 22, 18, 26, true);
+            }
+            0xE702 => lines(&[(16, 5), (16, 27), (24, 20), (9, 12), (24, 12), (16, 19)]),
+            0xE706 => {
+                ellipse(11, 11, 21, 21, false);
+                for (a, b, c, d) in [(16, 4, 16, 8), (16, 24, 16, 28), (4, 16, 8, 16), (24, 16, 28, 16), (7, 7, 10, 10), (22, 22, 25, 25), (25, 7, 22, 10), (10, 22, 7, 25)] {
+                    lines(&[(a, b), (c, d)]);
+                }
+            }
+            0xE70D => lines(&[(8, 12), (16, 21), (24, 12)]),
+            0xE70E => lines(&[(8, 20), (16, 11), (24, 20)]),
+            0xE70F => {
+                poly(&[(21, 5), (26, 10), (13, 23), (8, 24), (9, 19)], false);
+                lines(&[(9, 24), (13, 20)]);
+            }
+            0xE710 => {
+                lines(&[(16, 7), (16, 25)]);
+                lines(&[(7, 16), (25, 16)]);
+            }
+            0xE711 => {
+                lines(&[(9, 9), (23, 23)]);
+                lines(&[(23, 9), (9, 23)]);
+            }
+            0xE712 => {
+                ellipse(6, 14, 10, 18, true);
+                ellipse(14, 14, 18, 18, true);
+                ellipse(22, 14, 26, 18, true);
+            }
+            0xE713 => {
+                ellipse(9, 9, 23, 23, false);
+                ellipse(13, 13, 19, 19, false);
+                for (a, b, c, d) in [(16, 4, 16, 9), (16, 23, 16, 28), (4, 16, 9, 16), (23, 16, 28, 16), (8, 8, 11, 11), (21, 21, 24, 24), (24, 8, 21, 11), (11, 21, 8, 24)] {
+                    lines(&[(a, b), (c, d)]);
+                }
+            }
+            0xE71A => {
+                rect(5, 9, 21, 25, false);
+                rect(11, 5, 27, 21, false);
+            }
+            0xE71F => magnifier(false, true),
+            0xE721 => magnifier(false, false),
+            0xE72E => {
+                arc(10, 5, 22, 19, 22, 14, 10, 14);
+                rect(8, 14, 24, 27, false);
+                ellipse(14, 18, 18, 22, true);
+            }
+            0xE73E => lines(&[(6, 17), (13, 24), (26, 8)]),
+            0xE740 => {
+                lines(&[(12, 6), (6, 6), (6, 12)]);
+                lines(&[(20, 6), (26, 6), (26, 12)]);
+                lines(&[(6, 20), (6, 26), (12, 26)]);
+                lines(&[(26, 20), (26, 26), (20, 26)]);
+            }
+            0xE74D => {
+                lines(&[(7, 10), (25, 10)]);
+                lines(&[(13, 10), (13, 6), (19, 6), (19, 10)]);
+                poly(&[(9, 12), (23, 12), (22, 27), (10, 27)], false);
+                lines(&[(14, 15), (14, 24)]);
+                lines(&[(18, 15), (18, 24)]);
+            }
+            0xE74F => speaker(false),
+            0xE767 => speaker(true),
+            0xE768 => poly(&[(11, 8), (24, 16), (11, 24)], true),
+            0xE771 => {
+                ellipse(6, 6, 26, 26, false);
+                ellipse(12, 12, 20, 20, true);
+            }
+            0xE774 => {
+                ellipse(5, 5, 27, 27, false);
+                lines(&[(5, 16), (27, 16)]);
+                ellipse(12, 5, 20, 27, false);
+            }
+            0xE776 => {
+                ellipse(4, 4, 28, 28, false);
+                ellipse(14, 8, 18, 12, true);
+                lines(&[(10, 15), (22, 15)]);
+                lines(&[(16, 15), (16, 21)]);
+                lines(&[(16, 21), (12, 26)]);
+                lines(&[(16, 21), (20, 26)]);
+            }
+            0xE77B => {
+                ellipse(12, 5, 20, 13, true);
+                arc(6, 15, 26, 31, 26, 23, 6, 23);
+            }
+            0xE790 => {
+                ellipse(5, 6, 27, 26, false);
+                ellipse(10, 10, 13, 13, true);
+                ellipse(19, 10, 22, 13, true);
+                ellipse(14, 18, 17, 21, true);
+            }
+            0xE7AD => {
+                arc(7, 7, 25, 25, 25, 16, 16, 7);
+                lines(&[(22, 5), (25, 11), (19, 11)]);
+            }
+            0xE7F4 => {
+                rect(5, 7, 27, 22, false);
+                lines(&[(16, 22), (16, 26)]);
+                lines(&[(10, 26), (22, 26)]);
+            }
+            0xE76B => lines(&[(20, 8), (11, 16), (20, 24)]),
+            0xE76C => lines(&[(12, 8), (21, 16), (12, 24)]),
+            0xE81C => {
+                ellipse(6, 6, 26, 26, false);
+                lines(&[(16, 10), (16, 16), (21, 19)]);
+            }
+            0xE839 => {
+                rect(7, 8, 25, 20, false);
+                lines(&[(16, 20), (16, 25)]);
+                rect(12, 25, 20, 28, true);
+            }
+            0xE8A3 => magnifier(true, false),
+            0xE8B7 => {
+                lines(&[(5, 10), (13, 10), (16, 13), (27, 13), (27, 25), (5, 25), (5, 10)]);
+            }
+            0xE8B9 => {
+                rect(5, 7, 27, 25, false);
+                ellipse(19, 10, 23, 14, true);
+                lines(&[(6, 24), (13, 15), (19, 20), (23, 16), (26, 24)]);
+            }
+            0xE945 | 0xE946 => {
+                ellipse(6, 6, 26, 26, false);
+                ellipse(14, 10, 18, 14, true);
+                lines(&[(16, 17), (16, 23)]);
+            }
+            0xE9A6 => {
+                rect(6, 6, 26, 26, false);
+                lines(&[(10, 10), (15, 15)]);
+                lines(&[(22, 10), (17, 15)]);
+                lines(&[(10, 22), (15, 17)]);
+                lines(&[(22, 22), (17, 17)]);
+            }
+            0xE9D2 => {
+                lines(&[(7, 6), (7, 25), (26, 25)]);
+                lines(&[(9, 21), (14, 14), (18, 18), (24, 9)]);
+            }
+            0xE9D9 => {
+                arc(6, 8, 26, 28, 26, 18, 6, 18);
+                lines(&[(16, 18), (21, 11)]);
+                ellipse(14, 16, 18, 20, true);
+            }
+            0xE9F5 => {
+                for yy in [9, 16, 23] {
+                    ellipse(6, yy - 2, 10, yy + 2, true);
+                    lines(&[(13, yy), (26, yy)]);
+                }
+            }
+            0xEA37 => {
+                rect(6, 6, 15, 15, false);
+                rect(17, 6, 26, 15, false);
+                rect(6, 17, 15, 26, false);
+                rect(17, 17, 26, 26, false);
+            }
+            0xEC4A => poly(&[(16, 4), (25, 7), (25, 16), (16, 27), (7, 16), (7, 7)], false),
+            _ => {
+                rect(7, 7, 25, 25, false);
+                ellipse(13, 13, 19, 19, true);
+            }
+        }
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(pen as _);
+        DeleteObject(brush as _);
+    }
+}
+
 /// Draws `icon` (from stock/file/dll/known) into the square at (x, y) of side `px`. False when there is none.
 pub unsafe fn draw(dc: isize, icon: isize, x: i32, y: i32, px: i32) -> bool {
     if icon == 0 {
