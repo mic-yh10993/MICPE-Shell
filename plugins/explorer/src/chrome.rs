@@ -1026,6 +1026,7 @@ pub fn show_menu(s: &State, items: Vec<MenuItem>, anchor: RECT) -> (i32, Vec<Men
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *m as *mut MenuState as isize);
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, s.sc(16), s.sc(16));
         SetWindowRgn(hwnd, rgn, 1);
+        crate::log(&format!("show_menu at {x},{y} {w}x{h} items={}", m.items.len()));
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetCapture(hwnd);
@@ -1047,6 +1048,7 @@ pub fn show_menu(s: &State, items: Vec<MenuItem>, anchor: RECT) -> (i32, Vec<Men
         ReleaseCapture();
         DestroyWindow(hwnd);
         let result = m.result;
+        crate::log(&format!("show_menu result={result}"));
         (result, m.items)
     }
 }

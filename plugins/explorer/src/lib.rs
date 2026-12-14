@@ -287,6 +287,7 @@ pub struct State {
     // the fill lands.
     pub pending_rename: Option<String>,
     pub status_tries: i32,
+    pub probed800: bool,
 }
 
 impl State {
@@ -450,6 +451,7 @@ pub fn run() {
             ready_signaled: false,
             pending_rename: None,
             status_tries: 0,
+            probed800: false,
         });
         let state_ptr = Box::into_raw(state);
 
@@ -683,6 +685,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_LBUTTONDOWN => {
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let (zone, sub) = chrome::hit_test(s, pt);
+                log(&format!("LBUTTONDOWN pt={} ,{} zone={zone} sub={sub}", pt.x, pt.y));
                 s.press_zone = zone;
                 s.press_sub = sub;
                 if zone != chrome::ZONE_NONE { SetCapture(hwnd); }
@@ -697,6 +700,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 s.press_sub = -1;
                 ReleaseCapture();
                 s.invalidate();
+                log(&format!("LBUTTONUP pt={} ,{} zone={zone} sub={sub} press={pz}/{ps}", pt.x, pt.y));
                 if zone == pz && zone != chrome::ZONE_NONE {
                     chrome::on_click(s, zone, sub, ps);
                 }
@@ -759,8 +763,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if let Some(fv) = commands::folder_view2(s) {
                         count = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
                     }
-                    if s.status_tries == 4 {
-                        log(&format!("timer800 itemcount={count}"));
+                    if !s.probed800 && (count > 0 || s.status_tries >= 6) {
+                        s.probed800 = true;
+                        log(&format!("timer800 itemcount={count} tries={}", s.status_tries));
                         if !s.h_listview.is_null() {
                             let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
                             let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);

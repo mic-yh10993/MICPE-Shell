@@ -426,6 +426,7 @@ public static class U32B {
 
   # command bar: New > Folder creates on disk and enters rename
   ClickClient $rw 58 96
+  CaptureWindow $rw 'explorer-menu.png'
   ClickClient $rw 80 136
   Start-Sleep -Seconds 1
   Keys 'gate-folder{ENTER}'
