@@ -470,6 +470,9 @@ pub fn attach_listview(s: &mut State) {
             s.h_listview = found;
         }
         apply_listview_colors(s);
+        if !s.view_hwnd.is_null() {
+            SetWindowSubclass(s.view_hwnd, Some(crate::view_subclass_proc), 2, s as *mut State as usize);
+        }
         if !s.h_listview.is_null() {
             // Win11 context menu: subclass the listview so right-clicks
             // render our menu surface over the system IContextMenu

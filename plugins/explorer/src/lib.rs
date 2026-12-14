@@ -705,6 +705,30 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 // ---------------------------------------------------------------------------
 // Win11 context menu over the system IContextMenu chain
 // ---------------------------------------------------------------------------
+// DefView answers the listview's NM_CUSTOMDRAW itself and paints the
+// details label column with the system window colour; post-process its
+// answer so label text/background follow our theme.
+pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
+    unsafe {
+        let r = DefSubclassProc(hwnd, msg, wp, lp);
+        if msg == WM_NOTIFY && lp != 0 {
+            let code = *(lp as *const i32).add(4); // NMHDR.code (after hwndFrom+idFrom on 64-bit: offset 16)
+            if code == -12 {
+                // NMLVCUSTOMDRAW: clrText/clrTextBk follow NMCUSTOMDRAW (80 bytes on 64-bit)
+                let stage = *(lp as *const u32).add(6); // dwDrawStage at offset 24
+                if stage & 0x00010000 != 0 || stage & 0x00020000 != 0 {
+                    let s = &*(refdata as *const State);
+                    let p = lp as *mut u8;
+                    *(p.add(80) as *mut u32) = s.theme.text;
+                    *(p.add(84) as *mut u32) = s.theme.view_bg;
+                    return r | 2; // CDRF_NEWFONT: apply the colours
+                }
+            }
+        }
+        r
+    }
+}
+
 pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
     unsafe {
         // DefView resets list colors from the system (light) theme on

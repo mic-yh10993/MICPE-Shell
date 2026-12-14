@@ -924,6 +924,9 @@ public static class U32C {
   Start-Sleep -Seconds 1
   CaptureWindow $dw 'explorer-dark.png'
   $lum = AvgLum (Join-Path $shots 'explorer-dark.png') 60 200 200 400
+  $vlum = AvgLum (Join-Path $shots 'explorer-dark.png') 260 180 460 380
+  Log "dark explorer list luminance=$vlum"
+  Assert ($vlum -lt 90) 'dark theme applies to explorer list view'
   Log "dark explorer nav luminance=$lum"
   Assert ($lum -lt 90) 'dark theme applies to explorer window'
   CaptureWindow $tray 'taskbar-dark.png'
