@@ -408,8 +408,8 @@
     <Image Include="res\notify_l_w.ico" />
     <Image Include="res\notify_r_b.ico" />
     <Image Include="res\notify_r_w.ico" />
-    <Image Include="res\winxshell-big.ico" />
-    <Image Include="res\winxshell.ico" />
+    <Image Include="res\micpe-big.ico" />
+    <Image Include="res\micpe.ico" />
     <Image Include="res\printer.ico" />
     <Image Include="res\recent-documents.ico" />
     <Image Include="res\restart.ico" />
