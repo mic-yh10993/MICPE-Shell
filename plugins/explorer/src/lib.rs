@@ -710,6 +710,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return 0;
         }
+        if msg == WM_FE_SHELLNOTIFY {
+            browser::on_shell_notify(s, wp, lp);
+            return 0;
+        }
+        if msg == WM_FE_SELCHANGED {
+            commands::update_command_states(s);
+            commands::update_status(s);
+            s.invalidate();
+            return 0;
+        }
         if msg == WM_LBUTTONDOWN {
             log("LBUTTONDOWN pre-match handler");
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };

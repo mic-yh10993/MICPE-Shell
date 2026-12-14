@@ -430,7 +430,7 @@ pub fn register_notify(s: &mut State) {
     unregister_notify(s);
     unsafe {
         if let Some(p) = &s.pidl {
-            let entry = SHChangeNotifyEntry { pidl: p.as_ptr(), fRecursive: 0 };
+            let entry = SHChangeNotifyEntry { pidl: p.as_ptr(), fRecursive: 1 };
             s.notify_reg = SHChangeNotifyRegister(
                 s.hwnd,
                 SHCNRF_ShellLevel | SHCNRF_NewDelivery | SHCNRF_InterruptLevel,
@@ -439,10 +439,11 @@ pub fn register_notify(s: &mut State) {
                 1,
                 &entry,
             );
+            log(&format!("notify register folder reg={}", s.notify_reg));
         }
         let mut desk: *mut ITEMIDLIST = null_mut();
         if SHGetSpecialFolderLocation(null_mut(), CSIDL_DESKTOP as i32, &mut desk) == 0 && !desk.is_null() {
-            let entry = SHChangeNotifyEntry { pidl: desk, fRecursive: 0 };
+            let entry = SHChangeNotifyEntry { pidl: desk, fRecursive: 1 };
             s.notify_reg_drives = SHChangeNotifyRegister(
                 s.hwnd,
                 SHCNRF_ShellLevel | SHCNRF_NewDelivery | SHCNRF_InterruptLevel,
