@@ -66,6 +66,14 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  public static IntPtr[] FindAllByClass(string cls) {
+    var list = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((h, l) => {
+      if (ClassOf(h) == cls && IsWindowVisible(h)) list.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
   public static IntPtr FindTitleContains(string part, uint pid) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -260,10 +268,11 @@ try {
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
   CaptureScreen 'desktop-menu.png'
   # New submenu creates a folder on the desktop (access keys: W then F)
-  [System.Windows.Forms.SendKeys]::SendWait('w')
-  Start-Sleep -Milliseconds 900
+  MenuChar $menu 'w'
+  $sub = MenuSubmenu $menu
+  Assert ($sub -ne [IntPtr]::Zero) 'desktop menu New submenu opens'
   CaptureScreen 'desktop-menu-new.png'
-  [System.Windows.Forms.SendKeys]::SendWait('f')
+  MenuChar $sub 'f'
   Start-Sleep -Seconds 1
   $deskPath = [Environment]::GetFolderPath('Desktop')
   $deskNew = @(Get-ChildItem $deskPath -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
@@ -275,7 +284,9 @@ try {
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
   $menu = WaitWindow 'desktop Win11 context menu (personalize)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens'
-  [System.Windows.Forms.SendKeys]::SendWait('{END}{ENTER}')
+  [U32]::PostMessage($menu, 0x0100, [IntPtr]0x23, [IntPtr]::Zero) | Out-Null  # VK_END
+  Start-Sleep -Milliseconds 400
+  [U32]::PostMessage($menu, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null  # VK_RETURN
   $stFromMenu = WaitWindow 'settings from desktop menu' 15 { [U32]::FindByClass('MicpeSettings') }
   Assert ($stFromMenu -ne [IntPtr]::Zero) 'desktop menu Personalize opens Settings'
   CaptureScreen 'desktop-menu-personalize.png'
@@ -466,6 +477,22 @@ public static class U32B {
     [System.Windows.Forms.SendKeys]::SendWait($k)
     Start-Sleep -Milliseconds 500
   }
+  # Post an access-key character straight to a menu window (SendKeys can
+  # land on a stray foreground dialog on the runner).
+  function MenuChar($hwnd, $ch) {
+    [U32]::PostMessage($hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 600
+  }
+  function MenuSubmenu($root) {
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+      foreach ($h in [U32]::FindAllByClass('MicpeContextMenu')) {
+        if ($h -ne $root) { return $h }
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    return [IntPtr]::Zero
+  }
   function WaitEditControl($lv, $desc) {
     $deadline = (Get-Date).AddSeconds(6)
     while ((Get-Date) -lt $deadline) {
@@ -594,7 +621,7 @@ public static class U32C {
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on file'
   CaptureScreen 'context-menu.png'
-  Keys 'c'
+  MenuChar $cm 'c'
   Start-Sleep -Seconds 1
   $cmGone = [U32]::FindByClass('MicpeContextMenu')
   Assert ($cmGone -eq [IntPtr]::Zero) 'context menu Copy executes and closes'
@@ -603,7 +630,7 @@ public static class U32C {
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on background'
   CaptureScreen 'context-menu-bg.png'
-  Keys 'p'
+  MenuChar $cm 'p'
   Start-Sleep -Seconds 1
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
   Assert ($copies.Count -eq 2) 'context menu Paste duplicates file'
@@ -613,7 +640,7 @@ public static class U32C {
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on copy'
-  Keys 'd'
+  MenuChar $cm 'd'
   ConfirmDeleteIfAsked $rwPid
   Start-Sleep -Seconds 1
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
@@ -621,9 +648,11 @@ public static class U32C {
   # background New submenu creates a folder
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
   Assert ($cm -ne [IntPtr]::Zero) 'background menu reopens for New submenu'
-  Keys 'w'
-  Start-Sleep -Milliseconds 800
-  Keys 'f'
+  MenuChar $cm 'w'
+  $sub = MenuSubmenu $cm
+  Assert ($sub -ne [IntPtr]::Zero) 'explorer menu New submenu opens'
+  CaptureScreen 'context-menu-new.png'
+  MenuChar $sub 'f'
   WaitEditControl $rwLv 'context menu New Folder rename edit appears'
   Keys '{ESC}'
   Start-Sleep -Seconds 1
