@@ -716,6 +716,25 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
             if code == -12 {
                 // NMLVCUSTOMDRAW: clrText/clrTextBk follow NMCUSTOMDRAW (80 bytes on 64-bit)
                 let stage = *(lp as *const u32).add(6); // dwDrawStage at offset 24
+                if stage == 1 {
+                    // CDDS_PREPAINT: DefView fills the name column with
+                    // the system window colour; repaint it with our
+                    // view background before items draw over it.
+                    let s = &*(refdata as *const State);
+                    let lv = *(lp as *const HWND);
+                    let hdc = *(lp as *const u8).add(32) as *const HDC;
+                    let hdc = *hdc;
+                    let rc = *(lp as *const u8).add(40) as *const RECT;
+                    let rc = *rc;
+                    let colw = SendMessageW(lv, 0x101D, 0, 0) as i32; // LVM_GETCOLUMNWIDTH
+                    if colw > 0 && !hdc.is_null() {
+                        let brush = CreateSolidBrush(s.theme.view_bg);
+                        let fr = RECT { left: rc.left, top: rc.top, right: rc.left + colw, bottom: rc.bottom };
+                        FillRect(hdc, &fr, brush);
+                        DeleteObject(brush as _);
+                    }
+                    return r;
+                }
                 if stage & 0x00010000 != 0 || stage & 0x00020000 != 0 {
                     let s = &*(refdata as *const State);
                     let p = lp as *mut u8;
