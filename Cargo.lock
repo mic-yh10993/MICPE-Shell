@@ -107,6 +107,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "micpe-explorer"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "winrust-common",
+]
+
+[[package]]
 name = "micpe-panels"
 version = "0.1.0"
 dependencies = [

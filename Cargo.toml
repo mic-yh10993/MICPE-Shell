@@ -6,6 +6,7 @@ members = [
     "plugins/photoview",
     "plugins/panels",
     "plugins/archive",
+    "plugins/explorer",
 ]
 
 [profile.release]

@@ -297,8 +297,89 @@ LRESULT WINAPI MinButtonHooker(int code, WPARAM wParam, LPARAM lParam)
     return CallNextHookEx(NULL, code, wParam, lParam);
 }
 
+// MICPE-Shell v0.6.0 layering (user decision 2026-12-14: "winxshell
+// base, winrust shell"): the Rust file window (MICPE-Explorer.exe) is
+// the primary shell surface; the PExplorer IShellView host window
+// below is the fallback when the Rust window cannot start. Protocol:
+// --pidl-hex (exact PIDL) or --path, plus a named ready event the
+// Rust window signals after its first successful navigation. The
+// base waits up to 5 s; on timeout/exit it falls back and logs why.
+// MICPE_EXPLORER_DISABLE=1 skips the Rust window (debug/CI).
+static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
+{
+    TCHAR env[8] = {0};
+    if (GetEnvironmentVariable(TEXT("MICPE_EXPLORER_DISABLE"), env, COUNTOF(env)) && env[0] == TEXT('1')) {
+        MicpeOpenLog(TEXT("rust-explorer skipped (MICPE_EXPLORER_DISABLE=1)"));
+        return FALSE;
+    }
+    TCHAR exeDir[MAX_PATH] = {0};
+    GetModuleFileName(NULL, exeDir, MAX_PATH);
+    PathRemoveFileSpec(exeDir);
+    String rustExe = String(exeDir) + TEXT("\\MICPE-Explorer.exe");
+    if (!PathFileExists(rustExe.c_str())) {
+        MicpeOpenLog(TEXT("rust-explorer exe missing: %s; FALLBACK"), rustExe.c_str());
+        return FALSE;
+    }
+    LPITEMIDLIST pidl = NULL;
+    MicpePidlFromPath(path, &pidl);
+    FmtString eventName(TEXT("MICPE-Explorer-Ready-%lu-%lu"),
+                        (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
+    HANDLE hEvent = CreateEvent(NULL, TRUE, FALSE, eventName.c_str());
+    String cmd;
+    if (pidl) {
+        UINT size = ILGetSize(pidl);
+        const BYTE *bytes = (const BYTE *)pidl;
+        String hex;
+        for (UINT i = 0; i < size; ++i) {
+            TCHAR b[4];
+            wsprintf(b, TEXT("%02x"), bytes[i]);
+            hex += b;
+        }
+        cmd = FmtString(TEXT("\"%s\" --pidl-hex %s --ready-event %s"),
+                        rustExe.c_str(), hex.c_str(), eventName.c_str());
+    } else {
+        cmd = FmtString(TEXT("\"%s\" --path \"%s\" --ready-event %s"),
+                        rustExe.c_str(), path, eventName.c_str());
+    }
+    STARTUPINFO si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {0};
+    std::vector<TCHAR> cmdBuf(cmd.begin(), cmd.end());
+    cmdBuf.push_back(0);
+    BOOL ok = CreateProcess(NULL, cmdBuf.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    if (!ok) {
+        MicpeOpenLog(TEXT("rust-explorer CreateProcess failed err=%lu; FALLBACK"), GetLastError());
+        if (hEvent) CloseHandle(hEvent);
+        if (pidl) ILFree(pidl);
+        return FALSE;
+    }
+    MicpeOpenLog(TEXT("rust-explorer launched pid=%lu target=%s"), (unsigned long)pi.dwProcessId, path);
+    HANDLE waits[2] = {hEvent, pi.hProcess};
+    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 5000);
+    BOOL ready = (wr == WAIT_OBJECT_0);
+    if (ready) {
+        MicpeOpenLog(TEXT("rust-explorer READY pid=%lu"), (unsigned long)pi.dwProcessId);
+    } else {
+        DWORD exitCode = 0;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        MicpeOpenLog(TEXT("rust-explorer not ready wait=%lu exit=%lu; FALLBACK to host window"),
+                     (unsigned long)wr, (unsigned long)exitCode);
+        if (wr == WAIT_TIMEOUT)
+            TerminateProcess(pi.hProcess, 3);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (hEvent) CloseHandle(hEvent);
+    if (pidl) ILFree(pidl);
+    return ready;
+}
+
 HWND FileExplorerWindow::Create(HWND hwnd, String path)
 {
+    // v0.6.0: Rust shell window first, PExplorer host as fallback.
+    if (MicpeLaunchRustExplorer(path.c_str())) {
+        HWND rustWnd = FindWindow(TEXT("MicpeExplorerWindowClass"), NULL);
+        return rustWnd ? rustWnd : (HWND)(INT_PTR)1;
+    }
     HWND hFrame = Create();
     BOOL dwmEnabled = FALSE;
 

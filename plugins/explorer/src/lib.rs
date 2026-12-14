@@ -1,0 +1,805 @@
+//! MICPE-Explorer — the Win11-style file window (WinRust shell layer).
+//!
+//! Layering (user decision 2026-12-14): WinXShell/PExplorer is the base
+//! (namespace, context-menu chain, ShellExecuteEx open chain, desktop,
+//! tray, seeding); this Rust component is the shell surface — a Win11
+//! file window that implements IShellBrowser and hosts the system
+//! IShellView. The base launches this window through the open chain and
+//! falls back to its own IShellView host window when this one cannot
+//! start. GPL-3.0-or-later; layout numbers follow the Win11 23H2
+//! metrics table in the round notes (Microsoft Learn / measured).
+
+#![allow(non_snake_case)]
+
+pub mod browser;
+pub mod chrome;
+pub mod commands;
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStrExt;
+use std::ptr::null_mut;
+
+use windows::Win32::Foundation::HWND as WHWND;
+use windows::Win32::UI::Shell::{IShellBrowser, IShellFolder, IShellView};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Com::CoTaskMemAlloc;
+use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::Shell::Common::*;
+use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVM_GETEDITCONTROL, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+// ---------------------------------------------------------------------------
+// small helpers
+// ---------------------------------------------------------------------------
+pub fn wide(s: &str) -> Vec<u16> {
+    OsString::from(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("TEMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("micpe-open.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "rust-explorer: {msg}");
+    }
+}
+
+/// Owned absolute PIDL (CoTaskMem). Frees on drop.
+pub struct Pidl(pub *mut ITEMIDLIST);
+
+impl Pidl {
+    pub unsafe fn from_raw(p: *mut ITEMIDLIST) -> Option<Pidl> {
+        if p.is_null() { None } else { Some(Pidl(p)) }
+    }
+    pub fn clone_pidl(&self) -> Option<Pidl> {
+        unsafe { Pidl::from_raw(ILClone(self.0)) }
+    }
+    pub fn as_ptr(&self) -> *mut ITEMIDLIST { self.0 }
+    pub fn size(&self) -> usize {
+        unsafe { ILGetSize(self.0) as usize }
+    }
+    pub fn to_hex(&self) -> String {
+        let bytes = unsafe { std::slice::from_raw_parts(self.0 as *const u8, self.size()) };
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    pub fn from_hex(hex: &str) -> Option<Pidl> {
+        if hex.len() % 2 != 0 || hex.is_empty() { return None; }
+        let mut bytes = Vec::with_capacity(hex.len() / 2);
+        let hb = hex.as_bytes();
+        for i in (0..hb.len()).step_by(2) {
+            let hi = (hb[i] as char).to_digit(16)?;
+            let lo = (hb[i + 1] as char).to_digit(16)?;
+            bytes.push(((hi << 4) | lo) as u8);
+        }
+        unsafe {
+            let mem = CoTaskMemAlloc(bytes.len()) as *mut u8;
+            if mem.is_null() { return None; }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), mem, bytes.len());
+            Pidl::from_raw(mem as *mut ITEMIDLIST)
+        }
+    }
+    pub fn name(&self, kind: SIGDN) -> String {
+        unsafe {
+            let mut psz: *mut u16 = null_mut();
+            if SHGetNameFromIDList(self.0, kind, &mut psz) == 0 && !psz.is_null() {
+                let mut len = 0usize;
+                while *psz.add(len) != 0 { len += 1; }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(psz, len));
+                windows_sys::Win32::System::Com::CoTaskMemFree(psz as *const _);
+                s
+            } else {
+                String::new()
+            }
+        }
+    }
+    pub fn is_my_computer(&self) -> bool {
+        unsafe {
+            let mut pc: *mut ITEMIDLIST = null_mut();
+            if SHParseDisplayName(wide("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").as_ptr(), null_mut(), &mut pc, 0, null_mut()) == 0 && !pc.is_null() {
+                let eq = ILIsEqual(self.0, pc) != 0;
+                ILFree(pc);
+                eq
+            } else {
+                false
+            }
+        }
+    }
+    pub fn file_path(&self) -> String {
+        unsafe {
+            let mut buf = [0u16; MAX_PATH as usize];
+            if SHGetPathFromIDListW(self.0, buf.as_mut_ptr()) != 0 {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                String::from_utf16_lossy(&buf[..len])
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
+impl Drop for Pidl {
+    fn drop(&mut self) {
+        unsafe { ILFree(self.0) }
+    }
+}
+
+pub fn pidl_from_parsing(parsing: &str) -> Option<Pidl> {
+    unsafe {
+        let mut p: *mut ITEMIDLIST = null_mut();
+        if SHParseDisplayName(wide(parsing).as_ptr(), null_mut(), &mut p, 0, null_mut()) == 0 {
+            Pidl::from_raw(p)
+        } else {
+            None
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// theme (from the shared WinRust palette)
+// ---------------------------------------------------------------------------
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub bg: u32,
+    pub view_bg: u32,
+    pub field_bg: u32,
+    pub text: u32,
+    pub text2: u32,
+    pub border: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub sel_bg: u32,
+    pub accent: u32,
+    pub glyph: u32,
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let ch = |s: u32| {
+        let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
+        (x + (y - x) * t) as u32
+    };
+    ch(0) | ch(8) << 8 | ch(16) << 16
+}
+
+pub fn load_theme() -> Theme {
+    let p = winrust_common::style::pal();
+    let light = winrust_common::style::style().light();
+    Theme {
+        bg: p.bg,
+        view_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.04) },
+        field_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) },
+        text: p.text,
+        text2: p.dim,
+        border: p.line,
+        hover: p.hover,
+        pressed: p.active,
+        sel_bg: p.active,
+        accent: p.accent,
+        glyph: p.text,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// window state
+// ---------------------------------------------------------------------------
+pub const WM_FE_SELCHANGED: u32 = WM_APP + 41;
+pub const WM_FE_SHELLNOTIFY: u32 = WM_APP + 42;
+const IDC_ADDR_EDIT: usize = 9001;
+const IDC_SEARCH: usize = 9002;
+const IDC_STATUS: usize = 9003;
+
+pub struct NavItem {
+    pub name: String,
+    pub icon: i32,
+    pub pidl: Option<Pidl>,
+    pub expandable: bool,
+    pub expanded: bool,
+    pub is_drive: bool,
+    pub enabled: bool,
+}
+
+pub struct Crumb {
+    pub name: String,
+    pub pidl: Pidl,
+}
+
+pub struct CmdBtn {
+    pub id: i32,
+    pub glyph: i32,
+    pub text: &'static str,
+    pub dropdown: bool,
+    pub enabled: bool,
+    pub rc: RECT,
+}
+
+pub struct State {
+    pub hwnd: HWND,
+    pub browser: Option<IShellBrowser>,
+    pub view: Option<IShellView>,
+    pub view_hwnd: HWND,
+    pub folder: Option<IShellFolder>,
+    pub pidl: Option<Pidl>,
+    pub back: Vec<Pidl>,
+    pub forward: Vec<Pidl>,
+    pub title: String,
+    pub theme: Theme,
+    pub font: HFONT,
+    pub font_nav: HFONT,
+    pub font_title: HFONT,
+    pub scale: f32,
+    // layout
+    pub rc_caption: RECT,
+    pub rc_btn_min: RECT,
+    pub rc_btn_max: RECT,
+    pub rc_btn_close: RECT,
+    pub rc_back: RECT,
+    pub rc_forward: RECT,
+    pub rc_up: RECT,
+    pub rc_refresh: RECT,
+    pub rc_crumb_bar: RECT,
+    pub rc_search: RECT,
+    pub rc_cmd_bar: RECT,
+    pub rc_nav: RECT,
+    pub rc_status: RECT,
+    pub cmd_btns: Vec<CmdBtn>,
+    pub nav: Vec<NavItem>,
+    pub nav_sel: i32,
+    pub nav_visible: bool,
+    pub nav_scroll: i32,
+    pub crumbs: Vec<Crumb>,
+    pub crumb_rects: Vec<RECT>,
+    pub crumb_chevrons: Vec<RECT>,
+    pub crumb_overflow: usize,
+    pub rc_crumb_overflow: RECT,
+    // interaction
+    pub hover_zone: i32,
+    pub hover_sub: i32,
+    pub press_zone: i32,
+    pub press_sub: i32,
+    pub tracking_mouse: bool,
+    pub active: bool,
+    // view settings
+    pub view_mode: i32,
+    pub view_icon_size: i32,
+    pub sort_field: i32,
+    pub sort_asc: bool,
+    pub sort_custom: bool,
+    pub search_text: String,
+    pub addr_editing: bool,
+    // child controls
+    pub h_addr_edit: HWND,
+    pub h_search_edit: HWND,
+    pub h_status: HWND,
+    pub h_tip: HWND,
+    pub h_listview: HWND,
+    // shell notify
+    pub notify_reg: u32,
+    pub notify_reg_drives: u32,
+    // ready handshake with the base
+    pub ready_event: HANDLE,
+    pub ready_signaled: bool,
+}
+
+impl State {
+    pub fn sc(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+    pub fn invalidate(&self) {
+        unsafe { InvalidateRect(self.hwnd, null_mut(), 0) };
+    }
+    pub fn signal_ready(&mut self) {
+        if !self.ready_signaled && !self.ready_event.is_null() {
+            unsafe { SetEvent(self.ready_event) };
+            self.ready_signaled = true;
+            log("ready event signaled");
+        }
+    }
+}
+
+pub fn state_of(hwnd: HWND) -> *mut State {
+    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State }
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    unsafe {
+        let dc = GetDC(hwnd);
+        let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
+        ReleaseDC(hwnd, dc);
+        if s > 0.0 { s } else { 1.0 }
+    }
+}
+
+fn make_font(px: i32) -> HFONT {
+    unsafe {
+        CreateFontW(
+            -px, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32,
+            OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32,
+            (DEFAULT_PITCH | FF_DONTCARE) as u32, wide(winrust_common::style::ui_face()).as_ptr(),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// entry
+// ---------------------------------------------------------------------------
+pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var("MICPE_EXPLORER_FORCE_FAIL").map(|v| v.trim() == "1").unwrap_or(false) {
+        log("MICPE_EXPLORER_FORCE_FAIL=1: exiting 3 (fallback gate)");
+        std::process::exit(3);
+    }
+    let mut pidl_hex: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut ready_name: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pidl-hex" if i + 1 < args.len() => { pidl_hex = Some(args[i + 1].clone()); i += 2; }
+            "--path" if i + 1 < args.len() => { path = Some(args[i + 1].clone()); i += 2; }
+            "--ready-event" if i + 1 < args.len() => { ready_name = Some(args[i + 1].clone()); i += 2; }
+            other if !other.starts_with("--") => { path = Some(other.to_string()); i += 1; }
+            _ => { i += 1; }
+        }
+    }
+    let target: Option<Pidl> = pidl_hex.as_deref().and_then(Pidl::from_hex)
+        .or_else(|| path.as_deref().and_then(pidl_from_parsing))
+        .or_else(|| pidl_from_parsing("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+    let Some(target) = target else {
+        log("no target pidl resolved; exiting 4");
+        std::process::exit(4);
+    };
+    log(&format!("start target={}", target.name(SIGDN_DESKTOPABSOLUTEPARSING)));
+
+    unsafe {
+        let _ = windows_sys::Win32::System::Com::CoInitializeEx(null_mut(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
+        // common controls (listview subclasses / tooltips)
+        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
+        InitCommonControlsEx(&icc);
+
+        let inst = GetModuleHandleW(null_mut());
+        let class = wide("MicpeExplorerWindowClass");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            hbrBackground: null_mut(),
+            lpszMenuName: null_mut(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: null_mut(),
+        };
+        RegisterClassExW(&wc);
+
+        let ready_event: HANDLE = match &ready_name {
+            Some(n) => CreateEventW(null_mut(), 1, 0, wide(n).as_ptr()),
+            None => null_mut(),
+        };
+
+        let state = Box::new(State {
+            hwnd: null_mut(),
+            browser: None,
+            view: None,
+            view_hwnd: null_mut(),
+            folder: None,
+            pidl: None,
+            back: Vec::new(),
+            forward: Vec::new(),
+            title: "文件资源管理器".to_string(),
+            theme: load_theme(),
+            font: null_mut(),
+            font_nav: null_mut(),
+            font_title: null_mut(),
+            scale: 1.0,
+            rc_caption: RECT::default(),
+            rc_btn_min: RECT::default(),
+            rc_btn_max: RECT::default(),
+            rc_btn_close: RECT::default(),
+            rc_back: RECT::default(),
+            rc_forward: RECT::default(),
+            rc_up: RECT::default(),
+            rc_refresh: RECT::default(),
+            rc_crumb_bar: RECT::default(),
+            rc_search: RECT::default(),
+            rc_cmd_bar: RECT::default(),
+            rc_nav: RECT::default(),
+            rc_status: RECT::default(),
+            cmd_btns: Vec::new(),
+            nav: Vec::new(),
+            nav_sel: -1,
+            nav_visible: true,
+            nav_scroll: 0,
+            crumbs: Vec::new(),
+            crumb_rects: Vec::new(),
+            crumb_chevrons: Vec::new(),
+            crumb_overflow: 0,
+            rc_crumb_overflow: RECT::default(),
+            hover_zone: chrome::ZONE_NONE,
+            hover_sub: -1,
+            press_zone: chrome::ZONE_NONE,
+            press_sub: -1,
+            tracking_mouse: false,
+            active: true,
+            view_mode: 4, // FVM_DETAILS
+            view_icon_size: 48,
+            sort_field: 0,
+            sort_asc: true,
+            sort_custom: false,
+            search_text: String::new(),
+            addr_editing: false,
+            h_addr_edit: null_mut(),
+            h_search_edit: null_mut(),
+            h_status: null_mut(),
+            h_tip: null_mut(),
+            h_listview: null_mut(),
+            notify_reg: 0,
+            notify_reg_drives: 0,
+            ready_event,
+            ready_signaled: false,
+        });
+        let state_ptr = Box::into_raw(state);
+
+        let style = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+        let hwnd = CreateWindowExW(
+            WS_EX_APPWINDOW, class.as_ptr(), wide("文件资源管理器").as_ptr(), style,
+            CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700, null_mut(), null_mut(), inst, state_ptr as *const _,
+        );
+        if hwnd.is_null() {
+            log("CreateWindowEx failed; exiting 4");
+            std::process::exit(4);
+        }
+        (*state_ptr).hwnd = hwnd;
+        (*state_ptr).scale = dpi_scale(hwnd);
+        let s = &mut *state_ptr;
+        s.font = make_font(s.sc(12));
+        s.font_nav = make_font(s.sc(14));
+        s.font_title = make_font(s.sc(12));
+        commands::restore_settings(s);
+        commands::rebuild_nav(s);
+        chrome::layout(s);
+        chrome::apply_corner(s);
+
+        // first navigation; failure here hands control back to the base
+        let hr = browser::navigate(s, target, true);
+        if hr < 0 {
+            log(&format!("first navigation failed hr=0x{:08X}; exiting 3", hr as u32));
+            std::process::exit(3);
+        }
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        s.signal_ready();
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if !pretranslate(s, &msg) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+/// Frame keys first, then the shell view's own accelerators (Ctrl+C/X/V,
+/// F2, Delete, Enter...), matching the base host window's order.
+fn pretranslate(s: &mut State, msg: &MSG) -> bool {
+    unsafe {
+        // only for messages aimed at our window tree
+        let mut h = msg.hwnd;
+        let mut ours = false;
+        while !h.is_null() {
+            if h == s.hwnd { ours = true; break; }
+            h = GetParent(h);
+        }
+        if !ours { return false; }
+        if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+            if handle_frame_key(s, msg) { return true; }
+        }
+        if let Some(view) = &s.view {
+            let wmsg = windows::Win32::UI::WindowsAndMessaging::MSG {
+                hwnd: WHWND(msg.hwnd as *mut _),
+                message: msg.message,
+                wParam: windows::Win32::Foundation::WPARAM(msg.wParam),
+                lParam: windows::Win32::Foundation::LPARAM(msg.lParam),
+                time: msg.time,
+                pt: windows::Win32::Foundation::POINT { x: msg.pt.x, y: msg.pt.y },
+            };
+            if view.TranslateAccelerator(&wmsg).is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
+    unsafe {
+        let focus = GetFocus();
+        if focus == s.h_addr_edit || focus == s.h_search_edit {
+            return false;
+        }
+        let ctrl = GetKeyState(VK_CONTROL as i32) & 0x8000u16 as i16 != 0;
+        let shift = GetKeyState(VK_SHIFT as i32) & 0x8000u16 as i16 != 0;
+        let alt = GetKeyState(VK_MENU as i32) & 0x8000u16 as i16 != 0;
+        let vk = msg.wParam as u16;
+        if alt && vk == b'D' as u16 { commands::begin_address_edit(s); return true; }
+        if alt && vk == VK_LEFT { browser::go_back(s); return true; }
+        if alt && vk == VK_RIGHT { browser::go_forward(s); return true; }
+        if alt && vk == VK_UP { browser::go_up(s); return true; }
+        if ctrl && shift && vk == b'N' as u16 { commands::new_folder(s); return true; }
+        if ctrl && vk == b'N' as u16 {
+            if let Some(p) = &s.pidl {
+                browser::open_new_window(p);
+            }
+            return true;
+        }
+        if vk == VK_F5 {
+            if let Some(v) = &s.view { unsafe { let _ = v.Refresh(); } }
+            commands::update_status(s);
+            return true;
+        }
+        if vk == VK_BACK {
+            if !s.h_listview.is_null() {
+                let edit = SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0);
+                if edit != 0 { return false; }
+            }
+            browser::go_up(s);
+            return true;
+        }
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// window procedure
+// ---------------------------------------------------------------------------
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if msg == WM_CREATE {
+            let cs = &*(lp as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            let s = &mut *(cs.lpCreateParams as *mut State);
+            s.hwnd = hwnd;
+            create_controls(s);
+            return 0;
+        }
+        let sp = state_of(hwnd);
+        if sp.is_null() {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        let s = &mut *sp;
+        if msg == winrust_common::style::msg() {
+            s.theme = load_theme();
+            chrome::apply_listview_colors(s);
+            s.invalidate();
+            return 0;
+        }
+        match msg {
+            WM_NCCALCSIZE => 0,
+            WM_NCHITTEST => chrome::nc_hit_test(s, lp),
+            WM_NCPAINT => 0,
+            WM_NCACTIVATE => {
+                s.active = wp != 0;
+                s.invalidate();
+                1
+            }
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let mem = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, rc.right - rc.left, rc.bottom - rc.top);
+                let ob = SelectObject(mem, bmp);
+                chrome::paint(s, mem);
+                BitBlt(hdc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, ob);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+                EndPaint(hwnd, &ps);
+                0
+            }
+            WM_SIZE => {
+                chrome::layout(s);
+                chrome::apply_corner(s);
+                s.invalidate();
+                0
+            }
+            WM_GETMINMAXINFO => {
+                let mmi = &mut *(lp as *mut MINMAXINFO);
+                mmi.ptMinTrackSize.x = s.sc(560);
+                mmi.ptMinTrackSize.y = s.sc(380);
+                0
+            }
+            WM_MOUSEMOVE => {
+                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                if !s.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    TrackMouseEvent(&mut tme);
+                    s.tracking_mouse = true;
+                }
+                let (zone, sub) = chrome::hit_test(s, pt);
+                if zone != s.hover_zone || sub != s.hover_sub {
+                    s.hover_zone = zone;
+                    s.hover_sub = sub;
+                    s.invalidate();
+                    chrome::update_tooltip(s, pt);
+                }
+                0
+            }
+            WM_MOUSELEAVE => {
+                s.tracking_mouse = false;
+                s.hover_zone = chrome::ZONE_NONE;
+                s.hover_sub = -1;
+                s.press_zone = chrome::ZONE_NONE;
+                if !s.h_tip.is_null() { SendMessageW(s.h_tip, TTM_POP, 0, 0); }
+                s.invalidate();
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                let (zone, sub) = chrome::hit_test(s, pt);
+                s.press_zone = zone;
+                s.press_sub = sub;
+                if zone != chrome::ZONE_NONE { SetCapture(hwnd); }
+                s.invalidate();
+                0
+            }
+            WM_LBUTTONUP => {
+                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                let (zone, sub) = chrome::hit_test(s, pt);
+                let (pz, ps) = (s.press_zone, s.press_sub);
+                s.press_zone = chrome::ZONE_NONE;
+                s.press_sub = -1;
+                ReleaseCapture();
+                s.invalidate();
+                if zone == pz && zone != chrome::ZONE_NONE {
+                    chrome::on_click(s, zone, sub, ps);
+                }
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                ScreenToClient(hwnd, &mut pt);
+                if s.nav_visible && chrome::pt_in(&s.rc_nav, pt) {
+                    let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+                    let max_scroll = (s.nav.len() as i32 * s.sc(chrome::NAV_ROW) + s.sc(8) - (s.rc_nav.bottom - s.rc_nav.top)).max(0);
+                    s.nav_scroll = (s.nav_scroll - delta / 120 * s.sc(chrome::NAV_ROW)).clamp(0, max_scroll);
+                    s.invalidate();
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_COMMAND => {
+                let id = (wp & 0xFFFF) as usize;
+                let code = ((wp >> 16) & 0xFFFF) as u32;
+                if id == IDC_SEARCH && code == EN_CHANGE {
+                    let mut buf = [0u16; 256];
+                    GetWindowTextW(s.h_search_edit, buf.as_mut_ptr(), 256);
+                    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+                    s.search_text = String::from_utf16_lossy(&buf[..len]);
+                    commands::apply_search_filter(s);
+                }
+                0
+            }
+            WM_CTLCOLORSTATIC => {
+                let hdc = wp as HDC;
+                SetBkColor(hdc, s.theme.bg);
+                SetTextColor(hdc, s.theme.text2);
+                brush_for(s.theme.bg) as LRESULT
+            }
+            WM_CTLCOLOREDIT => {
+                let hdc = wp as HDC;
+                SetBkColor(hdc, s.theme.field_bg);
+                SetTextColor(hdc, s.theme.text);
+                brush_for(s.theme.field_bg) as LRESULT
+            }
+            WM_SETFOCUS => {
+                if !s.view_hwnd.is_null() { SetFocus(s.view_hwnd); }
+                0
+            }
+            WM_FE_SELCHANGED => {
+                commands::update_command_states(s);
+                commands::update_status(s);
+                s.invalidate();
+                0
+            }
+            WM_FE_SHELLNOTIFY => {
+                browser::on_shell_notify(s, wp, lp);
+                0
+            }
+            WM_CLOSE => {
+                DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                browser::destroy_view(s);
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+fn brush_for(color: u32) -> HBRUSH {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Vec<(u32, usize)>> = Mutex::new(Vec::new());
+    let mut v = CACHE.lock().unwrap();
+    if let Some(e) = v.iter().find(|e| e.0 == color) {
+        return e.1 as HBRUSH;
+    }
+    let b = unsafe { CreateSolidBrush(color) };
+    v.push((color, b as usize));
+    b
+}
+
+fn create_controls(s: &mut State) {
+    unsafe {
+        let inst = GetModuleHandleW(null_mut());
+        s.h_addr_edit = CreateWindowExW(0, wide("EDIT").as_ptr(), wide("").as_ptr(),
+            WS_CHILD | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_ADDR_EDIT as HMENU, inst, null_mut());
+        s.h_search_edit = CreateWindowExW(0, wide("EDIT").as_ptr(), wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_SEARCH as HMENU, inst, null_mut());
+        s.h_status = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(),
+            WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 0, 0, s.hwnd, IDC_STATUS as HMENU, inst, null_mut());
+        s.h_tip = CreateWindowExW(WS_EX_TOPMOST, wide("tooltips_class32").as_ptr(), null_mut(),
+            WS_POPUP | 0x0001 /*TTS_NOPREFIX*/ | 0x0002 /*TTS_ALWAYSTIP*/,
+            CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, s.hwnd, null_mut(), inst, null_mut());
+        if !s.h_tip.is_null() {
+            SendMessageW(s.h_tip, TTM_SETMAXTIPWIDTH, 0, 320);
+            SendMessageW(s.h_tip, TTM_SETDELAYTIME, TTDT_INITIAL as WPARAM, 500);
+        }
+        // edit subclass for Enter/Esc (address + search)
+        if !s.h_addr_edit.is_null() {
+            SetWindowLongPtrW(s.h_addr_edit, GWLP_USERDATA, s as *mut State as isize);
+            let old = SetWindowLongPtrW(s.h_addr_edit, GWLP_WNDPROC, edit_proc as isize);
+            EDIT_OLD_PROC.store(old, std::sync::atomic::Ordering::Relaxed);
+        }
+        if !s.h_search_edit.is_null() {
+            SetWindowLongPtrW(s.h_search_edit, GWLP_USERDATA, s as *mut State as isize);
+            SetWindowLongPtrW(s.h_search_edit, GWLP_WNDPROC, edit_proc as isize);
+        }
+    }
+}
+
+static EDIT_OLD_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let sp = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
+        if !sp.is_null() {
+            let s = &mut *sp;
+            if msg == WM_KEYDOWN {
+                if wp == VK_RETURN as WPARAM && hwnd == s.h_addr_edit {
+                    commands::end_address_edit(s, true);
+                    return 0;
+                }
+                if wp == VK_ESCAPE as WPARAM {
+                    if hwnd == s.h_addr_edit {
+                        commands::end_address_edit(s, false);
+                    } else if hwnd == s.h_search_edit {
+                        commands::clear_search(s);
+                    }
+                    return 0;
+                }
+            }
+            if msg == WM_KILLFOCUS && hwnd == s.h_addr_edit && s.addr_editing {
+                commands::end_address_edit(s, false);
+            }
+        }
+        let old = EDIT_OLD_PROC.load(std::sync::atomic::Ordering::Relaxed);
+        if old != 0 {
+            CallWindowProcW(std::mem::transmute(old), hwnd, msg, wp, lp)
+        } else {
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+    }
+}

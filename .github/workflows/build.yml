@@ -97,6 +97,7 @@ jobs:
             @{ src = "target/release/MICPE-Panels.exe";    dst = "MICPE-Panels.exe" },
             @{ src = "target/release/MICPE-Archive.exe";   dst = "MICPE-Archive.exe" },
             @{ src = "target/release/MICPE-PhotoView.exe"; dst = "MICPE-PhotoView.exe" },
+            @{ src = "target/release/MICPE-Explorer.exe"; dst = "MICPE-Explorer.exe" },
             @{ src = "packaging/PECMD.ini";           dst = "PECMD.ini" },
             @{ src = "packaging/startnet.cmd";        dst = "startnet.cmd" },
             @{ src = "packaging/说明文档.md";          dst = "说明文档.md" },

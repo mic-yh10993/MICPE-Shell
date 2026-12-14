@@ -161,7 +161,7 @@ New-Item -ItemType Directory -Force $install | Out-Null
 Copy-Item 'staging/MICPE-Shell.exe' $install -Force
 Copy-Item 'shell-core/WinXShell.jcfg' $install -Force
 Copy-Item 'packaging/wallpaper.jpg' $install -Force
-foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-PhotoView.exe')) {
+foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-PhotoView.exe','MICPE-Explorer.exe')) {
   Copy-Item "target/release/$c" $install -Force
 }
 $core = Join-Path $install 'MICPE-Shell.exe'
@@ -176,6 +176,13 @@ $testDir = Join-Path $env:RUNNER_TEMP 'micpe-test'
 New-Item -ItemType Directory -Force $testDir | Out-Null
 Set-Content (Join-Path $testDir 'hello.txt') 'micpe'
 New-Item -ItemType Directory -Force (Join-Path $testDir 'subfolder') | Out-Null
+# v0.6.0: short paths for breadcrumb + sort gates (segment geometry is
+# computed from the Rust layout constants at 96 dpi)
+$gateDir = Join-Path $env:SystemDrive 'micpe-gate'
+New-Item -ItemType Directory -Force (Join-Path $gateDir 'sub') | Out-Null
+$sortDir = Join-Path $env:SystemDrive 'micpe-sort'
+New-Item -ItemType Directory -Force $sortDir | Out-Null
+foreach ($f in @('b.txt','a.txt','c.txt')) { Set-Content (Join-Path $sortDir $f) 'x' }
 
 $explorerWasRunning = $false
 try {
@@ -306,9 +313,226 @@ try {
   $logText = Get-Content $openLog -Raw
   Assert ($logText -match 'CreateViewWindow hr=0x00000000') 'open log: CreateViewWindow succeeded'
   Assert ($logText -match 'NAVIGATE OK') 'open log: navigation completed'
-  Assert ($logText -match 'R1 probe') 'open log: R1 availability probe recorded'
+  Assert ($logText -match 'rust-explorer READY') 'open log: Rust window ready (primary route)'
+  $fwProc = (Get-Process -Id ([U32]::PidOf($fw))).ProcessName
+  Assert ($fwProc -eq 'MICPE-Explorer') 'file window is the Rust MICPE-Explorer process'
   CaptureWindow $fw 'explorer.png'
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+
+
+  # ---- v0.6.0 Win11 explorer action gates (Rust window) ----
+  Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class U32B {
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  public struct RECT { public int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public struct LVITEMW {
+    public uint mask; public int iItem; public int iSubItem; public uint state; public uint stateMask;
+    public IntPtr pszText; public int cchTextMax; public int iImage; public IntPtr lParam;
+    public int iIndent; public int iGroupId; public uint cColumns; public IntPtr puColumns;
+    public IntPtr piColFmt; public int iGroup;
+  }
+  public static int LvCount(IntPtr lv) { return (int)SendMessage(lv, 0x1004, IntPtr.Zero, IntPtr.Zero); }
+  public static int LvView(IntPtr lv) { return (int)SendMessage(lv, 0x108F, IntPtr.Zero, IntPtr.Zero); }
+  public static string LvText(IntPtr lv, int idx) {
+    var buf = Marshal.AllocHGlobal(512);
+    try {
+      var item = new LVITEMW();
+      item.iItem = idx; item.iSubItem = 0; item.pszText = buf; item.cchTextMax = 256;
+      IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(item));
+      Marshal.StructureToPtr(item, p, false);
+      SendMessage(lv, 0x1073, (IntPtr)idx, p);
+      Marshal.FreeHGlobal(p);
+      return Marshal.PtrToStringUni(buf) ?? "";
+    } finally { Marshal.FreeHGlobal(buf); }
+  }
+  public static int[] LvItemCenter(IntPtr lv, int idx) {
+    var r = new RECT(); r.Left = 2; // LVIR_LABEL
+    IntPtr p = Marshal.AllocHGlobal(Marshal.SizeOf(r));
+    Marshal.StructureToPtr(r, p, false);
+    SendMessage(lv, 0x100E, (IntPtr)idx, p);
+    r = (RECT)Marshal.PtrToStructure(p, typeof(RECT));
+    Marshal.FreeHGlobal(p);
+    RECT wr; GetWindowRect(lv, out wr);
+    return new int[] { wr.Left + (r.Left + r.Right) / 2, wr.Top + (r.Top + r.Bottom) / 2 };
+  }
+  public static int LvFind(IntPtr lv, string part) {
+    int n = LvCount(lv);
+    for (int i = 0; i < n; i++) { if (LvText(lv, i).Contains(part)) return i; }
+    return -1;
+  }
+}
+'@
+  function ClickClient($hwnd, $x, $y) {
+    $r = New-Object U32B+RECT
+    [U32B]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+    [U32]::ClickAt($r.Left + $x, $r.Top + $y)
+    Start-Sleep -Milliseconds 500
+  }
+  function Keys($k) {
+    [System.Windows.Forms.SendKeys]::SendWait($k)
+    Start-Sleep -Milliseconds 500
+  }
+  function WaitTitle($hwnd, $part, $desc) {
+    $deadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $deadline) {
+      if ([U32]::TitleOf($hwnd).Contains($part)) { return }
+      Start-Sleep -Milliseconds 300
+    }
+    Log "FAIL: $desc (title now '$([U32]::TitleOf($hwnd))')"
+    throw "acceptance failed: $desc"
+  }
+  function ConfirmDeleteIfAsked($pid2) {
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+      $dlg = [U32]::FindByClassPid('#32770', $pid2)
+      if ($dlg -ne [IntPtr]::Zero) {
+        $btn = [U32]::FindChildByClass($dlg, 'Button')
+        if ($btn -ne [IntPtr]::Zero) {
+          [U32]::SendMessage($btn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null # BM_CLICK
+          Start-Sleep -Milliseconds 500
+          return
+        }
+      }
+      Start-Sleep -Milliseconds 300
+    }
+  }
+
+  Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  $rw = WaitWindow 'Rust file window (actions)' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Start-Sleep -Seconds 1
+  $rwLv = [U32]::FindChildByClass($rw, 'SysListView32')
+  Assert ($rwLv -ne [IntPtr]::Zero) 'rust window hosts shell view'
+  $rwPid = [U32]::PidOf($rw)
+
+  # command bar: New > Folder creates on disk and enters rename
+  ClickClient $rw 58 96
+  ClickClient $rw 80 136
+  Start-Sleep -Seconds 1
+  Keys 'gate-folder{ENTER}'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'gate-folder')) 'command bar New Folder creates folder on disk'
+
+  # F2 rename
+  $idx = [U32B]::LvFind($rwLv, 'gate-folder')
+  Assert ($idx -ge 0) 'new folder visible in view'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  Keys '{F2}'
+  Keys 'gate-renamed{ENTER}'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'gate-renamed')) 'F2 rename renames on disk'
+
+  # copy + paste
+  $idx = [U32B]::LvFind($rwLv, 'hello.txt')
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  Keys '^c'
+  Keys '^v'
+  Start-Sleep -Seconds 1
+  $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  Assert ($copies.Count -eq 2) 'copy/paste duplicates file on disk'
+
+  # delete the copy (command bar delete)
+  $idx = [U32B]::LvFind($rwLv, '副本')
+  if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, 'Copy') }
+  if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, '(2)') }
+  Assert ($idx -ge 0) 'pasted copy visible in view'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  ClickClient $rw 304 96
+  ConfirmDeleteIfAsked $rwPid
+  Start-Sleep -Seconds 1
+  $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  Assert ($copies.Count -eq 1) 'command bar Delete removes file'
+
+  # navigation pane: Desktop, then Alt+D back to the test folder
+  ClickClient $rw 120 178
+  $deskOk = $false
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    $t = [U32]::TitleOf($rw)
+    if ($t.Contains('桌面') -or $t.Contains('Desktop')) { $deskOk = $true; break }
+    Start-Sleep -Milliseconds 300
+  }
+  Assert $deskOk 'nav pane Desktop navigates'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%d'
+  Keys "$testDir{ENTER}"
+  WaitTitle $rw 'micpe-test' 'Alt+D address edit navigates'
+
+  # breadcrumb: into C:\micpe-gate\sub, click the micpe-gate segment
+  Keys '%d'
+  Keys "$gateDir\sub{ENTER}"
+  WaitTitle $rw 'sub' 'address edit into subfolder'
+  $crumbOk = $false
+  foreach ($cx in @(355, 330, 380, 305, 405)) {
+    ClickClient $rw $cx 52
+    Start-Sleep -Milliseconds 600
+    if ([U32]::TitleOf($rw) -eq 'micpe-gate') { $crumbOk = $true; break }
+  }
+  Assert $crumbOk 'breadcrumb segment navigates to parent'
+  CaptureWindow $rw 'explorer-win11.png'
+  [U32]::PostMessage($rw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+
+  # sort / view / search / status in the sort folder
+  Start-Process $core -ArgumentList "`"$sortDir`"" | Out-Null
+  $sw = WaitWindow 'Rust file window (sort)' 20 { [U32]::FindTitleContains('micpe-sort', 0) }
+  [U32]::SetForegroundWindow($sw) | Out-Null
+  Start-Sleep -Seconds 1
+  $swLv = [U32]::FindChildByClass($sw, 'SysListView32')
+  $status = [U32]::FindChildByClass($sw, 'Static')
+  Assert ($status -ne [IntPtr]::Zero) 'status bar present'
+  Assert (([U32]::TitleOf($status)).Contains('3 个项目')) 'status bar counts items'
+  ClickClient $sw 387 96
+  ClickClient $sw 400 136
+  ClickClient $sw 387 96
+  ClickClient $sw 400 296
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvText($swLv, 0)) -eq 'a.txt') 'sort by name ascending'
+  ClickClient $sw 387 96
+  ClickClient $sw 400 328
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvText($swLv, 0)) -eq 'c.txt') 'sort by name descending'
+  ClickClient $sw 483 96
+  ClickClient $sw 500 264
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvView($swLv)) -eq 3) 'view switch to List (LVM_GETVIEW)'
+  ClickClient $sw 483 96
+  ClickClient $sw 500 296
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvView($swLv)) -eq 1) 'view switch to Details (LVM_GETVIEW)'
+  CaptureWindow $sw 'explorer-sort.png'
+  ClickClient $sw 950 52
+  Keys 'b'
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvCount($swLv)) -eq 1) 'search filters by name'
+  Keys '{ESC}'
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvCount($swLv)) -eq 3) 'Esc clears search filter'
+  [U32]::PostMessage($sw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+
+  # fallback: Rust window forced to fail -> PExplorer host window opens
+  $env:MICPE_EXPLORER_FORCE_FAIL = '1'
+  Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  $fb = WaitWindow 'fallback host window' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  Start-Sleep -Seconds 1
+  $fbProc = (Get-Process -Id ([U32]::PidOf($fb))).ProcessName
+  Assert ($fbProc -eq 'MICPE-Shell') 'fallback window is the PExplorer host'
+  Assert (([U32]::FindChildByClass($fb, 'SysListView32')) -ne [IntPtr]::Zero) 'fallback hosts shell view'
+  $logText = Get-Content $openLog -Raw
+  Assert ($logText -match 'FALLBACK') 'open log records fallback'
+  CaptureWindow $fb 'explorer-fallback.png'
+  [U32]::PostMessage($fb, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Remove-Item Env:MICPE_EXPLORER_FORCE_FAIL
   Start-Sleep -Seconds 1
 
   # ---- This PC (acceptance 2) ----
@@ -322,6 +546,8 @@ try {
   Start-Sleep -Seconds 1
   $pcLv = [U32]::FindChildByClass($thispc, 'SysListView32')
   Assert ($pcLv -ne [IntPtr]::Zero) 'This PC hosts a shell view (SysListView32)'
+  $pcProc = (Get-Process -Id ([U32]::PidOf($thispc))).ProcessName
+  Assert ($pcProc -eq 'MICPE-Explorer') 'This PC opens in the Rust window'
   CaptureWindow $thispc 'thispc.png'
   [U32]::PostMessage($thispc, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1

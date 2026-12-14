@@ -1,0 +1,1059 @@
+//! Win11 chrome: caption, address row, command bar, navigation pane,
+//! status bar, dropdown menus. All glyphs are drawn with GDI strokes
+//! (no system image list, no icon font dependency), following the
+//! Win11 23H2 metrics: caption 32, caption buttons 46x32, address row
+//! 40 with 32px fields, command bar 48, nav pane 240x36 rows.
+
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::{browser, commands, wide, CmdBtn, State};
+
+// layout (logical px at 96 dpi)
+pub const CAPTION_H: i32 = 32;
+pub const CAPBTN_W: i32 = 46;
+pub const ADDR_H: i32 = 40;
+pub const NAVBTN: i32 = 32;
+pub const FIELD_H: i32 = 32;
+pub const CMDBAR_H: i32 = 48;
+pub const CMDBTN_H: i32 = 36;
+pub const NAV_W: i32 = 240;
+pub const NAV_ROW: i32 = 36;
+pub const STATUS_H: i32 = 24;
+pub const BORDER: i32 = 8;
+pub const CORNER: i32 = 8;
+
+// hit zones
+pub const ZONE_NONE: i32 = 0;
+pub const ZONE_BTN_MIN: i32 = 1;
+pub const ZONE_BTN_MAX: i32 = 2;
+pub const ZONE_BTN_CLOSE: i32 = 3;
+pub const ZONE_BACK: i32 = 4;
+pub const ZONE_FORWARD: i32 = 5;
+pub const ZONE_UP: i32 = 6;
+pub const ZONE_CMD: i32 = 7;
+pub const ZONE_CRUMB: i32 = 8;
+pub const ZONE_CRUMB_CHEVRON: i32 = 9;
+pub const ZONE_CRUMB_BAR: i32 = 10;
+pub const ZONE_CRUMB_OVERFLOW: i32 = 11;
+pub const ZONE_SEARCH: i32 = 12;
+pub const ZONE_NAV: i32 = 13;
+pub const ZONE_NAV_CHEVRON: i32 = 14;
+
+// command ids
+pub const FEC_NEW: i32 = 100;
+pub const FEC_CUT: i32 = 101;
+pub const FEC_COPY: i32 = 102;
+pub const FEC_PASTE: i32 = 103;
+pub const FEC_RENAME: i32 = 104;
+pub const FEC_DELETE: i32 = 105;
+pub const FEC_SORT: i32 = 106;
+pub const FEC_VIEW: i32 = 107;
+pub const FEC_MORE: i32 = 108;
+pub const FEC_REFRESH: i32 = 109;
+
+// glyph ids
+pub const G_BACK: i32 = 1;
+pub const G_FORWARD: i32 = 2;
+pub const G_UP: i32 = 3;
+pub const G_REFRESH: i32 = 4;
+pub const G_SEARCH: i32 = 5;
+pub const G_NEW: i32 = 6;
+pub const G_CUT: i32 = 7;
+pub const G_COPY: i32 = 8;
+pub const G_PASTE: i32 = 9;
+pub const G_RENAME: i32 = 10;
+pub const G_DELETE: i32 = 11;
+pub const G_SORT: i32 = 12;
+pub const G_VIEW: i32 = 13;
+pub const G_MORE: i32 = 14;
+pub const G_PROPS: i32 = 15;
+pub const G_FOLDER: i32 = 16;
+pub const G_DRIVE: i32 = 17;
+pub const G_RECYCLE: i32 = 18;
+pub const G_HOME: i32 = 19;
+pub const G_DESKTOP: i32 = 20;
+pub const G_DOC: i32 = 21;
+pub const G_DOWNLOAD: i32 = 22;
+pub const G_PICTURE: i32 = 23;
+pub const G_MUSIC: i32 = 24;
+pub const G_VIDEO: i32 = 25;
+pub const G_CHEVRON_R: i32 = 26;
+pub const G_CHEVRON_D: i32 = 27;
+pub const G_CHEVRON_L: i32 = 28;
+pub const G_CHECK: i32 = 29;
+pub const G_FILE: i32 = 30;
+pub const G_SHORTCUT: i32 = 31;
+pub const G_MIN: i32 = 32;
+pub const G_MAX: i32 = 33;
+pub const G_RESTORE: i32 = 34;
+pub const G_CLOSE: i32 = 35;
+
+pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn pt_in(rc: &RECT, pt: POINT) -> bool {
+    pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom
+}
+
+fn text_width(hdc: HDC, text: &str) -> i32 {
+    unsafe {
+        let w = wide(text);
+        let mut sz: SIZE = std::mem::zeroed();
+        GetTextExtentPoint32W(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+        sz.cx
+    }
+}
+
+fn frame_inset(s: &State) -> i32 {
+    unsafe {
+        if IsZoomed(s.hwnd) != 0 {
+            GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER)
+        } else {
+            0
+        }
+    }
+}
+
+pub fn view_rect(s: &State) -> RECT {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(s.hwnd, &mut rc);
+        let inset = frame_inset(s);
+        rc.left += inset + if s.nav_visible { s.sc(NAV_W) } else { 0 };
+        rc.top += inset + s.sc(CAPTION_H + ADDR_H + CMDBAR_H);
+        rc.right -= inset;
+        rc.bottom -= inset + s.sc(STATUS_H);
+        if rc.right < rc.left { rc.right = rc.left; }
+        if rc.bottom < rc.top { rc.bottom = rc.top; }
+        rc
+    }
+}
+
+pub fn layout(s: &mut State) {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(s.hwnd, &mut rc);
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        let inset = frame_inset(s);
+        let (x0, y0) = (inset, inset);
+        let (x1, y1) = (w - inset, h - inset);
+        let scale = s.scale;
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+
+        s.rc_caption = rect(x0, y0, x1 - x0, sc(CAPTION_H));
+        s.rc_btn_close = rect(x1 - sc(CAPBTN_W), y0, sc(CAPBTN_W), sc(CAPTION_H));
+        s.rc_btn_max = rect(x1 - sc(CAPBTN_W) * 2, y0, sc(CAPBTN_W), sc(CAPTION_H));
+        s.rc_btn_min = rect(x1 - sc(CAPBTN_W) * 3, y0, sc(CAPBTN_W), sc(CAPTION_H));
+
+        let addr_y = y0 + sc(CAPTION_H);
+        let btn_y = addr_y + (sc(ADDR_H) - sc(NAVBTN)) / 2;
+        let mut bx = x0 + sc(8);
+        s.rc_back = rect(bx, btn_y, sc(NAVBTN), sc(NAVBTN)); bx += sc(NAVBTN) + sc(4);
+        s.rc_forward = rect(bx, btn_y, sc(NAVBTN), sc(NAVBTN)); bx += sc(NAVBTN) + sc(4);
+        s.rc_up = rect(bx, btn_y, sc(NAVBTN), sc(NAVBTN)); bx += sc(NAVBTN) + sc(4);
+        s.rc_refresh = rect(bx, btn_y, sc(NAVBTN), sc(NAVBTN)); bx += sc(NAVBTN) + sc(4);
+        let crumb_x = bx + sc(4);
+        let mut search_w = w / 4;
+        search_w = search_w.clamp(sc(180), sc(360));
+        let search_x = x1 - sc(8) - search_w;
+        s.rc_search = rect(search_x, addr_y + (sc(ADDR_H) - sc(FIELD_H)) / 2, search_w, sc(FIELD_H));
+        s.rc_crumb_bar = rect(crumb_x, addr_y + (sc(ADDR_H) - sc(FIELD_H)) / 2, search_x - sc(8) - crumb_x, sc(FIELD_H));
+        if s.rc_crumb_bar.right < s.rc_crumb_bar.left + sc(60) {
+            s.rc_crumb_bar.right = s.rc_crumb_bar.left + sc(60);
+        }
+
+        let cmd_y = addr_y + sc(ADDR_H);
+        s.rc_cmd_bar = rect(x0, cmd_y, x1 - x0, sc(CMDBAR_H));
+        let body_y = cmd_y + sc(CMDBAR_H);
+        let status_y = y1 - sc(STATUS_H);
+        s.rc_status = rect(x0, status_y, x1 - x0, sc(STATUS_H));
+        s.rc_nav = rect(x0, body_y, if s.nav_visible { sc(NAV_W) } else { 0 }, status_y - body_y);
+
+        // command buttons
+        s.cmd_btns.clear();
+        let hdc = GetDC(s.hwnd);
+        let of = SelectObject(hdc, s.font);
+        let specs: [(i32, i32, &'static str, bool); 9] = [
+            (FEC_NEW, G_NEW, "新建", true),
+            (FEC_CUT, G_CUT, "", false),
+            (FEC_COPY, G_COPY, "", false),
+            (FEC_PASTE, G_PASTE, "", false),
+            (FEC_RENAME, G_RENAME, "", false),
+            (FEC_DELETE, G_DELETE, "", false),
+            (FEC_SORT, G_SORT, "排序", true),
+            (FEC_VIEW, G_VIEW, "查看", true),
+            (FEC_MORE, G_MORE, "", false),
+        ];
+        let mut cx = x0 + sc(12);
+        let cy = cmd_y + (sc(CMDBAR_H) - sc(CMDBTN_H)) / 2;
+        for (id, glyph, text, dropdown) in specs {
+            if id == FEC_SORT || id == FEC_MORE { cx += sc(13); }
+            let bw = if !text.is_empty() {
+                sc(12) + sc(20) + sc(8) + text_width(hdc, text) + sc(4) + sc(12) + sc(12)
+            } else {
+                sc(40)
+            };
+            s.cmd_btns.push(CmdBtn { id, glyph, text, dropdown, enabled: true, rc: rect(cx, cy, bw, sc(CMDBTN_H)) });
+            cx += bw + sc(4);
+        }
+        SelectObject(hdc, of);
+        ReleaseDC(s.hwnd, hdc);
+        commands::update_command_states(s);
+
+        // breadcrumb segments with left overflow collapse
+        s.crumb_rects.clear();
+        s.crumb_chevrons.clear();
+        s.crumb_overflow = 0;
+        {
+            let hdc = GetDC(s.hwnd);
+            let of = SelectObject(hdc, s.font_nav);
+            let avail = (s.rc_crumb_bar.right - s.rc_crumb_bar.left) - sc(28);
+            let mut widths = Vec::new();
+            let mut total = 0;
+            for c in &s.crumbs {
+                let w = text_width(hdc, &c.name) + sc(16) + sc(14);
+                widths.push(w);
+                total += w;
+            }
+            let mut first = 0usize;
+            while total > avail && first + 1 < s.crumbs.len() {
+                total -= widths[first];
+                first += 1;
+            }
+            s.crumb_overflow = first;
+            let mut sx = s.rc_crumb_bar.left + sc(28);
+            if first > 0 {
+                s.rc_crumb_overflow = rect(sx, s.rc_crumb_bar.top + sc(4), sc(20), sc(FIELD_H) - sc(8));
+                sx += sc(22);
+            } else {
+                s.rc_crumb_overflow = rect(0, 0, 0, 0);
+            }
+            for i in first..s.crumbs.len() {
+                let tw = text_width(hdc, &s.crumbs[i].name) + sc(16);
+                s.crumb_rects.push(rect(sx, s.rc_crumb_bar.top + sc(4), tw, sc(FIELD_H) - sc(8)));
+                sx += tw;
+                s.crumb_chevrons.push(rect(sx, s.rc_crumb_bar.top + sc(4), sc(14), sc(FIELD_H) - sc(8)));
+                sx += sc(14);
+            }
+            SelectObject(hdc, of);
+            ReleaseDC(s.hwnd, hdc);
+        }
+
+        // child controls
+        if !s.h_search_edit.is_null() {
+            MoveWindow(s.h_search_edit, s.rc_search.left + sc(30), s.rc_search.top + sc(7),
+                       (s.rc_search.right - s.rc_search.left) - sc(38), sc(18), 1);
+        }
+        if !s.h_addr_edit.is_null() && s.addr_editing {
+            MoveWindow(s.h_addr_edit, s.rc_crumb_bar.left + sc(6), s.rc_crumb_bar.top + sc(7),
+                       (s.rc_crumb_bar.right - s.rc_crumb_bar.left) - sc(12), sc(18), 1);
+        }
+        if !s.h_status.is_null() {
+            MoveWindow(s.h_status, s.rc_status.left + sc(12), s.rc_status.top + sc(4),
+                       (s.rc_status.right - s.rc_status.left) - sc(24), sc(STATUS_H) - sc(6), 1);
+        }
+        if !s.view_hwnd.is_null() {
+            let vr = view_rect(s);
+            MoveWindow(s.view_hwnd, vr.left, vr.top, vr.right - vr.left, vr.bottom - vr.top, 1);
+        }
+    }
+}
+
+pub fn apply_corner(s: &State) {
+    unsafe {
+        let mut dwm_corner = false;
+        let pref: u32 = 2; // DWMWCP_ROUND
+        if DwmSetWindowAttribute(s.hwnd, 33, &pref as *const u32 as *const _, 4) == 0 {
+            dwm_corner = true;
+        }
+        if IsZoomed(s.hwnd) != 0 || dwm_corner {
+            SetWindowRgn(s.hwnd, null_mut(), 1);
+            return;
+        }
+        let mut rc: RECT = std::mem::zeroed();
+        GetWindowRect(s.hwnd, &mut rc);
+        let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left + 1, rc.bottom - rc.top + 1, s.sc(CORNER) * 2, s.sc(CORNER) * 2);
+        SetWindowRgn(s.hwnd, rgn, 1);
+    }
+}
+
+pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let pt_screen = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        let mut rc: RECT = std::mem::zeroed();
+        GetWindowRect(s.hwnd, &mut rc);
+        let pt = POINT { x: pt_screen.x - rc.left, y: pt_screen.y - rc.top };
+        let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+        if IsZoomed(s.hwnd) == 0 {
+            let b = s.sc(BORDER);
+            let (l, r, t, bo) = (pt.x < b, pt.x >= w - b, pt.y < b, pt.y >= h - b);
+            if t && l { return HTTOPLEFT as LRESULT; }
+            if t && r { return HTTOPRIGHT as LRESULT; }
+            if bo && l { return HTBOTTOMLEFT as LRESULT; }
+            if bo && r { return HTBOTTOMRIGHT as LRESULT; }
+            if l { return HTLEFT as LRESULT; }
+            if r { return HTRIGHT as LRESULT; }
+            if t { return HTTOP as LRESULT; }
+            if bo { return HTBOTTOM as LRESULT; }
+        }
+        let cap_h = s.sc(CAPTION_H) + frame_inset(s);
+        if pt.y < cap_h {
+            let (zone, _) = hit_test(s, pt);
+            if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE {
+                return HTCLIENT as LRESULT;
+            }
+            return HTCAPTION as LRESULT;
+        }
+        HTCLIENT as LRESULT
+    }
+}
+
+pub fn hit_test(s: &State, pt: POINT) -> (i32, i32) {
+    if pt_in(&s.rc_btn_close, pt) { return (ZONE_BTN_CLOSE, -1); }
+    if pt_in(&s.rc_btn_max, pt) { return (ZONE_BTN_MAX, -1); }
+    if pt_in(&s.rc_btn_min, pt) { return (ZONE_BTN_MIN, -1); }
+    if pt_in(&s.rc_back, pt) { return (ZONE_BACK, -1); }
+    if pt_in(&s.rc_forward, pt) { return (ZONE_FORWARD, -1); }
+    if pt_in(&s.rc_up, pt) { return (ZONE_UP, -1); }
+    if pt_in(&s.rc_refresh, pt) { return (ZONE_CMD, FEC_REFRESH); }
+    if pt_in(&s.rc_search, pt) { return (ZONE_SEARCH, -1); }
+    if !s.addr_editing && pt_in(&s.rc_crumb_bar, pt) {
+        if s.crumb_overflow > 0 && pt_in(&s.rc_crumb_overflow, pt) {
+            return (ZONE_CRUMB_OVERFLOW, -1);
+        }
+        for i in 0..s.crumb_rects.len() {
+            let ci = s.crumb_overflow as i32 + i as i32;
+            if pt_in(&s.crumb_chevrons[i], pt) { return (ZONE_CRUMB_CHEVRON, ci); }
+            if pt_in(&s.crumb_rects[i], pt) { return (ZONE_CRUMB, ci); }
+        }
+        return (ZONE_CRUMB_BAR, -1);
+    }
+    for b in &s.cmd_btns {
+        if pt_in(&b.rc, pt) { return (ZONE_CMD, b.id); }
+    }
+    if s.nav_visible && pt_in(&s.rc_nav, pt) {
+        let idx = (pt.y - s.rc_nav.top - s.sc(4) + s.nav_scroll) / s.sc(NAV_ROW);
+        if idx >= 0 && (idx as usize) < s.nav.len() {
+            let it = &s.nav[idx as usize];
+            if it.expandable && pt.x < s.rc_nav.left + s.sc(22) {
+                return (ZONE_NAV_CHEVRON, idx);
+            }
+            return (ZONE_NAV, idx);
+        }
+        return (ZONE_NONE, -1);
+    }
+    (ZONE_NONE, -1)
+}
+
+pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
+    unsafe {
+        match zone {
+            ZONE_BTN_MIN => { ShowWindow(s.hwnd, SW_MINIMIZE); }
+            ZONE_BTN_MAX => { ShowWindow(s.hwnd, if IsZoomed(s.hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
+            ZONE_BTN_CLOSE => { PostMessageW(s.hwnd, WM_CLOSE, 0, 0); }
+            ZONE_BACK => { browser::go_back(s); }
+            ZONE_FORWARD => { browser::go_forward(s); }
+            ZONE_UP => { browser::go_up(s); }
+            ZONE_CMD => match sub {
+                FEC_REFRESH => {
+                    if let Some(v) = &s.view { unsafe { let _ = v.Refresh(); } }
+                    commands::update_status(s);
+                }
+                FEC_NEW => { commands::show_new_menu(s); }
+                FEC_CUT => { commands::invoke_verb(s, "cut"); }
+                FEC_COPY => { commands::invoke_verb(s, "copy"); }
+                FEC_PASTE => { commands::do_paste(s); }
+                FEC_RENAME => { commands::do_rename(s); }
+                FEC_DELETE => { commands::invoke_verb(s, "delete"); }
+                FEC_SORT => { commands::show_sort_menu(s); }
+                FEC_VIEW => { commands::show_view_menu(s); }
+                FEC_MORE => { commands::show_more_menu(s); }
+                _ => {}
+            }
+            ZONE_CRUMB => {
+                if sub >= 0 && (sub as usize) < s.crumbs.len() {
+                    if let Some(p) = s.crumbs[sub as usize].pidl.clone_pidl() {
+                        browser::navigate(s, p, true);
+                    }
+                }
+            }
+            ZONE_CRUMB_CHEVRON => { commands::show_crumb_menu(s, sub); }
+            ZONE_CRUMB_OVERFLOW => { commands::show_crumb_overflow_menu(s); }
+            ZONE_CRUMB_BAR => { commands::begin_address_edit(s); }
+            ZONE_SEARCH => {
+                if !s.h_search_edit.is_null() { SetFocus(s.h_search_edit); }
+            }
+            ZONE_NAV => {
+                if sub >= 0 && (sub as usize) < s.nav.len() {
+                    let it = &s.nav[sub as usize];
+                    if it.enabled {
+                        if let Some(p) = it.pidl.as_ref().and_then(|p| p.clone_pidl()) {
+                            browser::navigate(s, p, true);
+                        }
+                    }
+                }
+            }
+            ZONE_NAV_CHEVRON => {
+                if sub >= 0 && (sub as usize) < s.nav.len() {
+                    s.nav[sub as usize].expanded = !s.nav[sub as usize].expanded;
+                    commands::rebuild_nav(s);
+                    layout(s);
+                    s.invalidate();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+pub fn update_tooltip(s: &State, pt: POINT) {
+    unsafe {
+        if s.h_tip.is_null() { return; }
+        SendMessageW(s.h_tip, TTM_POP, 0, 0);
+        if s.hover_zone != ZONE_CMD { return; }
+        let tip: Option<&str> = match s.hover_sub {
+            FEC_CUT => Some("剪切 (Ctrl+X)"),
+            FEC_COPY => Some("复制 (Ctrl+C)"),
+            FEC_PASTE => Some("粘贴 (Ctrl+V)"),
+            FEC_RENAME => Some("重命名 (F2)"),
+            FEC_DELETE => Some("删除 (Delete)"),
+            FEC_REFRESH => Some("刷新 (F5)"),
+            _ => None,
+        };
+        let Some(tip) = tip else { return };
+        let mut ti: TTTOOLINFOW = std::mem::zeroed();
+        ti.cbSize = std::mem::size_of::<TTTOOLINFOW>() as u32;
+        ti.uFlags = TTF_TRACK | TTF_ABSOLUTE;
+        ti.hwnd = s.hwnd;
+        let mut w = wide(tip);
+        ti.lpszText = w.as_mut_ptr();
+        SendMessageW(s.h_tip, TTM_TRACKACTIVATE, 1, &ti as *const _ as LPARAM);
+        let mut wr: RECT = std::mem::zeroed();
+        GetWindowRect(s.hwnd, &mut wr);
+        SendMessageW(s.h_tip, TTM_TRACKPOSITION, 0, ((wr.top + pt.y + s.sc(20)) << 16 | (wr.left + pt.x + s.sc(12)) & 0xFFFF) as LPARAM);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// listview attach + colors
+// ---------------------------------------------------------------------------
+unsafe extern "system" fn find_lv_proc(child: HWND, lp: LPARAM) -> i32 {
+    unsafe {
+        let slot = lp as *mut HWND;
+        let mut cls = [0u16; 64];
+        GetClassNameW(child, cls.as_mut_ptr(), 64);
+        let len = cls.iter().position(|&c| c == 0).unwrap_or(0);
+        if String::from_utf16_lossy(&cls[..len]) == "SysListView32" {
+            *slot = child;
+            return 0;
+        }
+        1
+    }
+}
+
+pub fn attach_listview(s: &mut State) {
+    unsafe {
+        s.h_listview = null_mut();
+        if !s.view_hwnd.is_null() {
+            let mut found: HWND = null_mut();
+            EnumChildWindows(s.view_hwnd, Some(find_lv_proc), &mut found as *mut HWND as LPARAM);
+            s.h_listview = found;
+        }
+        apply_listview_colors(s);
+    }
+}
+
+pub fn apply_listview_colors(s: &State) {
+    unsafe {
+        if !s.h_listview.is_null() {
+            SendMessageW(s.h_listview, LVM_SETBKCOLOR, 0, s.theme.view_bg as LPARAM);
+            SendMessageW(s.h_listview, LVM_SETTEXTBKCOLOR, 0, s.theme.view_bg as LPARAM);
+            SendMessageW(s.h_listview, LVM_SETTEXTCOLOR, 0, s.theme.text as LPARAM);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// painting
+// ---------------------------------------------------------------------------
+fn fill_rect(hdc: HDC, rc: &RECT, color: u32) {
+    unsafe {
+        let b = CreateSolidBrush(color);
+        FillRect(hdc, rc, b);
+        DeleteObject(b);
+    }
+}
+
+fn fill_round(hdc: HDC, rc: &RECT, radius: i32, fill: u32, border: u32) {
+    unsafe {
+        let b = CreateSolidBrush(fill);
+        let p = CreatePen(PS_SOLID, 1, border);
+        let ob = SelectObject(hdc, b);
+        let op = SelectObject(hdc, p);
+        RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+        SelectObject(hdc, ob);
+        SelectObject(hdc, op);
+        DeleteObject(b);
+        DeleteObject(p);
+    }
+}
+
+fn draw_text(hdc: HDC, text: &str, rc: &RECT, flags: u32) {
+    unsafe {
+        let w = wide(text);
+        let mut r = *rc;
+        DrawTextW(hdc, w.as_ptr(), (w.len() - 1) as i32, &mut r, flags);
+    }
+}
+
+/// GDI-stroke glyph in a 20-unit box scaled into `rc`.
+pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
+    unsafe {
+        let u = (rc.right - rc.left) as f32 / 20.0;
+        let (ox, oy) = (rc.left as f32, rc.top as f32);
+        let x = |v: f32| (ox + v * u) as i32;
+        let y = |v: f32| (oy + v * u) as i32;
+        let pen_w = if u > 0.9 { 2 } else { 1 };
+        let pen = CreatePen(PS_SOLID, pen_w, color);
+        let brush = CreateSolidBrush(color);
+        let op = SelectObject(hdc, pen);
+        let ob = SelectObject(hdc, brush);
+        let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
+            MoveToEx(hdc, x(x1), y(y1), null_mut());
+            LineTo(hdc, x(x2), y(y2));
+        };
+        let poly = |pts: &[(f32, f32)]| {
+            let p: Vec<POINT> = pts.iter().map(|&(a, b)| POINT { x: x(a), y: y(b) }).collect();
+            Polygon(hdc, p.as_ptr(), p.len() as i32);
+        };
+        let rect_o = |a: f32, b: f32, c: f32, d: f32| {
+            let nb = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, x(a), y(b), x(c), y(d));
+            SelectObject(hdc, nb);
+        };
+        let rect_f = |a: f32, b: f32, c: f32, d: f32| {
+            let r = RECT { left: x(a), top: y(b), right: x(c), bottom: y(d) };
+            FillRect(hdc, &r, brush);
+        };
+        let ell_o = |a: f32, b: f32, c: f32, d: f32| {
+            let nb = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Ellipse(hdc, x(a), y(b), x(c), y(d));
+            SelectObject(hdc, nb);
+        };
+        let ell_f = |a: f32, b: f32, c: f32, d: f32| {
+            Ellipse(hdc, x(a), y(b), x(c), y(d));
+        };
+        let arc = |a: f32, b: f32, c: f32, d: f32, sx: f32, sy: f32, ex: f32, ey: f32| {
+            Arc(hdc, x(a), y(b), x(c), y(d), x(sx), y(sy), x(ex), y(ey));
+        };
+        match glyph {
+            G_BACK => { line(14.0, 4.0, 7.0, 10.0); line(7.0, 10.0, 14.0, 16.0); line(7.0, 10.0, 17.0, 10.0); }
+            G_FORWARD => { line(6.0, 4.0, 13.0, 10.0); line(13.0, 10.0, 6.0, 16.0); line(3.0, 10.0, 13.0, 10.0); }
+            G_UP => { line(10.0, 16.0, 10.0, 5.0); line(4.5, 10.0, 10.0, 4.0); line(15.5, 10.0, 10.0, 4.0); }
+            G_REFRESH => { arc(4.0, 4.0, 16.0, 16.0, 16.0, 7.0, 10.0, 4.0); poly(&[(16.0, 3.0), (16.5, 8.5), (11.5, 7.0)]); }
+            G_SEARCH => { ell_o(3.0, 3.0, 13.0, 13.0); line(11.5, 11.5, 17.0, 17.0); }
+            G_NEW => { ell_o(3.0, 3.0, 17.0, 17.0); line(10.0, 6.5, 10.0, 13.5); line(6.5, 10.0, 13.5, 10.0); }
+            G_CUT => { ell_o(2.5, 3.0, 7.5, 8.0); ell_o(2.5, 12.0, 7.5, 17.0); line(6.5, 7.0, 17.0, 16.0); line(6.5, 13.0, 17.0, 4.0); }
+            G_COPY => { rect_o(6.0, 6.0, 16.0, 17.0); line(6.0, 6.0, 6.0, 3.5); line(6.0, 3.5, 13.0, 3.5); line(13.0, 3.5, 13.0, 6.0); }
+            G_PASTE => { rect_o(4.5, 4.5, 15.5, 17.0); rect_f(7.5, 2.5, 12.5, 6.0); }
+            G_RENAME => { poly(&[(13.5, 3.5), (16.5, 6.5), (8.0, 15.0), (4.0, 16.0), (5.0, 12.0)]); line(4.0, 18.0, 16.0, 18.0); }
+            G_DELETE => { line(4.0, 5.5, 16.0, 5.5); line(8.0, 5.5, 8.5, 3.5); line(12.0, 5.5, 11.5, 3.5); line(8.5, 3.5, 11.5, 3.5); line(5.5, 5.5, 6.5, 16.5); line(14.5, 5.5, 13.5, 16.5); line(6.5, 16.5, 13.5, 16.5); line(9.0, 8.0, 9.3, 14.0); line(11.0, 8.0, 10.7, 14.0); }
+            G_SORT => { line(6.0, 3.0, 6.0, 15.0); poly(&[(3.5, 12.0), (8.5, 12.0), (6.0, 17.0)]); line(14.0, 17.0, 14.0, 5.0); poly(&[(11.5, 8.0), (16.5, 8.0), (14.0, 3.0)]); }
+            G_VIEW => { rect_o(3.0, 4.0, 8.0, 9.0); rect_o(12.0, 4.0, 17.0, 9.0); rect_o(3.0, 11.0, 8.0, 16.0); rect_o(12.0, 11.0, 17.0, 16.0); }
+            G_MORE => { ell_f(2.5, 8.5, 5.5, 11.5); ell_f(8.5, 8.5, 11.5, 11.5); ell_f(14.5, 8.5, 17.5, 11.5); }
+            G_PROPS => { rect_o(3.5, 3.5, 16.5, 16.5); line(3.5, 8.0, 16.5, 8.0); rect_f(6.0, 11.0, 9.0, 14.0); }
+            G_FOLDER => { poly(&[(2.5, 6.0), (7.5, 6.0), (9.5, 8.5), (17.5, 8.5), (17.5, 16.0), (2.5, 16.0)]); }
+            G_DRIVE => { rect_o(2.5, 7.0, 17.5, 15.0); line(2.5, 12.0, 17.5, 12.0); ell_f(14.5, 13.2, 16.3, 14.8); }
+            G_RECYCLE => { line(4.0, 5.5, 16.0, 5.5); line(5.5, 5.5, 6.5, 16.5); line(14.5, 5.5, 13.5, 16.5); line(6.5, 16.5, 13.5, 16.5); poly(&[(10.0, 8.5), (12.0, 11.0), (8.0, 11.0)]); }
+            G_HOME => { poly(&[(3.0, 10.0), (10.0, 3.5), (17.0, 10.0)]); rect_o(5.5, 9.0, 14.5, 16.5); }
+            G_DESKTOP => { rect_o(2.5, 4.0, 17.5, 14.0); line(7.0, 17.0, 13.0, 17.0); line(10.0, 14.0, 10.0, 17.0); }
+            G_DOC => { poly(&[(5.0, 2.5), (12.0, 2.5), (15.0, 5.5), (15.0, 17.5), (5.0, 17.5)]); line(12.0, 2.5, 12.0, 5.5); line(12.0, 5.5, 15.0, 5.5); line(7.5, 9.0, 12.5, 9.0); line(7.5, 12.0, 12.5, 12.0); }
+            G_DOWNLOAD => { line(10.0, 3.0, 10.0, 12.0); poly(&[(5.5, 8.5), (14.5, 8.5), (10.0, 13.5)]); line(4.0, 16.5, 16.0, 16.5); }
+            G_PICTURE => { rect_o(3.0, 4.0, 17.0, 16.0); ell_f(6.5, 6.5, 9.0, 9.0); poly(&[(4.0, 15.0), (9.0, 9.5), (12.0, 12.5), (14.0, 10.5), (16.0, 15.0)]); }
+            G_MUSIC => { line(8.0, 15.0, 8.0, 5.0); line(15.0, 13.0, 15.0, 3.5); line(8.0, 5.0, 15.0, 3.5); ell_f(5.0, 13.5, 8.2, 16.5); ell_f(12.0, 11.5, 15.2, 14.5); }
+            G_VIDEO => { rect_o(2.5, 5.5, 12.5, 14.5); poly(&[(12.5, 9.0), (17.5, 6.0), (17.5, 14.0), (12.5, 11.0)]); }
+            G_CHEVRON_R => { line(7.0, 4.0, 13.0, 10.0); line(13.0, 10.0, 7.0, 16.0); }
+            G_CHEVRON_D => { line(4.0, 7.0, 10.0, 13.0); line(10.0, 13.0, 16.0, 7.0); }
+            G_CHEVRON_L => { line(13.0, 4.0, 7.0, 10.0); line(7.0, 10.0, 13.0, 16.0); }
+            G_CHECK => { line(4.0, 10.5, 8.5, 15.0); line(8.5, 15.0, 16.5, 5.0); }
+            G_FILE => { poly(&[(5.0, 2.5), (12.0, 2.5), (15.0, 5.5), (15.0, 17.5), (5.0, 17.5)]); line(12.0, 2.5, 12.0, 5.5); line(12.0, 5.5, 15.0, 5.5); }
+            G_SHORTCUT => { rect_o(3.0, 5.0, 14.0, 16.0); poly(&[(12.0, 3.0), (17.0, 3.0), (17.0, 8.0)]); line(17.0, 3.0, 11.5, 8.5); }
+            G_MIN => { line(5.0, 10.0, 15.0, 10.0); }
+            G_MAX => { rect_o(5.0, 5.0, 15.0, 15.0); }
+            G_RESTORE => { rect_o(4.0, 7.0, 13.0, 16.0); line(7.0, 7.0, 7.0, 4.0); line(7.0, 4.0, 16.0, 4.0); line(16.0, 4.0, 16.0, 13.0); line(16.0, 13.0, 13.0, 13.0); }
+            G_CLOSE => { line(5.0, 5.0, 15.0, 15.0); line(15.0, 5.0, 5.0, 15.0); }
+            _ => {}
+        }
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(pen);
+        DeleteObject(brush);
+    }
+}
+
+fn btn_back(hdc: HDC, rc: &RECT, radius: i32, color: u32) {
+    fill_round(hdc, rc, radius, color, color);
+}
+
+pub fn paint(s: &State, hdc: HDC) {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(s.hwnd, &mut rc);
+        fill_rect(hdc, &rc, s.theme.bg);
+        SetBkMode(hdc, TRANSPARENT as i32);
+        let scale = s.scale;
+        let sc = |v: i32| (v as f32 * scale).round() as i32;
+
+        // caption
+        {
+            let cap_text = if s.active { s.theme.text } else { s.theme.text2 };
+            let icon_rc = rect(s.rc_caption.left + sc(12), s.rc_caption.top + sc(6), sc(20), sc(20));
+            draw_glyph(hdc, G_FOLDER, icon_rc, s.theme.accent);
+            let of = SelectObject(hdc, s.font_title);
+            SetTextColor(hdc, cap_text);
+            let tr = rect(s.rc_caption.left + sc(40), s.rc_caption.top, (s.rc_btn_min.left - s.rc_caption.left) - sc(48), sc(CAPTION_H));
+            draw_text(hdc, &s.title, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            SelectObject(hdc, of);
+            let zoomed = IsZoomed(s.hwnd) != 0;
+            let btns = [
+                (s.rc_btn_min, G_MIN, ZONE_BTN_MIN),
+                (s.rc_btn_max, if zoomed { G_RESTORE } else { G_MAX }, ZONE_BTN_MAX),
+                (s.rc_btn_close, G_CLOSE, ZONE_BTN_CLOSE),
+            ];
+            for (brc, glyph, zone) in btns {
+                let hover = s.hover_zone == zone;
+                let press = s.press_zone == zone;
+                let mut gc = cap_text;
+                if hover || press {
+                    if zone == ZONE_BTN_CLOSE {
+                        fill_rect(hdc, &brc, if press { winrust_common::style::rgb(180, 39, 28) } else { winrust_common::style::rgb(196, 43, 28) });
+                        gc = winrust_common::style::rgb(255, 255, 255);
+                    } else {
+                        fill_rect(hdc, &brc, if press { s.theme.pressed } else { s.theme.hover });
+                    }
+                }
+                let gr = rect(brc.left + (sc(CAPBTN_W) - sc(20)) / 2, brc.top + (sc(CAPTION_H) - sc(20)) / 2, sc(20), sc(20));
+                draw_glyph(hdc, glyph, gr, gc);
+            }
+        }
+
+        // address row
+        {
+            let can_up = s.pidl.as_ref().map(|p| p.size() > 2).unwrap_or(false);
+            let navs = [
+                (s.rc_back, G_BACK, ZONE_BACK, -1, !s.back.is_empty()),
+                (s.rc_forward, G_FORWARD, ZONE_FORWARD, -1, !s.forward.is_empty()),
+                (s.rc_up, G_UP, ZONE_UP, -1, can_up),
+                (s.rc_refresh, G_REFRESH, ZONE_CMD, FEC_REFRESH, true),
+            ];
+            for (nrc, glyph, zone, sub, enabled) in navs {
+                let hov = s.hover_zone == zone && (sub < 0 || s.hover_sub == sub);
+                let prs = s.press_zone == zone && (sub < 0 || s.press_sub == sub);
+                if enabled && hov {
+                    btn_back(hdc, &nrc, sc(4), if prs { s.theme.pressed } else { s.theme.hover });
+                }
+                let gr = rect(nrc.left + sc(6), nrc.top + sc(6), sc(20), sc(20));
+                draw_glyph(hdc, glyph, gr, if enabled { s.theme.glyph } else { s.theme.text2 });
+            }
+            // breadcrumb field
+            fill_round(hdc, &s.rc_crumb_bar, sc(4), s.theme.field_bg, if s.addr_editing { s.theme.accent } else { s.theme.border });
+            if !s.addr_editing {
+                let ir = rect(s.rc_crumb_bar.left + sc(6), s.rc_crumb_bar.top + sc(6), sc(20), sc(20));
+                draw_glyph(hdc, G_FOLDER, ir, s.theme.accent);
+                let of = SelectObject(hdc, s.font_nav);
+                if s.crumb_overflow > 0 {
+                    if s.hover_zone == ZONE_CRUMB_OVERFLOW {
+                        btn_back(hdc, &s.rc_crumb_overflow, sc(4), s.theme.hover);
+                    }
+                    let gr = rect(s.rc_crumb_overflow.left + sc(2), s.rc_crumb_overflow.top + sc(2), sc(16), sc(16));
+                    draw_glyph(hdc, G_CHEVRON_L, gr, s.theme.glyph);
+                }
+                for i in 0..s.crumb_rects.len() {
+                    let ci = s.crumb_overflow + i;
+                    let last = ci + 1 == s.crumbs.len();
+                    if s.hover_zone == ZONE_CRUMB && s.hover_sub == ci as i32 {
+                        btn_back(hdc, &s.crumb_rects[i], sc(4), s.theme.hover);
+                    }
+                    SetTextColor(hdc, s.theme.text);
+                    let mut tr = s.crumb_rects[i];
+                    tr.left += sc(8);
+                    draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    if !last {
+                        let cr = s.crumb_chevrons[i];
+                        if s.hover_zone == ZONE_CRUMB_CHEVRON && s.hover_sub == ci as i32 {
+                            btn_back(hdc, &cr, sc(4), s.theme.hover);
+                        }
+                        let gr = rect(cr.left + sc(1), cr.top + sc(4), sc(12), sc(12));
+                        draw_glyph(hdc, G_CHEVRON_R, gr, s.theme.text2);
+                    }
+                }
+                SelectObject(hdc, of);
+            }
+            // search field
+            let search_focus = GetFocus() == s.h_search_edit;
+            fill_round(hdc, &s.rc_search, sc(4), s.theme.field_bg, if search_focus { s.theme.accent } else { s.theme.border });
+            let sr = rect(s.rc_search.left + sc(8), s.rc_search.top + sc(8), sc(16), sc(16));
+            draw_glyph(hdc, G_SEARCH, sr, s.theme.text2);
+        }
+
+        // command bar
+        {
+            let of = SelectObject(hdc, s.font);
+            for b in &s.cmd_btns {
+                if b.id == FEC_SORT || b.id == FEC_MORE {
+                    let sep = rect(b.rc.left - sc(9), b.rc.top + sc(8), 1, sc(CMDBTN_H) - sc(16));
+                    fill_rect(hdc, &sep, s.theme.border);
+                }
+                if b.enabled && s.hover_zone == ZONE_CMD && s.hover_sub == b.id {
+                    btn_back(hdc, &b.rc, sc(4), if s.press_zone == ZONE_CMD { s.theme.pressed } else { s.theme.hover });
+                }
+                let gc = if b.enabled { s.theme.glyph } else { s.theme.text2 };
+                if b.text.is_empty() {
+                    let gr = rect(b.rc.left + sc(10), b.rc.top + sc(8), sc(20), sc(20));
+                    draw_glyph(hdc, b.glyph, gr, gc);
+                } else {
+                    let gr = rect(b.rc.left + sc(12), b.rc.top + sc(8), sc(20), sc(20));
+                    draw_glyph(hdc, b.glyph, gr, gc);
+                    SetTextColor(hdc, if b.enabled { s.theme.text } else { s.theme.text2 });
+                    let tr = rect(b.rc.left + sc(40), b.rc.top, (b.rc.right - b.rc.left) - sc(56), sc(CMDBTN_H));
+                    draw_text(hdc, b.text, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    let cr = rect(b.rc.right - sc(16), b.rc.top + sc(12), sc(12), sc(12));
+                    draw_glyph(hdc, G_CHEVRON_D, cr, gc);
+                }
+            }
+            SelectObject(hdc, of);
+            let div = rect(s.rc_cmd_bar.left, s.rc_cmd_bar.bottom - 1, s.rc_cmd_bar.right - s.rc_cmd_bar.left, 1);
+            fill_rect(hdc, &div, s.theme.border);
+        }
+
+        // navigation pane
+        if s.nav_visible {
+            let of = SelectObject(hdc, s.font_nav);
+            let mut y = s.rc_nav.top + sc(4) - s.nav_scroll;
+            for i in 0..s.nav.len() {
+                let it = &s.nav[i];
+                let row = rect(s.rc_nav.left + sc(4), y, sc(NAV_W) - sc(8), sc(NAV_ROW));
+                y += sc(NAV_ROW);
+                if row.bottom < s.rc_nav.top || row.top > s.rc_nav.bottom { continue; }
+                let sel = i as i32 == s.nav_sel;
+                if sel {
+                    btn_back(hdc, &row, sc(4), s.theme.sel_bg);
+                    let bar = rect(row.left + 1, row.top + (sc(NAV_ROW) - sc(18)) / 2, sc(3), sc(18));
+                    fill_round(hdc, &bar, sc(2), s.theme.accent, s.theme.accent);
+                } else if s.hover_zone == ZONE_NAV && s.hover_sub == i as i32 {
+                    btn_back(hdc, &row, sc(4), s.theme.hover);
+                }
+                let indent = if it.is_drive { sc(20) } else { 0 };
+                if it.expandable {
+                    let cr = rect(row.left + sc(2), row.top + sc(10), sc(16), sc(16));
+                    draw_glyph(hdc, if it.expanded { G_CHEVRON_D } else { G_CHEVRON_R }, cr, s.theme.text2);
+                }
+                let ir = rect(row.left + sc(16) + indent, row.top + sc(8), sc(20), sc(20));
+                draw_glyph(hdc, it.icon, ir, if it.enabled { s.theme.accent } else { s.theme.text2 });
+                SetTextColor(hdc, if it.enabled { s.theme.text } else { s.theme.text2 });
+                let tr = rect(row.left + sc(44) + indent, row.top, (row.right - row.left) - sc(48) - indent, sc(NAV_ROW));
+                draw_text(hdc, &it.name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                if i == 0 {
+                    let sep = rect(s.rc_nav.left + sc(12), row.bottom + sc(2), sc(NAV_W) - sc(24), 1);
+                    fill_rect(hdc, &sep, s.theme.border);
+                }
+                if it.icon == G_DRIVE && !it.is_drive && i > 0 {
+                    let sep = rect(s.rc_nav.left + sc(12), row.top - sc(2), sc(NAV_W) - sc(24), 1);
+                    fill_rect(hdc, &sep, s.theme.border);
+                }
+            }
+            SelectObject(hdc, of);
+            let div = rect(s.rc_nav.right - 1, s.rc_nav.top, 1, s.rc_nav.bottom - s.rc_nav.top);
+            fill_rect(hdc, &div, s.theme.border);
+        }
+
+        // status divider (text lives in the STATIC child)
+        let div = rect(s.rc_status.left, s.rc_status.top, s.rc_status.right - s.rc_status.left, 1);
+        fill_rect(hdc, &div, s.theme.border);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// dropdown menu (rounded, hover, checks, icons, keyboard)
+// ---------------------------------------------------------------------------
+pub struct MenuItem {
+    pub id: i32,
+    pub text: String,
+    pub glyph: i32,
+    pub checked: bool,
+    pub enabled: bool,
+    pub separator: bool,
+    pub pidl: Option<crate::Pidl>,
+}
+
+impl MenuItem {
+    pub fn new(id: i32, text: &str, glyph: i32) -> MenuItem {
+        MenuItem { id, text: text.to_string(), glyph, checked: false, enabled: true, separator: false, pidl: None }
+    }
+    pub fn sep() -> MenuItem {
+        MenuItem { id: -1, text: String::new(), glyph: 0, checked: false, enabled: false, separator: true, pidl: None }
+    }
+}
+
+struct MenuState {
+    items: Vec<MenuItem>,
+    theme: crate::Theme,
+    font: HFONT,
+    scale: f32,
+    hover: i32,
+    scroll: i32,
+    result: i32,
+    done: bool,
+}
+
+impl MenuState {
+    fn row(&self) -> i32 { (32.0 * self.scale).round() as i32 }
+    fn visible(&self) -> i32 { (self.items.len() as i32).min(14) }
+    fn item_at(&self, pt: POINT) -> i32 {
+        let y = pt.y - (6.0 * self.scale).round() as i32;
+        if y < 0 { return -1; }
+        let idx = self.scroll + y / self.row();
+        if idx < 0 || idx as usize >= self.items.len() { -1 } else { idx }
+    }
+    fn paint(&self, hwnd: HWND, hdc: HDC) {
+        unsafe {
+            let mut rc: RECT = std::mem::zeroed();
+            GetClientRect(hwnd, &mut rc);
+            fill_round(hdc, &rc, (8.0 * self.scale).round() as i32, self.theme.field_bg, self.theme.border);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            let of = SelectObject(hdc, self.font);
+            let sc = |v: i32| (v as f32 * self.scale).round() as i32;
+            for v in 0..self.visible() {
+                let i = (self.scroll + v) as usize;
+                let it = &self.items[i];
+                let row = rect(sc(4), sc(6) + v * self.row(), (rc.right - rc.left) - sc(8), self.row());
+                if it.separator {
+                    let sep = rect(row.left + sc(8), row.top + self.row() / 2, (row.right - row.left) - sc(16), 1);
+                    fill_rect(hdc, &sep, self.theme.border);
+                    continue;
+                }
+                if i as i32 == self.hover && it.enabled {
+                    btn_back(hdc, &row, sc(4), self.theme.hover);
+                }
+                if it.checked {
+                    let cr = rect(row.left + sc(6), row.top + sc(8), sc(16), sc(16));
+                    draw_glyph(hdc, G_CHECK, cr, self.theme.text);
+                }
+                if it.glyph != 0 {
+                    let gr = rect(row.left + sc(28), row.top + sc(6), sc(20), sc(20));
+                    draw_glyph(hdc, it.glyph, gr, if it.enabled { self.theme.glyph } else { self.theme.text2 });
+                }
+                SetTextColor(hdc, if it.enabled { self.theme.text } else { self.theme.text2 });
+                let tr = rect(row.left + sc(54), row.top, (row.right - row.left) - sc(60), self.row());
+                draw_text(hdc, &it.text, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            SelectObject(hdc, of);
+        }
+    }
+}
+
+unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        let ms = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut MenuState;
+        if ms.is_null() {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        let m = &mut *ms;
+        match msg {
+            WM_PAINT => {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                let hdc = BeginPaint(hwnd, &mut ps);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let mem = CreateCompatibleDC(hdc);
+                let bmp = CreateCompatibleBitmap(hdc, rc.right - rc.left, rc.bottom - rc.top);
+                let ob = SelectObject(mem, bmp);
+                m.paint(hwnd, mem);
+                BitBlt(hdc, 0, 0, rc.right - rc.left, rc.bottom - rc.top, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, ob);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+                EndPaint(hwnd, &ps);
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_MOUSEMOVE => {
+                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                let idx = m.item_at(pt);
+                if idx != m.hover {
+                    m.hover = idx;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                if !pt_in(&rc, pt) {
+                    m.done = true;
+                    return 0;
+                }
+                let idx = m.item_at(pt);
+                if idx >= 0 {
+                    let it = &m.items[idx as usize];
+                    if !it.separator && it.enabled {
+                        m.result = it.id;
+                        m.done = true;
+                    }
+                }
+                0
+            }
+            WM_RBUTTONDOWN => {
+                m.done = true;
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
+                let max_scroll = (m.items.len() as i32 - m.visible()).max(0);
+                m.scroll = (m.scroll - delta / 120).clamp(0, max_scroll);
+                InvalidateRect(hwnd, null_mut(), 0);
+                0
+            }
+            WM_KEYDOWN => {
+                match wp as u16 {
+                    x if x == VK_ESCAPE => m.done = true,
+                    x if x == VK_RETURN => {
+                        if m.hover >= 0 {
+                            let it = &m.items[m.hover as usize];
+                            if !it.separator && it.enabled {
+                                m.result = it.id;
+                                m.done = true;
+                            }
+                        }
+                    }
+                    x if x == VK_DOWN || x == VK_UP => {
+                        let dir = if x == VK_DOWN { 1 } else { -1 };
+                        let n = m.items.len() as i32;
+                        let mut idx = m.hover;
+                        for _ in 0..n {
+                            idx += dir;
+                            if idx < 0 { idx = n - 1; }
+                            if idx >= n { idx = 0; }
+                            let it = &m.items[idx as usize];
+                            if !it.separator && it.enabled { break; }
+                        }
+                        m.hover = idx;
+                        if idx < m.scroll { m.scroll = idx; }
+                        if idx >= m.scroll + m.visible() { m.scroll = idx - m.visible() + 1; }
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_KILLFOCUS => {
+                m.done = true;
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+pub fn show_menu(s: &State, items: Vec<MenuItem>, anchor: RECT) -> (i32, Vec<MenuItem>) {
+    unsafe {
+        static REGISTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let inst = GetModuleHandleW(null_mut());
+        if !REGISTERED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let class_name = wide("MicpeFeMenuClass");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                style: CS_HREDRAW | CS_VREDRAW,
+                lpfnWndProc: Some(menu_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: inst,
+                hIcon: null_mut(),
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                hbrBackground: null_mut(),
+                lpszMenuName: null_mut(),
+                lpszClassName: class_name.as_ptr(),
+                hIconSm: null_mut(),
+            };
+            RegisterClassExW(&wc);
+        }
+        let mut m = Box::new(MenuState {
+            items,
+            theme: s.theme,
+            font: s.font,
+            scale: s.scale,
+            hover: -1,
+            scroll: 0,
+            result: -1,
+            done: false,
+        });
+        // measure
+        let hdc = GetDC(s.hwnd);
+        let of = SelectObject(hdc, s.font);
+        let mut w = s.sc(200);
+        for it in &m.items {
+            if it.separator { continue; }
+            w = w.max(text_width(hdc, &it.text) + s.sc(70));
+        }
+        SelectObject(hdc, of);
+        ReleaseDC(s.hwnd, hdc);
+        w = w.min(s.sc(360));
+        let h = m.visible() * m.row() + s.sc(12);
+        let mut pt = POINT { x: anchor.left, y: anchor.bottom };
+        ClientToScreen(s.hwnd, &mut pt);
+        let (mut x, mut y) = (pt.x, pt.y);
+        let mut work: RECT = std::mem::zeroed();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut _, 0);
+        if x + w > work.right { x = work.right - w; }
+        if x < work.left { x = work.left; }
+        if y + h > work.bottom { y = pt.y - (anchor.bottom - anchor.top) - h; }
+        if y < work.top { y = work.top; }
+        let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, wide("MicpeFeMenuClass").as_ptr(), null_mut(),
+            WS_POPUP, x, y, w, h, s.hwnd, null_mut(), inst, null_mut());
+        if hwnd.is_null() {
+            return (-1, m.items);
+        }
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *m as *mut MenuState as isize);
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, s.sc(16), s.sc(16));
+        SetWindowRgn(hwnd, rgn, 1);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        SetCapture(hwnd);
+        let mut msg: MSG = std::mem::zeroed();
+        while !m.done && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_LBUTTONDOWN || msg.message == WM_RBUTTONDOWN {
+                let mut cp: POINT = std::mem::zeroed();
+                GetCursorPos(&mut cp);
+                let mut mr: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut mr);
+                if !pt_in(&mr, cp) {
+                    m.done = true;
+                    break;
+                }
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        ReleaseCapture();
+        DestroyWindow(hwnd);
+        let result = m.result;
+        (result, m.items)
+    }
+}
+
+pub fn btn_rect(s: &State, id: i32) -> RECT {
+    for b in &s.cmd_btns {
+        if b.id == id { return b.rc; }
+    }
+    rect(0, 0, 0, 0)
+}
