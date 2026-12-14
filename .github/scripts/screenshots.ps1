@@ -654,7 +654,11 @@ public static class U32C {
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on background'
   CaptureScreen 'context-menu-bg.png'
-  MenuChar $cm 'p'
+  # Paste by position: its mnemonic collides with Group by on the runner
+  # (View/Sort by/Group by/Refresh, sep, Paste -> top 141)
+  $cmr = New-Object U32+RECT
+  [U32]::GetWindowRect($cm, [ref]$cmr) | Out-Null
+  [U32]::ClickAt($cmr.Left + 100, $cmr.Top + 157)
   Start-Sleep -Seconds 1
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
   Assert ($copies.Count -eq 2) 'context menu Paste duplicates file'
@@ -676,7 +680,9 @@ public static class U32C {
   $sub = MenuSubmenu $cm
   Assert ($sub -ne [IntPtr]::Zero) 'explorer menu New submenu opens'
   CaptureScreen 'context-menu-new.png'
-  MenuChar $sub 'f'
+  $sr = New-Object U32+RECT
+  [U32]::GetWindowRect($sub, [ref]$sr) | Out-Null
+  [U32]::ClickAt($sr.Left + 100, $sr.Top + 20)
   WaitEditControl $rwLv 'context menu New Folder rename edit appears'
   Keys '{ESC}'
   Start-Sleep -Seconds 1
