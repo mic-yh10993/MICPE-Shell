@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MICPE-Archive: the archive/ISO helper the WinXShell core launches by path from its
+//! MICPE-Archive: the archive/ISO helper the shell core launches by path from its
 //! file-window context menus. CLI verbs:
 //!   extract-here <file>        extract into the file's own folder
 //!   extract-to <file>          pick a folder, then extract (same-name folder if the picker is unavailable)

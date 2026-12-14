@@ -54,6 +54,14 @@ extern int JCfg_GetDesktopBarHeight();
 #define DESKTOP_BKCOLOR() (JValueToColor(JCFG2("JS_DESKTOP", "bkcolor")))
 #define TASKBAR_BKCOLOR() (JValueToColor(JCFG2("JS_TASKBAR", "bkcolor")))
 #define TASKBAR_TEXTCOLOR() (JValueToColor(JCFG2("JS_TASKBAR", "textcolor")))
+
+// Unified theme (JS_THEME in MICPEShellthemes.mic): the single source
+// every surface reads. JS_TASKBAR theme/bkcolor2 stay as the synced
+// fallback for older config files.
+#define THEME_DARK() (JCFG2_DEF("JS_THEME", "mode", TEXT("")).ToString().compare(TEXT("dark")) == 0 || (JCFG2_DEF("JS_THEME", "mode", TEXT("")).ToString().compare(TEXT("")) == 0 && JCFG2("JS_TASKBAR", "theme").ToString().compare(TEXT("dark")) == 0))
+#define THEME_ACCENT() (JValueToColor(JCFG2_DEF("JS_THEME", "accent", JCFG2("JS_TASKBAR", "bkcolor2"))))
+#define THEME_RADIUS() (JCFG2_DEF("JS_THEME", "radius", 8).ToInt())
+#define THEME_TRANSPARENCY() (JCFG2_DEF("JS_THEME", "transparency", true).ToBool() != FALSE)
 #define TASKBAR_BRUSH() (g_JCfg_taskbar_bkbrush)
 #define CLOCK_TEXT_COLOR() TASKBAR_TEXTCOLOR()
 

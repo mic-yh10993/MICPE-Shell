@@ -68,6 +68,30 @@ jobs:
             throw "WinRust string literal found (user-visible branding must say MICPE-Shell)"
           }
           Write-Host "brand gate: no WinRust string literals"
+          # v0.6.0 naming rule: no upstream project names in string
+          # literals, packaged file names, or the theme config file
+          # name. Upstream attribution lives only in LICENSE/README
+          # and source license headers (comments are not literals).
+          # Exceptions: the legacy WinXNew cascade fallback (reads old
+          # configs/registry keys) and license-header URLs in .rc are
+          # not literals of this form.
+          $hits2 = Get-ChildItem -Recurse -Include *.rs,*.cpp,*.h,*.rc |
+            Where-Object { $_.FullName -notmatch '\\target\\' } |
+            Select-String -Pattern '"[^"]*(WinXShell|PExplorer)' -CaseSensitive |
+            Where-Object { $_.Line -notmatch 'WinXNew' }
+          if ($hits2) {
+            $hits2 | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "upstream project name in string literal (must say MICPE-Shell; attribution belongs in LICENSE/README)"
+          }
+          Write-Host "brand gate: no WinXShell/PExplorer string literals"
+          if (Test-Path shell-core/WinXShell.jcfg) { throw "old theme config name still present" }
+          if (-not (Test-Path shell-core/MICPEShellthemes.mic)) { throw "MICPEShellthemes.mic missing" }
+          $badNames = Get-ChildItem -Recurse -File | Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' -and $_.Name -match 'WinXShell|PExplorer|WinRust' }
+          if ($badNames) {
+            $badNames | ForEach-Object { Write-Host $_.FullName }
+            throw "upstream project name in a file name"
+          }
+          Write-Host "brand gate: file names clean"
           # v0.5.1: wallpaper must be the new 1920x1080 artwork, not the
           # old 44,482-byte blue-gradient placeholder.
           $wp = Get-Item packaging/wallpaper.jpg
@@ -90,7 +114,7 @@ jobs:
           # v0.5.0: C++ shell core + Rust component exes, all in one directory
           $files = @(
             @{ src = "staging/MICPE-Shell.exe";        dst = "MICPE-Shell.exe" },
-            @{ src = "shell-core/WinXShell.jcfg";     dst = "WinXShell.jcfg" },
+            @{ src = "shell-core/MICPEShellthemes.mic";     dst = "MICPEShellthemes.mic" },
             @{ src = "packaging/wallpaper.jpg";       dst = "wallpaper.jpg" },
             @{ src = "target/release/MICPE-TaskMgr.exe";   dst = "MICPE-TaskMgr.exe" },
             @{ src = "target/release/MICPE-Settings.exe";  dst = "MICPE-Settings.exe" },

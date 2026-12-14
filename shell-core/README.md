@@ -2,7 +2,7 @@
 
 本目录是 MICPE-Shell 换芯轮引入的 C++ 外壳核心：桌面（Progman）、任务栏（Shell_TrayWnd）、
 开始菜单、托盘、文件窗口与右键菜单宿主。核心产物为 `MICPE-Shell.exe`，运行时读取同目录
-`WinXShell.jcfg`，并按同目录相对路径拉起 Rust 插件组件（见下文「组件接线约定」）。
+`MICPEShellthemes.mic`，并按同目录相对路径拉起 Rust 插件组件（见下文「组件接线约定」）。
 
 ## 出处
 
@@ -50,7 +50,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 | `explorer.cpp/.h`、`precomp.h/.cpp`、`globals.h`、`externals.h`、`resource.h` | 入口、全局、图标缓存、文件类型 |
 | `explorer_intres.rc`、`explorer-zh.rc`、`explorer-en.rc` | 中性资源 + 中文（主）/英文（回退）本地化 |
 | `WinXShell.exe.manifest` | Common-Controls 6.0 依赖声明（manifest 单通道，见工程说明） |
-| `WinXShell.jcfg` | 运行时配置（已按 MICPE 改写，文件名保持不变） |
+| `MICPEShellthemes.mic` | 运行时配置（已按 MICPE 改写，文件名保持不变） |
 | `MICPE-Shell.vcxproj` | 工程（由 WinXShell_VS2015.vcxproj 迁移：v143 + Win10 SDK，TargetName=MICPE-Shell） |
 | `desktop/desktop.cpp/.h` | 桌面（Progman + 系统 shell view 宿主） |
 | `taskbar/desktopbar.cpp/.h` | Shell_TrayWnd 容器 |
@@ -113,7 +113,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 ### 配置重载
 
 核心注册窗口消息名 **`MICPE_ShellReloadConfig`**（`RegisterWindowMessage`）。
-设置侧写完 `WinXShell.jcfg` 后向桌面窗口（Progman）发送该消息
+设置侧写完 `MICPEShellthemes.mic` 后向桌面窗口（Progman）发送该消息
 （`SendMessage(HWND_BROADCAST, msg, 0, 0)` 亦可，核心在桌面窗口与任务栏窗口均处理）。
 核心收到后重读 jcfg 并应用：重绘任务栏与桌面背景、按新高度调整任务栏位置与工作区。
 任务栏高度的 jcfg 静态缓存（`JCfg_GetDesktopBarHeight`）在重载时一并刷新。

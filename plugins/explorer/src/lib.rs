@@ -1,6 +1,6 @@
 //! MICPE-Explorer — the Win11-style file window (WinRust shell layer).
 //!
-//! Layering (user decision 2026-12-14): WinXShell/PExplorer is the base
+//! Layering (user decision 2026-12-14): the C++ shell core is the base
 //! (namespace, context-menu chain, ShellExecuteEx open chain, desktop,
 //! tray, seeding); this Rust component is the shell surface — a Win11
 //! file window that implements IShellBrowser and hosts the system
@@ -186,6 +186,19 @@ pub fn load_theme() -> Theme {
 // ---------------------------------------------------------------------------
 // window state
 // ---------------------------------------------------------------------------
+pub fn reload_msg() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static M: AtomicU32 = AtomicU32::new(0);
+    match M.load(Ordering::Relaxed) {
+        0 => {
+            let m = unsafe { RegisterWindowMessageW(wide("MICPE_ShellReloadConfig").as_ptr()) };
+            M.store(m, Ordering::Relaxed);
+            m
+        }
+        m => m,
+    }
+}
+
 pub const WM_FE_SELCHANGED: u32 = WM_APP + 41;
 pub const WM_FE_SHELLNOTIFY: u32 = WM_APP + 42;
 const IDC_ADDR_EDIT: usize = 9001;
@@ -741,6 +754,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if msg == WM_FE_SELCHANGED {
             commands::update_command_states(s);
             commands::update_status(s);
+            s.invalidate();
+            return 0;
+        }
+        if msg == reload_msg() {
+            // Settings rewrote MICPEShellthemes.mic: re-read the unified
+            // theme and repaint without restarting the window.
+            winrust_common::style::reload();
+            s.theme = load_theme();
+            chrome::apply_listview_colors(s);
             s.invalidate();
             return 0;
         }

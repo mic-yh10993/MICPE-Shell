@@ -76,7 +76,107 @@ pub fn reload() {
     crate::reload_lang(); // the same broadcast also announces a language switch
     // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
     let name = std::env::var("WINRUST_STYLE").ok().or_else(|| file().and_then(|f| std::fs::read_to_string(f).ok()));
-    store(Style::parse(&name.unwrap_or_default()));
+    let mut st = Style::parse(&name.unwrap_or_default());
+    // Unified theme: JS_THEME/mode in MICPEShellthemes.mic is the
+    // single light/dark source; it maps the Win11 light/dark pair
+    // (Road/Normal) so a config-only switch reaches every window.
+    match mic_theme().mode {
+        Some(true) if st == Style::Road => st = Style::Normal,
+        Some(false) if st == Style::Normal => st = Style::Road,
+        _ => {}
+    }
+    store(st);
+}
+
+/// The unified theme tokens from MICPEShellthemes.mic (JS_THEME),
+/// next to the exe: mode (dark?), accent (COLORREF), corner radius,
+/// transparency. Read at most once a second like the style file.
+#[derive(Clone, Copy)]
+pub struct MicTheme {
+    pub mode: Option<bool>, // Some(true) = dark, Some(false) = light
+    pub accent: Option<u32>,
+    pub radius: i32,
+    pub transparency: bool,
+}
+
+static MIC_AT: AtomicU64 = AtomicU64::new(0);
+static MIC_MODE: AtomicU8 = AtomicU8::new(2); // 0 light, 1 dark, 2 unset
+static MIC_ACCENT: AtomicU32 = AtomicU32::new(u32::MAX);
+static MIC_RADIUS: AtomicU32 = AtomicU32::new(8);
+static MIC_TRANS: AtomicU8 = AtomicU8::new(1);
+
+pub fn mic_theme() -> MicTheme {
+    if now_ms().saturating_sub(MIC_AT.load(Relaxed)) > 1000 {
+        MIC_AT.store(now_ms(), Relaxed);
+        let text = crate::exe_dir().join("MICPEShellthemes.mic").exists()
+            .then(|| std::fs::read_to_string(crate::exe_dir().join("MICPEShellthemes.mic")).ok())
+            .flatten()
+            .unwrap_or_default();
+        let (mode, accent, radius, trans) = parse_mic_theme(&text);
+        MIC_MODE.store(match mode { Some(true) => 1, Some(false) => 0, None => 2 }, Relaxed);
+        MIC_ACCENT.store(accent.unwrap_or(u32::MAX), Relaxed);
+        MIC_RADIUS.store(radius as u32, Relaxed);
+        MIC_TRANS.store(trans as u8, Relaxed);
+    }
+    MicTheme {
+        mode: match MIC_MODE.load(Relaxed) { 0 => Some(false), 1 => Some(true), _ => None },
+        accent: match MIC_ACCENT.load(Relaxed) { u32::MAX => None, v => Some(v) },
+        radius: MIC_RADIUS.load(Relaxed) as i32,
+        transparency: MIC_TRANS.load(Relaxed) != 0,
+    }
+}
+
+fn parse_mic_theme(text: &str) -> (Option<bool>, Option<u32>, i32, bool) {
+    let mut mode = None;
+    let mut accent = None;
+    let mut radius = 8;
+    let mut trans = true;
+    let Some(start) = text.find("\"JS_THEME\"") else { return (mode, accent, radius, trans) };
+    let rest = &text[start..];
+    let Some(open) = rest.find('{') else { return (mode, accent, radius, trans) };
+    // brace-count to the matching close so nested values stay inside
+    let mut depth = 0i32;
+    let mut end = rest.len();
+    for (i, c) in rest[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => { depth -= 1; if depth == 0 { end = open + i; break; } }
+            _ => {}
+        }
+    }
+    let sec = &rest[open..=end.min(rest.len().saturating_sub(1))];
+    if let Some(i) = sec.find("\"mode\"") {
+        let tail = &sec[i..];
+        if tail.contains("\"dark\"") && tail.find("\"dark\"").unwrap() < 24 {
+            mode = Some(true);
+        } else if tail.contains("\"light\"") && tail.find("\"light\"").unwrap() < 24 {
+            mode = Some(false);
+        }
+    }
+    if let Some(i) = sec.find("\"accent\"") {
+        let tail = &sec[i..];
+        if let Some(b) = tail.find('[') {
+            let inner: String = tail[b..].chars().take_while(|c| *c != ']').collect();
+            let nums: Vec<i64> = inner.split(|c: char| !c.is_ascii_digit() && c != '-').filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+            if nums.len() >= 3 {
+                accent = Some(rgb(nums[0].clamp(0, 255) as u8, nums[1].clamp(0, 255) as u8, nums[2].clamp(0, 255) as u8));
+            }
+        }
+    }
+    if let Some(i) = sec.find("\"radius\"") {
+        let tail = &sec[i + 8..];
+        let num: String = tail.chars().skip_while(|c| !c.is_ascii_digit() && *c != '-').take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        if let Ok(v) = num.parse::<i32>() {
+            radius = v.clamp(0, 24);
+        }
+    }
+    if let Some(i) = sec.find("\"transparency\"") {
+        let tail = &sec[i + 14..];
+        if tail.trim_start_matches([':', ' ', '\t']).starts_with("false") {
+            trans = false;
+        }
+    }
+    (mode, accent, radius, trans)
 }
 
 /// The current style. The file is read again at most once a second, so a program that missed the broadcast still follows.
@@ -408,7 +508,16 @@ pub const BAD: u32 = rgb(255, 69, 58);
 
 pub fn pal() -> &'static Pal {
     let base = &PALS[ALL.iter().position(|&s| s == style()).unwrap_or(0)];
-    let Some(o) = custom_colors() else { return base };
+    // Unified theme: JS_THEME/accent in MICPEShellthemes.mic overrides
+    // the palette accent (single source; Settings writes it there).
+    let mut o = custom_colors().unwrap_or([u32::MAX; 7]);
+    if let Some(a) = mic_theme().accent {
+        o[4] = a;
+    }
+    if o.iter().all(|v| *v == u32::MAX) {
+        return base;
+    }
+    let o = o;
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
     static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;

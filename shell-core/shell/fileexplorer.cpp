@@ -261,7 +261,7 @@ HWND FileExplorerWindow::Create()
     return hFrame;
 }
 
-#define FILEEXPLORER_MAGICID 0x5758534d //'W', 'X', 'S', 'M' WinXShell Mark
+#define FILEEXPLORER_MAGICID 0x5758534d //'W', 'X', 'S', 'M' shell mark
 static int isFileExplorerWindow(HWND hwnd)
 {
     LONG_PTR mark = GetWindowLongPtr(hwnd, GWLP_USERDATA);
@@ -299,7 +299,7 @@ LRESULT WINAPI MinButtonHooker(int code, WPARAM wParam, LPARAM lParam)
 
 // MICPE-Shell v0.6.0 layering (user decision 2026-12-14: "winxshell
 // base, winrust shell"): the Rust file window (MICPE-Explorer.exe) is
-// the primary shell surface; the PExplorer IShellView host window
+// the primary shell surface; the core IShellView host window
 // below is the fallback when the Rust window cannot start. Protocol:
 // --pidl-hex (exact PIDL) or --path, plus a named ready event the
 // Rust window signals after its first successful navigation. The
@@ -375,7 +375,7 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
 
 HWND FileExplorerWindow::Create(HWND hwnd, String path)
 {
-    // v0.6.0: Rust shell window first, PExplorer host as fallback.
+    // v0.6.0: Rust shell window first, core host window as fallback.
     if (MicpeLaunchRustExplorer(path.c_str())) {
         HWND rustWnd = FindWindow(TEXT("MicpeExplorerWindowClass"), NULL);
         return rustWnd ? rustWnd : (HWND)(INT_PTR)1;

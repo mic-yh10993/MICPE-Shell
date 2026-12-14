@@ -288,11 +288,27 @@ int TaskBar::Notify(int id, NMHDR *pnmh)
             LPNMTBCUSTOMDRAW lptbcd = (LPNMTBCUSTOMDRAW)pnmh;
             switch (lptbcd->nmcd.dwDrawStage) {
             case CDDS_PREPAINT:
-                return CDRF_NOTIFYITEMDRAW;
+                return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
             case CDDS_ITEMPREPAINT: {
                 lptbcd->clrText = TASKBAR_TEXTCOLOR();
 #define CDRF_USECDCOLORS 0x00800000
-                return CDRF_USECDCOLORS; //Windows vista later
+                return CDRF_USECDCOLORS | CDRF_NOTIFYPOSTPAINT; //Windows vista later
+            }
+            case CDDS_ITEMPOSTPAINT: {
+                // Unified theme accent: the active app's button carries
+                // a Win11-style accent underline (JS_THEME/accent,
+                // synced to JS_TASKBAR/bkcolor2 by Settings).
+                if (lptbcd->nmcd.uItemState & CDIS_CHECKED) {
+                    RECT rc = lptbcd->nmcd.rc;
+                    rc.top = rc.bottom - 3;
+                    rc.left += 8;
+                    rc.right -= 8;
+                    if (rc.right > rc.left) {
+                        HBRUSH br = CreateSolidBrush(THEME_ACCENT());
+                        FillRect(lptbcd->nmcd.hdc, &rc, br);
+                        DeleteObject(br);
+                    }
+                }
                 return CDRF_DODEFAULT;
             }
             default:

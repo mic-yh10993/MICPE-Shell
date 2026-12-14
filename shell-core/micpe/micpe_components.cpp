@@ -4,7 +4,7 @@
 //
 // This file intentionally does not use the precompiled header: it only
 // needs the Windows SDK surface listed below, which keeps it independent
-// of the PExplorer precomp.h include graph.
+// of the core precomp.h include graph.
 
 #include "micpe_components.h"
 

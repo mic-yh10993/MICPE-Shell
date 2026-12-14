@@ -101,8 +101,16 @@ pub fn apply_view_mode(s: &State) {
     if let Some(fv) = folder_view2(s) {
         let is_pc = s.pidl.as_ref().map(|p| p.is_my_computer()).unwrap_or(false);
         let mode = if is_pc { 6 } else { s.view_mode }; // FVM_TILE for This PC
+        // Win11 metrics: details/list/small-icon rows use 16px icons;
+        // the persisted size applies to icon view (and tiles/content
+        // keep a mid size so capacity bars stay readable).
+        let icon_size = match mode {
+            1 => s.view_icon_size,
+            6 | 8 => 48,
+            _ => 16,
+        };
         unsafe {
-            let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), s.view_icon_size);
+            let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), icon_size);
             crate::log(&format!("SetViewModeAndIconSize mode={mode} size={} hr={:?}", s.view_icon_size, r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
             let mut cur = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
             let mut sz = 0;

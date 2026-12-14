@@ -419,6 +419,7 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", light as u32);
             sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", light as u32);
             jcfg_apply(|j| {
+                j.set_str("JS_THEME", "mode", if light { "light" } else { "dark" });
                 j.set_str("JS_TASKBAR", "theme", if light { "light" } else { "dark" });
                 j.set_color("JS_TASKBAR", "bkcolor", if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) });
                 j.set_color("JS_TASKBAR", "textcolor", if light { rgb(27, 27, 27) } else { rgb(255, 255, 255) });
@@ -428,7 +429,10 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         (Op::Accent, _) => {
             if let Some(&c) = ACCENTS.get(i) {
                 winrust_common::style::set_custom_color(4, Some(c));
-                jcfg_apply(|j| j.set_color("JS_TASKBAR", "bkcolor2", c));
+                jcfg_apply(|j| {
+                    j.set_color("JS_THEME", "accent", c);
+                    j.set_color("JS_TASKBAR", "bkcolor2", c);
+                });
             }
         }
         (Op::WallStyle, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "wallpaperstyle", i as i64)),
@@ -747,7 +751,7 @@ fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
 const ACCENTS: [u32; 8] = [0x00C06700, 0x00D47800, 0x00B86487, 0x00878303, 0x00058249, 0x001050CA, 0x001C2BC4, 0x008C00E3];
 const ACCENT_NAMES: [&str; 8] = ["蓝", "天蓝", "紫", "青", "绿", "橙", "红", "粉"];
 
-/// Writes WinXShell.jcfg through jcfg::update and reports a failure in the bottom bar.
+/// Writes MICPEShellthemes.mic through jcfg::update and reports a failure in the bottom bar.
 fn jcfg_apply(f: impl FnOnce(&mut jcfg::Jcfg)) {
     if let Err(e) = jcfg::update(f) {
         note(e);
@@ -755,11 +759,17 @@ fn jcfg_apply(f: impl FnOnce(&mut jcfg::Jcfg)) {
 }
 
 fn theme_dark() -> bool {
-    jcfg::read().get_str("JS_TASKBAR", "theme").map(|s| s == "dark").unwrap_or_else(|| !winrust_common::style::style().light())
+    let j = jcfg::read();
+    j.get_str("JS_THEME", "mode").map(|s| s == "dark")
+        .or_else(|| j.get_str("JS_TASKBAR", "theme").map(|s| s == "dark"))
+        .unwrap_or_else(|| !winrust_common::style::style().light())
 }
 
 fn accent_color() -> u32 {
-    jcfg::read().get_color("JS_TASKBAR", "bkcolor2").unwrap_or_else(|| winrust_common::style::pal().accent)
+    let j = jcfg::read();
+    j.get_color("JS_THEME", "accent")
+        .or_else(|| j.get_color("JS_TASKBAR", "bkcolor2"))
+        .unwrap_or_else(|| winrust_common::style::pal().accent)
 }
 
 fn theme_text() -> String {
@@ -1670,7 +1680,10 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     Cmd::AccentCustom => {
                         if let Some(c) = pick_accent(hwnd) {
                             winrust_common::style::set_custom_color(4, Some(c));
-                            jcfg_apply(|j| j.set_color("JS_TASKBAR", "bkcolor2", c));
+                            jcfg_apply(|j| {
+                                j.set_color("JS_THEME", "accent", c);
+                                j.set_color("JS_TASKBAR", "bkcolor2", c);
+                            });
                         }
                     }
                     Cmd::Wallpaper => {

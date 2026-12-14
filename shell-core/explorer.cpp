@@ -112,9 +112,9 @@ void ExplorerGlobals::load_config()
     _tsetlocale(LC_ALL, TEXT("")); //set locale for support multibyte character
 
 #ifdef _DEBUG
-    String cfgfile = TEXT("WinXShell.jcfg");
+    String cfgfile = TEXT("MICPEShellthemes.mic");
 #else
-    String cfgfile = strPath + TEXT("\\WinXShell.jcfg");
+    String cfgfile = strPath + TEXT("\\MICPEShellthemes.mic");
 #endif
     Load_JCfg(cfgfile);
 }
@@ -1080,9 +1080,9 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
         startup_desktop = TRUE;
     }
 
-    // command line option "-install" to replace previous shell application with WinXShell
+    // command line option "-install" to replace the previous shell application
     if (_tcsstr(ext_options, TEXT("-install"))) {
-        // install WinXShell into the registry
+        // install the shell into the registry
         TCHAR path[MAX_PATH];
 
         int l = GetModuleFileName(0, path, COUNTOF(path));

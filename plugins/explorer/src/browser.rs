@@ -1,5 +1,5 @@
 //! IShellBrowser host + navigation. Semantics mirror the base's
-//! IShellBrowserImpl (PExplorer): BrowseObject navigates, the default
+//! IShellBrowserImpl (mirrors the core host): BrowseObject navigates, the default
 //! command navigates folders and ShellExecuteEx-opens files, everything
 //! else is E_NOTIMPL so the system view keeps its own behaviour.
 

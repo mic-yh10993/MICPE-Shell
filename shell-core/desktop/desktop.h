@@ -92,7 +92,7 @@ protected:
     HRESULT DoDesktopContextMenu(int x, int y);
     void    PositionIcons(int dir = 1);
     HMENU   GetShellViewContextMenu();
-    HMENU   GetWinXNewContextMenu();
+    HMENU   GetNewCascadeContextMenu();
 
     HWND    _hwndListView;
     int     _icon_algo;

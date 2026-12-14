@@ -163,7 +163,7 @@ function Esc() {
 $install = Join-Path $env:SystemRoot 'System32\MICPE\MICPE-Shell'
 New-Item -ItemType Directory -Force $install | Out-Null
 Copy-Item 'staging/MICPE-Shell.exe' $install -Force
-Copy-Item 'shell-core/WinXShell.jcfg' $install -Force
+Copy-Item 'shell-core/MICPEShellthemes.mic' $install -Force
 Copy-Item 'packaging/wallpaper.jpg' $install -Force
 foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-PhotoView.exe','MICPE-Explorer.exe')) {
   Copy-Item "target/release/$c" $install -Force
@@ -732,7 +732,7 @@ public static class U32C {
 
   # ---- jcfg reload resizes taskbar (settings -> core contract) ----
   $h0 = [U32]::WindowSize($tray)[1]
-  $jcfgPath = Join-Path $install 'WinXShell.jcfg'
+  $jcfgPath = Join-Path $install 'MICPEShellthemes.mic'
   $jcfg = Get-Content $jcfgPath -Raw
   Set-Content $jcfgPath ($jcfg -replace '"height":48', '"height":72') -NoNewline
   $reloadMsg = [U32]::RegisterWindowMessage('MICPE_ShellReloadConfig')
@@ -744,6 +744,61 @@ public static class U32C {
   CaptureWindow $tray 'taskbar-reloaded.png'
   Set-Content $jcfgPath $jcfg -NoNewline
   [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+
+  # ---- unified theme: dark switch + accent switch (MICPEShellthemes.mic) ----
+  Add-Type -AssemblyName System.Drawing
+  function AvgLum($path, $x0, $y0, $x1, $y1) {
+    $bmp = [System.Drawing.Bitmap]::FromFile($path)
+    $sum = 0.0; $n = 0
+    for ($y = $y0; $y -le $y1; $y += 4) { for ($x = $x0; $x -le $x1; $x += 4) {
+      $c = $bmp.GetPixel($x, $y); $sum += (0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B); $n++
+    } }
+    $bmp.Dispose()
+    return ($sum / [Math]::Max(1, $n))
+  }
+  function HasAccentPixel($path) {
+    $bmp = [System.Drawing.Bitmap]::FromFile($path)
+    $found = $false
+    for ($y = 0; $y -lt $bmp.Height -and -not $found; $y += 2) { for ($x = 0; $x -lt $bmp.Width; $x += 2) {
+      $c = $bmp.GetPixel($x, $y)
+      if ($c.R -gt 150 -and $c.G -lt 95 -and $c.B -lt 95) { $found = $true; break }
+    } }
+    $bmp.Dispose()
+    return $found
+  }
+  $styleMsg = [U32]::RegisterWindowMessage('MicpeShellStyleChanged')
+  $themeCfg = Get-Content $jcfgPath -Raw
+  $darkCfg = $themeCfg -replace '"mode":"light"', '"mode":"dark"' -replace '"theme":"light"', '"theme":"dark"' -replace '\[243,243,243\]', '[32,32,32]' -replace '"0x000000"', '"0xffffff"'
+  Set-Content $jcfgPath $darkCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  $dw = WaitWindow 'dark explorer window' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  Start-Sleep -Seconds 1
+  CaptureWindow $dw 'explorer-dark.png'
+  $lum = AvgLum (Join-Path $shots 'explorer-dark.png') 60 200 200 400
+  Log "dark explorer nav luminance=$lum"
+  Assert ($lum -lt 90) 'dark theme applies to explorer window'
+  CaptureWindow $tray 'taskbar-dark.png'
+  $tlum = AvgLum (Join-Path $shots 'taskbar-dark.png') 200 5 600 30
+  Log "dark taskbar luminance=$tlum"
+  Assert ($tlum -lt 90) 'dark theme applies to taskbar (core reads JS_THEME)'
+  # accent switch: red accent must reach the core taskbar underline
+  $accCfg = $darkCfg -replace '\[0,95,184\]', '[196,43,28]'
+  Set-Content $jcfgPath $accCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-accent.png'
+  Assert (HasAccentPixel (Join-Path $shots 'taskbar-accent.png')) 'accent colour reaches taskbar active indicator'
+  CaptureWindow $dw 'explorer-accent.png'
+  [U32]::PostMessage($dw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  Set-Content $jcfgPath $themeCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
   # ---- photoview opens an image ----

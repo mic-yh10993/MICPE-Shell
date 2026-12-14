@@ -87,7 +87,7 @@ pub fn wallpaper_name() -> String {
 
 /// Lets the user pick a picture and sets it as the wallpaper. Err(()) when cancelled or refused.
 /// Lets the user pick a picture, sets it as the wallpaper, and returns its path (the caller
-/// records it in the core's WinXShell.jcfg).
+/// records it in the core's MICPEShellthemes.mic).
 pub fn pick_wallpaper(owner: HWND) -> Result<String, ()> {
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW};
     let mut file = [0u16; 1024];

@@ -17,7 +17,7 @@
 #define MICPE_EXE_ARCHIVE   TEXT("MICPE-Archive.exe")
 
 // Window message name registered by the core; the settings program sends it
-// after rewriting WinXShell.jcfg so the core re-reads and applies it.
+// after rewriting MICPEShellthemes.mic so the core re-reads and applies it.
 #define MICPE_RELOAD_MSG_NAME TEXT("MICPE_ShellReloadConfig")
 
 // Full path of a file next to the running MICPE-Shell.exe.

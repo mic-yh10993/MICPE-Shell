@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The WinXShell core's configuration file, WinXShell.jcfg next to the exe: read-modify-write
+//! The shell core's configuration file, MICPEShellthemes.mic next to the exe: read-modify-write
 //! of its JSON, touching only the keys MICPE-Settings owns. Unknown sections and keys (the
 //! JS_JMACRO Chinese aliases included) are preserved: a section or key is found by its
 //! canonical name or by its JS_JMACRO alias ("::桌面" for JS_DESKTOP, "::桌面壁纸显示样式"
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub fn path() -> PathBuf {
-    winrust_common::exe_dir().join("WinXShell.jcfg")
+    winrust_common::exe_dir().join("MICPEShellthemes.mic")
 }
 
 /// The smallest useful jcfg, written only when the file is missing entirely (the core then
@@ -164,7 +164,7 @@ pub fn update(f: impl FnOnce(&mut Jcfg)) -> Result<(), String> {
     Ok(())
 }
 
-/// Tells the core to re-read WinXShell.jcfg: the registered message MICPE_ShellReloadConfig,
+/// Tells the core to re-read MICPEShellthemes.mic: the registered message MICPE_ShellReloadConfig,
 /// broadcast so the core's Progman window (and any other listener) receives it.
 pub fn broadcast_reload() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};

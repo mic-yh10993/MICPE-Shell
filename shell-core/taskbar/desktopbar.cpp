@@ -143,7 +143,7 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
     if (isEmptyStartIcon) {
         idStartIcon = IDI_EMPTY;
     } else {
-        if (JCFG2("JS_TASKBAR", "theme").ToString().compare(TEXT("dark")) == 0) {
+        if (THEME_DARK()) {
             idStartIcon = IDI_STARTMENU_W;
         }
     }

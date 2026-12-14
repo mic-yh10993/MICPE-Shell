@@ -401,7 +401,7 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     ps.pidl = pidlDesktop;
     ps.fRecursive = FALSE;
     int fSources = SHCNRF_ShellLevel;
-    if (JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString() != TEXT("")) {
+    if (JCFG3_DEF("JS_DESKTOP", "cascademenu", "MicpeNew", TEXT("")).ToString() != TEXT("") || JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString() != TEXT("")) {
         fSources |= SHCNRF_InterruptLevel;
     }
     _hSHNotify = SHChangeNotifyRegister(_hwnd, fSources,
@@ -607,7 +607,7 @@ void DesktopWindow::NotificationReceipt(WPARAM wparam, LPARAM lparam)
 LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 {
     // MICPE-Shell: configuration reload. The settings program rewrites
-    // WinXShell.jcfg and broadcasts MICPE_ShellReloadConfig; re-read the
+    // MICPEShellthemes.mic and broadcasts MICPE_ShellReloadConfig; re-read the
     // file and re-apply what can be applied live: taskbar geometry and
     // work area, taskbar/desktop repaint (colors come from the refreshed
     // jcfg brush and values). Start-menu structure is rebuilt on next
@@ -1240,14 +1240,19 @@ HMENU DesktopShellView::GetShellViewContextMenu()
     return hmenu;
 }
 
-HMENU DesktopShellView::GetWinXNewContextMenu()
+HMENU DesktopShellView::GetNewCascadeContextMenu()
 {
     HKEY hKeys[16];
     UINT cKeys = 0;
     CtxMenuInterfaces *pcm_ifs = _pcmMap[TEXT("New")];
     IContextMenu *pcm = NULL;
 
-    String menukey = JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString();
+    String menukey = JCFG3_DEF("JS_DESKTOP", "cascademenu", "MicpeNew", TEXT("")).ToString();
+    if (menukey == TEXT("")) {
+        // Legacy config key (pre-rename): still honored so older
+        // MICPEShellthemes.mic files keep their New cascade.
+        menukey = JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString();
+    }
     if (menukey == TEXT("")) {
         return NULL;
     }
@@ -1310,7 +1315,7 @@ void SetNewSubMenu(HMENU hmenu, HMENU hnewmenu, IContextMenu *pcm)
         GetMenuItemInfo(hmenu, i, TRUE, &mmi);
         if (mmi.hSubMenu) {
             pcm->GetCommandString(mmi.wID, GCS_VERBW, NULL, (char *)verbbuffer, MAX_PATH);
-            if (wcscmp(verbbuffer, TEXT("WinXNew")) == 0) {
+            if (wcscmp(verbbuffer, TEXT("MicpeNew")) == 0 || wcscmp(verbbuffer, TEXT("WinXNew")) == 0) {
                 Shell_MergeMenus(mmi.hSubMenu, hnewmenu, 1, FCIDM_WINXNEW, 0xffff, 0);
                 RemoveMenu(mmi.hSubMenu, 0, MF_BYPOSITION);
                 break;
@@ -1359,10 +1364,10 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
     PrintMenuInfo(hmenuSV, cmSV_ifs._pctxmenu, L"");
 #endif
 
-    if (JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString() != TEXT("")) {
-        hmenuNew = GetWinXNewContextMenu();
+    if (JCFG3_DEF("JS_DESKTOP", "cascademenu", "MicpeNew", TEXT("")).ToString() != TEXT("") || JCFG3_DEF("JS_DESKTOP", "cascademenu", "WinXNew", TEXT("")).ToString() != TEXT("")) {
+        hmenuNew = GetNewCascadeContextMenu();
         if (!hmenuNew) {
-            // MICPE-Shell: a missing WinXNew registry cascade (common in
+            // MICPE-Shell: a missing New registry cascade (common in
             // a minimal PE) must not take the whole desktop context menu
             // down with it; continue without the cascade.
         } else {

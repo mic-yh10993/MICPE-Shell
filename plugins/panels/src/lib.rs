@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MICPE-Panels: the standalone quick-settings and search panels the WinXShell core launches
+//! MICPE-Panels: the standalone quick-settings and search panels the shell core launches
 //! by path (MICPE-Panels.exe --quick | --search; no argument means --quick). Each panel is its
 //! own window process: it sits above the taskbar (Shell_TrayWnd), closes on focus loss or Esc,
 //! and exits. Backends (WLAN, BluetoothAPIs, Core Audio, LCD/WMI brightness) are probed
