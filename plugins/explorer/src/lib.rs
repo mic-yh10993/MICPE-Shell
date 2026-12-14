@@ -837,7 +837,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 PostQuitMessage(0);
                 0
             }
-            _ => DefWindowProcW(hwnd, msg, wp, lp),
+            _ => {
+                if msg == 0x0201 || msg == 0x0202 {
+                    log(&format!("default arm hit msg=0x{msg:04X} WM_LBUTTONDOWN const=0x{:04X}", WM_LBUTTONDOWN));
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
         }
     }
 }
