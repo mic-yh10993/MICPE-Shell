@@ -365,7 +365,11 @@ pub fn run() {
     log(&format!("start target={}", target.name(SIGDN_DESKTOPABSOLUTEPARSING)));
 
     unsafe {
-        let _ = windows_sys::Win32::System::Com::CoInitializeEx(null_mut(), windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32);
+        // OleInitialize (not bare CoInitializeEx): DefView clipboard
+        // operations (copy/cut/paste, drag-drop) call OleSetClipboard,
+        // which requires OLE to be initialized on the thread.
+        let ole_hr = windows_sys::Win32::System::Ole::OleInitialize(null_mut());
+        log(&format!("OleInitialize hr=0x{:08X}", ole_hr as u32));
         // common controls (listview subclasses / tooltips)
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES };
         InitCommonControlsEx(&icc);
@@ -561,8 +565,23 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
                     pt: windows::Win32::Foundation::POINT { x: msg.pt.x, y: msg.pt.y },
                 };
                 let hr = (view.vtable().TranslateAccelerator)(view.as_raw(), &mut wmsg);
+                let vk = msg.wParam as u16;
+                let ctrl = GetKeyState(VK_CONTROL as i32) & 0x8000u16 as i16 != 0;
+                if ctrl && (vk == b'C' as u16 || vk == b'X' as u16 || vk == b'V' as u16) {
+                    log(&format!("pretranslate ctrl+{} accel hr=0x{:08X} sel={}", vk as u8 as char, hr.0 as u32, commands::selection_count(s)));
+                }
                 if hr.0 == 0 {
                     return true;
+                }
+                // Clipboard keys the view did not claim: run them through
+                // our own verb path so copy/cut/paste never silently die.
+                if ctrl {
+                    match vk {
+                        v if v == b'C' as u16 => { commands::invoke_verb(s, "copy"); return true; }
+                        v if v == b'X' as u16 => { commands::invoke_verb(s, "cut"); return true; }
+                        v if v == b'V' as u16 => { commands::do_paste(s); return true; }
+                        _ => {}
+                    }
                 }
             }
         }

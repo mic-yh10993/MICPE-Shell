@@ -136,7 +136,7 @@ pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
     }
 }
 
-fn selection_count(s: &State) -> i32 {
+pub fn selection_count(s: &State) -> i32 {
     folder_view2(s)
         .and_then(|fv| unsafe { fv.ItemCount(SVGIO_SELECTION).ok() })
         .unwrap_or(0)
@@ -196,7 +196,9 @@ pub fn invoke_verb(s: &mut State, verb: &str) {
         ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
         ici.fMask = 0x0000_4000; // CMIC_MASK_UNICODE
         ici.hwnd = WHWND(s.hwnd as *mut c_void);
-        ici.lpVerb = windows::core::PCSTR(verb.as_ptr());
+        let mut averb: Vec<u8> = verb.bytes().collect();
+        averb.push(0);
+        ici.lpVerb = windows::core::PCSTR(averb.as_ptr());
         let wverb = wide(verb);
         ici.lpVerbW = windows::core::PCWSTR(wverb.as_ptr());
         ici.nShow = SW_SHOWNORMAL as i32;
