@@ -401,6 +401,8 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         commands::update_status(s);
         chrome::layout(s);
         s.invalidate();
+        s.status_tries = 0;
+        SetTimer(s.hwnd, 77, 200, None);
         log(&format!("NAVIGATE OK {}", s.title));
         0
     }

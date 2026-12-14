@@ -114,7 +114,11 @@ $log = Join-Path $shots 'acceptance.log'
 "" | Set-Content $log
 function Log($m) { $m | Tee-Object -FilePath $log -Append | Out-Host }
 function Assert($cond, $name) {
-  if (-not $cond) { Log "FAIL: $name"; throw "acceptance failed: $name" }
+  if (-not $cond) {
+    Log "FAIL: $name"
+    if (Test-Path $openLog) { Log '--- open log tail ---'; Get-Content $openLog -Tail 80 | ForEach-Object { Log $_ } }
+    throw "acceptance failed: $name"
+  }
   Log "PASS: $name"
 }
 function CaptureWindow($hwnd, $name) {
@@ -324,6 +328,8 @@ try {
   $fwProc = (Get-Process -Id ([U32]::PidOf($fw))).ProcessName
   Assert ($fwProc -eq 'MICPE-Explorer') 'file window is the Rust MICPE-Explorer process'
   CaptureWindow $fw 'explorer.png'
+  Start-Sleep -Milliseconds 1200
+  if (Test-Path $openLog) { Log '--- open log after explorer capture ---'; Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 

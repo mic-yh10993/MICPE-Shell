@@ -261,9 +261,9 @@ fn unique_path(dir: &str, base: &str, ext: &str) -> String {
     cand
 }
 
-fn select_and_edit(s: &mut State, leaf: &str) {
-    let Some(fv) = folder_view2(s) else { return };
-    let Some(folder) = &s.folder else { return };
+pub fn select_and_edit(s: &mut State, leaf: &str) -> bool {
+    let Some(fv) = folder_view2(s) else { return false };
+    let Some(folder) = &s.folder else { return false };
     unsafe {
         let total = fv.ItemCount(SVGIO_ALLVIEW).unwrap_or(0);
         crate::log(&format!("select_and_edit leaf={leaf} total={total}"));
@@ -275,10 +275,11 @@ fn select_and_edit(s: &mut State, leaf: &str) {
                 let r1 = fv.SelectItem(i, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32);
                 let r2 = fv.DoRename();
                 crate::log(&format!("select_and_edit found i={i} select={:?} rename={:?}", r1.map(|_| 0).unwrap_or_else(|e| e.code().0), r2.map(|_| 0).unwrap_or_else(|e| e.code().0)));
-                break;
+                return true;
             }
         }
     }
+    false
 }
 
 pub fn new_folder(s: &mut State) {
@@ -296,7 +297,13 @@ pub fn new_folder(s: &mut State) {
     }
     if let Some(v) = &s.view { unsafe { let _ = v.Refresh(); } }
     let leaf = path.rsplit('\\').next().unwrap_or("").to_string();
-    select_and_edit(s, &leaf);
+    if !select_and_edit(s, &leaf) {
+        // DefView may insert the new item asynchronously; retry on the
+        // status timer until it appears.
+        s.pending_rename = Some(leaf);
+        s.status_tries = 0;
+        unsafe { SetTimer(s.hwnd, 77, 200, None) };
+    }
     update_status(s);
 }
 

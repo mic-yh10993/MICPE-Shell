@@ -282,6 +282,11 @@ pub struct State {
     // ready handshake with the base
     pub ready_event: HANDLE,
     pub ready_signaled: bool,
+    // DefView enumeration can complete asynchronously; a short timer
+    // refreshes status/command states and retries rename-entry until
+    // the fill lands.
+    pub pending_rename: Option<String>,
+    pub status_tries: i32,
 }
 
 impl State {
@@ -443,6 +448,8 @@ pub fn run() {
             notify_reg_drives: 0,
             ready_event,
             ready_signaled: false,
+            pending_rename: None,
+            status_tries: 0,
         });
         let state_ptr = Box::into_raw(state);
 
@@ -500,7 +507,6 @@ pub fn run() {
             log(&format!("after show title='{}'", String::from_utf16_lossy(&buf[..n.max(0) as usize])));
         }
         s.signal_ready();
-        SetTimer(hwnd, 77, 800, None);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -748,36 +754,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_TIMER => {
                 if wp == 77 {
-                    KillTimer(hwnd, 77);
+                    s.status_tries += 1;
+                    let mut count = -1;
                     if let Some(fv) = commands::folder_view2(s) {
-                        let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
-                        log(&format!("timer800 itemcount={n}"));
+                        count = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
                     }
-                    if !s.h_listview.is_null() {
-                        let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
-                        let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
-                        let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
-                        log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
-                        if hdr != 0 {
-                            let hc = SendMessageW(hdr as HWND, 0x1200, 0, 0); // HDM_GETITEMCOUNT
-                            log(&format!("timer800 headercount={hc}"));
+                    if s.status_tries == 4 {
+                        log(&format!("timer800 itemcount={count}"));
+                        if !s.h_listview.is_null() {
+                            let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
+                            let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
+                            let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
+                            log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
+                            if hdr != 0 {
+                                let hc = SendMessageW(hdr as HWND, 0x1200, 0, 0); // HDM_GETITEMCOUNT
+                                log(&format!("timer800 headercount={hc}"));
+                            }
+                            if n > 0 {
+                                let mut buf = [0u16; 128];
+                                let mut item: LVITEMW = std::mem::zeroed();
+                                item.mask = LVIF_TEXT;
+                                item.iItem = 0;
+                                item.pszText = buf.as_mut_ptr();
+                                item.cchTextMax = 128;
+                                let got = SendMessageW(s.h_listview, LVM_GETITEMTEXTW, 0, &mut item as *mut _ as LPARAM);
+                                let txt = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+                                let mut rc: RECT = std::mem::zeroed();
+                                rc.left = LVIR_BOUNDS as i32;
+                                let okr = SendMessageW(s.h_listview, LVM_GETITEMRECT, 0, &mut rc as *mut _ as LPARAM);
+                                log(&format!("timer800 item0 got={got} text='{txt}' rectok={okr} rect={},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+                            }
                         }
-                        if n > 0 {
-                            let mut buf = [0u16; 128];
-                            let mut item: LVITEMW = std::mem::zeroed();
-                            item.mask = LVIF_TEXT;
-                            item.iItem = 0;
-                            item.pszText = buf.as_mut_ptr();
-                            item.cchTextMax = 128;
-                            let got = SendMessageW(s.h_listview, LVM_GETITEMTEXTW, 0, &mut item as *mut _ as LPARAM);
-                            let txt = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
-                            let mut rc: RECT = std::mem::zeroed();
-                            rc.left = LVIR_BOUNDS as i32;
-                            let okr = SendMessageW(s.h_listview, LVM_GETITEMRECT, 0, &mut rc as *mut _ as LPARAM);
-                            log(&format!("timer800 item0 got={got} text='{txt}' rectok={okr} rect={},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+                    }
+                    if let Some(leaf) = s.pending_rename.clone() {
+                        if commands::select_and_edit(s, &leaf) {
+                            s.pending_rename = None;
                         }
                     }
                     commands::update_status(s);
+                    commands::update_command_states(s);
+                    if (count > 0 && s.pending_rename.is_none()) || s.status_tries >= 12 {
+                        KillTimer(hwnd, 77);
+                    }
                 }
                 0
             }
