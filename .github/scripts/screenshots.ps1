@@ -669,9 +669,15 @@ public static class U32C {
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on copy'
   MenuChar $cm 'd'
-  ConfirmDeleteIfAsked $rwPid
-  Start-Sleep -Seconds 1
+  # the shell delete confirmation can lag; keep answering it while
+  # polling for the file to disappear
+  $deadline = (Get-Date).AddSeconds(20)
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  while ($copies.Count -ne 1 -and (Get-Date) -lt $deadline) {
+    ConfirmDeleteIfAsked $rwPid
+    Start-Sleep -Milliseconds 500
+    $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  }
   Assert ($copies.Count -eq 1) 'context menu Delete removes file'
   # background New submenu creates a folder
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
