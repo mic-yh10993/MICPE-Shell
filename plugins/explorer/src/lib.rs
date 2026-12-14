@@ -789,7 +789,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         FillRect(hdc, &fr, brush);
                         DeleteObject(brush as _);
                     }
-                    return r;
+                    return r | 0x10; // CDRF_NOTIFYPOSTPAINT: need the postpaint stage
                 }
                 if stage & 0x00010000 != 0 || stage & 0x00020000 != 0 {
                     let s = &*(refdata as *const State);
@@ -838,9 +838,10 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         }
                         return 0x00000004; // CDRF_SKIPDEFAULT for this subitem
                     }
-                    // ask for subitem stages so the label column can be
-                    // self-drawn even when DefView does not request them
-                    return r | 2 | 0x20; // CDRF_NEWFONT | CDRF_NOTIFYSUBITEMDRAW
+                    // ask for subitem + item-postpaint stages so the
+                    // label column can be self-drawn even when DefView
+                    // does not request them
+                    return r | 2 | 0x20 | 0x10000; // NEWFONT | NOTIFYSUBITEMDRAW | NOTIFYITEMPOSTPAINT
                 }
             }
         }
