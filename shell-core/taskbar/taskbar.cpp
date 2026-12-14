@@ -290,9 +290,60 @@ int TaskBar::Notify(int id, NMHDR *pnmh)
             case CDDS_PREPAINT:
                 return CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT;
             case CDDS_ITEMPREPAINT: {
-                lptbcd->clrText = TASKBAR_TEXTCOLOR();
-#define CDRF_USECDCOLORS 0x00800000
-                return CDRF_USECDCOLORS | CDRF_NOTIFYPOSTPAINT; //Windows vista later
+                // Draw the button face ourselves from the unified
+                // theme: the toolbar visual style is light-only and
+                // would paint a pale-blue checked button in dark mode.
+                HDC hdc = lptbcd->nmcd.hdc;
+                RECT rc = lptbcd->nmcd.rc;
+                auto blend = [](COLORREF a, COLORREF b, int pct) {
+                    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pct / 100;
+                    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pct / 100;
+                    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pct / 100;
+                    return RGB(r, g, bl);
+                };
+                COLORREF face = TASKBAR_BKCOLOR();
+                if (lptbcd->nmcd.uItemState & CDIS_CHECKED)
+                    face = blend(face, THEME_ACCENT(), 22);
+                else if (lptbcd->nmcd.uItemState & CDIS_HOT)
+                    face = blend(face, TASKBAR_TEXTCOLOR(), 10);
+                HBRUSH br = CreateSolidBrush(face);
+                HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
+                HGDIOBJ op = SelectObject(hdc, nullPen);
+                HGDIOBJ ob = SelectObject(hdc, br);
+                RoundRect(hdc, rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2, 8, 8);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                DeleteObject(br);
+                TBBUTTONINFO bi;
+                memset(&bi, 0, sizeof(bi));
+                bi.cbSize = sizeof(bi);
+                bi.dwMask = TBIF_TEXT | TBIF_IMAGE;
+                TCHAR text[128] = { 0 };
+                bi.pszText = text;
+                bi.cchText = 128;
+                int iconW = 0;
+                if (SendMessage(_htoolbar, TB_GETBUTTONINFO, lptbcd->nmcd.dwItemSpec, (LPARAM)&bi) != -1) {
+                    HIMAGELIST himl = (HIMAGELIST)SendMessage(_htoolbar, TB_GETIMAGELIST, 0, 0);
+                    int cx = 16, cy = 16;
+                    if (himl)
+                        ImageList_GetIconSize(himl, &cx, &cy);
+                    if (himl && bi.iImage >= 0) {
+                        ImageList_Draw(himl, bi.iImage, hdc, rc.left + 8,
+                                       rc.top + (rc.bottom - rc.top - cy) / 2, ILD_TRANSPARENT);
+                        iconW = cx + 8;
+                    }
+                    SetBkMode(hdc, TRANSPARENT);
+                    SetTextColor(hdc, TASKBAR_TEXTCOLOR());
+                    HFONT font = (HFONT)SendMessage(_htoolbar, WM_GETFONT, 0, 0);
+                    HGDIOBJ of = font ? SelectObject(hdc, font) : NULL;
+                    RECT tr = rc;
+                    tr.left += 8 + iconW;
+                    tr.right -= 4;
+                    DrawText(hdc, text, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    if (of)
+                        SelectObject(hdc, of);
+                }
+                return CDRF_SKIPDEFAULT | CDRF_NOTIFYPOSTPAINT;
             }
             case CDDS_ITEMPOSTPAINT: {
                 // Unified theme accent: the active app's button carries
