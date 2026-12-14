@@ -161,6 +161,22 @@ function WaitWindow($desc, $timeoutSec, [scriptblock]$find) {
   Log "FAIL: timeout waiting for $desc"
   throw "timeout waiting for $desc"
 }
+  # Post an access-key character straight to a menu window (SendKeys can
+  # land on a stray foreground dialog on the runner).
+  function MenuChar($hwnd, $ch) {
+    [U32]::PostMessage($hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 600
+  }
+  function MenuSubmenu($root) {
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+      foreach ($h in [U32]::FindAllByClass('MicpeContextMenu')) {
+        if ($h -ne $root) { return $h }
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    return [IntPtr]::Zero
+  }
 function Esc() {
   [U32]::keybd_event(0x1B, 0, 0, [IntPtr]::Zero)
   [U32]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero)
@@ -476,22 +492,6 @@ public static class U32B {
   function Keys($k) {
     [System.Windows.Forms.SendKeys]::SendWait($k)
     Start-Sleep -Milliseconds 500
-  }
-  # Post an access-key character straight to a menu window (SendKeys can
-  # land on a stray foreground dialog on the runner).
-  function MenuChar($hwnd, $ch) {
-    [U32]::PostMessage($hwnd, 0x0102, [IntPtr][int][char]$ch, [IntPtr]::Zero) | Out-Null
-    Start-Sleep -Milliseconds 600
-  }
-  function MenuSubmenu($root) {
-    $deadline = (Get-Date).AddSeconds(5)
-    while ((Get-Date) -lt $deadline) {
-      foreach ($h in [U32]::FindAllByClass('MicpeContextMenu')) {
-        if ($h -ne $root) { return $h }
-      }
-      Start-Sleep -Milliseconds 300
-    }
-    return [IntPtr]::Zero
   }
   function WaitEditControl($lv, $desc) {
     $deadline = (Get-Date).AddSeconds(6)
