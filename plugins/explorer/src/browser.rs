@@ -8,14 +8,14 @@ use std::ptr::null_mut;
 
 use windows::core::{implement, Error, Interface, Result, GUID, HRESULT, Ref};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND as WHWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND as WHWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{IServiceProvider, IServiceProvider_Impl};
 use windows::Win32::System::Ole::{IOleCommandTarget, IOleCommandTarget_Impl, IOleWindow, IOleWindow_Impl, OLECMD, OLECMDTEXT, OLEMENUGROUPWIDTHS};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST as WITEMIDLIST;
 use windows::Win32::UI::Shell::{
     ICommDlgBrowser, ICommDlgBrowser_Impl, IFolderView2, IShellBrowser, IShellBrowser_Impl, IShellFolder,
-    IShellView, FOLDERSETTINGS, SHBindToObject, SHGetDesktopFolder, SVUIA_ACTIVATE_NOFOCUS,
+    IShellView, FOLDERSETTINGS, SHBindToObject, SHGetDesktopFolder, SVUIA_ACTIVATE_FOCUS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{HMENU, MSG};
 use windows_sys::Win32::Foundation::*;
@@ -195,8 +195,36 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
 }
 
 impl IServiceProvider_Impl for Browser_Impl {
-    fn QueryService(&self, _guidservice: *const GUID, _riid: *const GUID, _ppvobject: *mut *mut c_void) -> Result<()> {
-        Err(Error::from_hresult(windows::Win32::Foundation::E_NOINTERFACE))
+    fn QueryService(&self, _guidservice: *const GUID, riid: *const GUID, ppvobject: *mut *mut c_void) -> Result<()> {
+        // Mirror the base IShellBrowserImpl::QueryService: answer by
+        // riid for the interfaces this browser implements (DefView
+        // asks for the top-level browser through here).
+        unsafe {
+            if ppvobject.is_null() {
+                return Err(Error::from_hresult(E_POINTER));
+            }
+            *ppvobject = null_mut();
+            let Some(browser) = self.st().browser.clone() else {
+                return Err(Error::from_hresult(E_NOINTERFACE));
+            };
+            let riid = *riid;
+            if riid == windows::core::IUnknown::IID {
+                *ppvobject = browser.cast::<windows::core::IUnknown>()?.into_raw();
+            } else if riid == IOleWindow::IID {
+                *ppvobject = browser.cast::<IOleWindow>()?.into_raw();
+            } else if riid == IShellBrowser::IID {
+                *ppvobject = browser.into_raw();
+            } else if riid == ICommDlgBrowser::IID {
+                *ppvobject = browser.cast::<ICommDlgBrowser>()?.into_raw();
+            } else if riid == IServiceProvider::IID {
+                *ppvobject = browser.cast::<IServiceProvider>()?.into_raw();
+            } else if riid == IOleCommandTarget::IID {
+                *ppvobject = browser.cast::<IOleCommandTarget>()?.into_raw();
+            } else {
+                return Err(Error::from_hresult(E_NOINTERFACE));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -298,7 +326,7 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         let is_pc = target.is_my_computer();
         let fs = FOLDERSETTINGS {
             ViewMode: if is_pc { 6 } else { s.view_mode as u32 }, // FVM_TILE / stored mode
-            fFlags: 0x0020_0000,                                    // FWF_FULLROWSELECT
+            fFlags: 0x0020_2001, // FWF_FULLROWSELECT | FWF_SHOWSELALWAYS | FWF_AUTOARRANGE (base flags + full-row)
         };
         let vr = chrome::view_rect(s);
         let wrect = windows::Win32::Foundation::RECT { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom };
@@ -311,7 +339,11 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
             }
         };
         log("CreateViewWindow hr=0x00000000");
-        let _ = view.UIActivate(SVUIA_ACTIVATE_NOFOCUS.0 as u32);
+        let _ = view.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32);
+        if let Ok(fv) = view.cast::<IFolderView2>() {
+            let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
+            log(&format!("after UIActivate itemcount={n}"));
+        }
         // retire the previous view
         if let Some(old) = s.view.take() {
             let _ = old.DestroyViewWindow();
@@ -326,6 +358,12 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
             SetWindowTextW(s.h_search_edit, wide("").as_ptr());
         }
         chrome::attach_listview(s);
+        if !s.h_listview.is_null() {
+            let n = SendMessageW(s.h_listview, 0x1004, 0, 0); // LVM_GETITEMCOUNT
+            log(&format!("listview itemcount={n}"));
+        } else {
+            log("listview not found");
+        }
         commands::apply_view_mode(s);
         if s.sort_custom {
             commands::set_sort(s, s.sort_field, s.sort_asc, false);

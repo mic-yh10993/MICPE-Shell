@@ -478,6 +478,18 @@ pub fn run() {
         }
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        if let Some(fv) = commands::folder_view2(s) {
+            let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
+            log(&format!("after show itemcount={n}"));
+            if n == 0 {
+                if let Some(v) = &s.view {
+                    let _ = v.Refresh();
+                }
+                let n2 = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
+                log(&format!("after refresh itemcount={n2}"));
+            }
+        }
+        commands::update_status(s);
         {
             let mut buf = [0u16; 128];
             let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 128);
