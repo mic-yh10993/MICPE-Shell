@@ -805,15 +805,43 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             // DefView's New>Folder starts its rename edit off shell
             // notifications, which do not flow in this process (register
             // returns 0); drive the rename ourselves like new_folder does.
-            let mut vbuf = [0u16; 64];
-            let vr = pcm.GetCommandString((id - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
-            if vr.is_ok() {
-                let verb = String::from_utf16_lossy(&vbuf[..vbuf.iter().position(|&c| c == 0).unwrap_or(0)]);
-                if verb.eq_ignore_ascii_case("new") {
-                    s.pending_new_rename = true;
-                    s.status_tries = 0;
-                    SetTimer(s.hwnd, 77, 200, None);
+            let verb_of = |mid: u32| -> String {
+                let mut vbuf = [0u16; 64];
+                if mid == 0 {
+                    return String::new();
                 }
+                let vr = pcm.GetCommandString((mid - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
+                if vr.is_ok() {
+                    String::from_utf16_lossy(&vbuf[..vbuf.iter().position(|&c| c == 0).unwrap_or(0)])
+                } else {
+                    String::new()
+                }
+            };
+            let verb = verb_of(id);
+            // submenu ids (New > Folder) often have no verb of their own;
+            // detect membership in the New submenu instead
+            let mut in_new_submenu = false;
+            let root_count = GetMenuItemCount(hmenu);
+            for i in 0..root_count {
+                let sub = GetSubMenu(hmenu, i);
+                if sub.is_null() {
+                    continue;
+                }
+                let rid = GetMenuItemID(hmenu, i);
+                if !verb_of(rid).eq_ignore_ascii_case("new") {
+                    continue;
+                }
+                for j in 0..GetMenuItemCount(sub) {
+                    if GetMenuItemID(sub, j) == id {
+                        in_new_submenu = true;
+                    }
+                }
+            }
+            log(&format!("context menu verb='{verb}' in_new_submenu={in_new_submenu}"));
+            if verb.eq_ignore_ascii_case("new") || in_new_submenu {
+                s.pending_new_rename = true;
+                s.status_tries = 0;
+                SetTimer(s.hwnd, 77, 200, None);
             }
         }
         DestroyMenu(hmenu);
