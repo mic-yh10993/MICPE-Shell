@@ -725,10 +725,8 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     // view background before items draw over it.
                     let s = &*(refdata as *const State);
                     let lv = *(lp as *const HWND);
-                    let hdc = *(lp as *const u8).add(32) as *const HDC;
-                    let hdc = *hdc;
-                    let rc = *(lp as *const u8).add(40) as *const RECT;
-                    let rc = *rc;
+                    let hdc = *((lp as *const u8).add(32) as *const HDC);
+                    let rc = *((lp as *const u8).add(40) as *const RECT);
                     let colw = SendMessageW(lv, 0x101D, 0, 0) as i32; // LVM_GETCOLUMNWIDTH
                     if colw > 0 && !hdc.is_null() {
                         let brush = CreateSolidBrush(s.theme.view_bg);
