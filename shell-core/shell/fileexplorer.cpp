@@ -412,7 +412,8 @@ void FileExplorerWindow::UpdateChrome()
         SetWindowText(_hwnd, title.c_str());
     if (_hAddress) {
         String addr = MicpePidlName(_pidl, SIGDN_DESKTOPABSOLUTEPARSING);
-        if (addr.empty())
+        // namespace roots parse as ::{CLSID}; show the friendly name there
+        if (addr.empty() || addr.compare(0, 3, TEXT("::{")) == 0)
             addr = title;
         SetWindowText(_hAddress, addr.c_str());
     }
