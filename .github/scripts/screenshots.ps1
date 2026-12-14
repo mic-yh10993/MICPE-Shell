@@ -392,6 +392,7 @@ public static class U32B {
     IntPtr ritem = RemoteAlloc(proc, Marshal.SizeOf(typeof(LVITEMW)));
     try {
       var item = new LVITEMW();
+      item.mask = 0x0001; // LVIF_TEXT
       item.iItem = idx; item.iSubItem = 0; item.pszText = rbuf; item.cchTextMax = 256;
       RemoteWrite(proc, ritem, StructBytes(item));
       SendMessage(lv, 0x1073, (IntPtr)idx, ritem);
@@ -440,6 +441,16 @@ public static class U32B {
   function Keys($k) {
     [System.Windows.Forms.SendKeys]::SendWait($k)
     Start-Sleep -Milliseconds 500
+  }
+  function WaitEditControl($lv, $desc) {
+    $deadline = (Get-Date).AddSeconds(6)
+    while ((Get-Date) -lt $deadline) {
+      $ed = [U32B]::SendMessage($lv, 0x1018, [IntPtr]::Zero, [IntPtr]::Zero) # LVM_GETEDITCONTROL
+      if ($ed -ne [IntPtr]::Zero) { return }
+      Start-Sleep -Milliseconds 200
+    }
+    Log "FAIL: $desc (no rename edit control)"
+    throw "acceptance failed: $desc"
   }
   function WaitTitle($hwnd, $part, $desc) {
     $deadline = (Get-Date).AddSeconds(10)
@@ -501,7 +512,7 @@ public static class U32C {
   CaptureScreen 'explorer-menu-screen.png'
   if (Test-Path $openLog) { Log '--- open log after New click ---'; Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }
   ClickClient $rw 80 136
-  Start-Sleep -Seconds 1
+  WaitEditControl $rwLv 'new folder rename edit appears'
   Keys 'gate-folder{ENTER}'
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'gate-folder')) 'command bar New Folder creates folder on disk'
@@ -518,6 +529,7 @@ public static class U32C {
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
   Keys '{F2}'
+  WaitEditControl $rwLv 'F2 rename edit appears'
   Keys 'gate-renamed{ENTER}'
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'gate-renamed')) 'F2 rename renames on disk'
