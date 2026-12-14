@@ -58,7 +58,10 @@ jobs:
           # v0.5.1: no user-visible WinRust branding may return. String
           # literals containing WinRust fail the build; the two pre-rename
           # registry migration constants are the only exception.
-          $hits = Get-ChildItem -Recurse -Filter *.rs | Select-String -Pattern '"[^"]*WinRust' |
+          # -CaseSensitive: the gate targets the brand spelling "WinRust"
+          # in literals, not the winrust_common crate name or lowercase
+          # test strings / uppercase env-var names.
+          $hits = Get-ChildItem -Recurse -Filter *.rs | Select-String -Pattern '"[^"]*WinRust' -CaseSensitive |
             Where-Object { $_.Line -notmatch 'SVC_OFF_OLD|NIGHT_OLD|pre-rename' }
           if ($hits) {
             $hits | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
