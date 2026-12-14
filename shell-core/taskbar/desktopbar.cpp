@@ -28,6 +28,8 @@
 
 
 #include <precomp.h>
+#include <uxtheme.h>
+#pragma comment(lib, "uxtheme.lib")
 
 #include "../resource.h"
 
