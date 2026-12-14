@@ -27,6 +27,11 @@
 // Credits: Thanks to Leon Finker for his explorer cabinet window example
 //
 
+// MICPE-Shell v0.5.1: include guard (this header is now included from
+// both desktop.h and shell/fileexplorer.h).
+#ifndef _INCLUDE_SHELLBROWSERIMPL_H
+#define _INCLUDE_SHELLBROWSERIMPL_H
+
 #include "servprov.h"   // for IServiceProvider
 #include "docobj.h"     // for IOleCommandTarget
 
@@ -96,3 +101,5 @@ protected:
 #ifndef WM_GETISHELLBROWSER
 #define WM_GETISHELLBROWSER (WM_USER+7)
 #endif
+
+#endif // _INCLUDE_SHELLBROWSERIMPL_H
