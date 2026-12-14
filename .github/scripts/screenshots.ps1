@@ -666,6 +666,11 @@ public static class U32C {
   if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, 'Copy') }
   if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, '(2)') }
   $c = [U32B]::LvItemCenter($rwLv, $idx)
+  # left-click first: a real right-click selects the item alone on
+  # button-down; the posted WM_CONTEXTMENU bypasses that, and the
+  # paste left both files selected
+  [U32]::ClickAt($c[0], $c[1])
+  Start-Sleep -Milliseconds 500
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on copy'
   MenuChar $cm 'd'
