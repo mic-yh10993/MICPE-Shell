@@ -603,6 +603,55 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
     }
 }
 
+fn on_timer77(s: &mut State, hwnd: HWND) {
+    unsafe {
+        s.status_tries += 1;
+        let mut count = -1;
+        if let Some(fv) = commands::folder_view2(s) {
+            count = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
+        }
+        log(&format!("timer77 tick tries={} count={count} pending={:?}", s.status_tries, s.pending_rename));
+        if !s.probed800 && (count > 0 || s.status_tries >= 6) {
+            s.probed800 = true;
+            log(&format!("timer800 itemcount={count} tries={}", s.status_tries));
+            if !s.h_listview.is_null() {
+                let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
+                let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
+                let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
+                log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
+                if hdr != 0 {
+                    let hc = SendMessageW(hdr as HWND, 0x1200, 0, 0); // HDM_GETITEMCOUNT
+                    log(&format!("timer800 headercount={hc}"));
+                }
+                if n > 0 {
+                    let mut buf = [0u16; 128];
+                    let mut item: LVITEMW = std::mem::zeroed();
+                    item.mask = LVIF_TEXT;
+                    item.iItem = 0;
+                    item.pszText = buf.as_mut_ptr();
+                    item.cchTextMax = 128;
+                    let got = SendMessageW(s.h_listview, LVM_GETITEMTEXTW, 0, &mut item as *mut _ as LPARAM);
+                    let txt = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+                    let mut rc: RECT = std::mem::zeroed();
+                    rc.left = LVIR_BOUNDS as i32;
+                    let okr = SendMessageW(s.h_listview, LVM_GETITEMRECT, 0, &mut rc as *mut _ as LPARAM);
+                    log(&format!("timer800 item0 got={got} text='{txt}' rectok={okr} rect={},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+                }
+            }
+        }
+        if let Some(leaf) = s.pending_rename.clone() {
+            if commands::select_and_edit(s, &leaf) {
+                s.pending_rename = None;
+            }
+        }
+        commands::update_status(s);
+        commands::update_command_states(s);
+        if (count > 0 && s.pending_rename.is_none()) || s.status_tries >= 30 {
+            KillTimer(hwnd, 77);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // window procedure
 // ---------------------------------------------------------------------------
@@ -617,7 +666,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
-            log(&format!("wndproc entry msg=0x{msg:04X} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
+            log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
         }
         let sp = state_of(hwnd);
         if sp.is_null() {
@@ -648,6 +697,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             log("WM_DESTROY received (pre-match)");
             browser::destroy_view(s);
             PostQuitMessage(0);
+            return 0;
+        }
+        if msg == WM_TIMER {
+            // Pre-match like LBUTTON/CLOSE: the match WM_TIMER arm was
+            // observed never to execute in CI (108 timer entries, no arm
+            // logs, timer never killed), so the status/pending-rename
+            // retry runs here where execution is proven.
+            log(&format!("TIMER pre-match wp={wp} tries={} pending={:?}", s.status_tries, s.pending_rename));
+            if wp == 77 {
+                on_timer77(s, hwnd);
+            }
             return 0;
         }
         if msg == WM_LBUTTONDOWN {
@@ -819,51 +879,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_TIMER => {
-                if wp == 77 {
-                    s.status_tries += 1;
-                    let mut count = -1;
-                    if let Some(fv) = commands::folder_view2(s) {
-                        count = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
-                    }
-                    if !s.probed800 && (count > 0 || s.status_tries >= 6) {
-                        s.probed800 = true;
-                        log(&format!("timer800 itemcount={count} tries={}", s.status_tries));
-                        if !s.h_listview.is_null() {
-                            let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
-                            let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
-                            let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
-                            log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
-                            if hdr != 0 {
-                                let hc = SendMessageW(hdr as HWND, 0x1200, 0, 0); // HDM_GETITEMCOUNT
-                                log(&format!("timer800 headercount={hc}"));
-                            }
-                            if n > 0 {
-                                let mut buf = [0u16; 128];
-                                let mut item: LVITEMW = std::mem::zeroed();
-                                item.mask = LVIF_TEXT;
-                                item.iItem = 0;
-                                item.pszText = buf.as_mut_ptr();
-                                item.cchTextMax = 128;
-                                let got = SendMessageW(s.h_listview, LVM_GETITEMTEXTW, 0, &mut item as *mut _ as LPARAM);
-                                let txt = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
-                                let mut rc: RECT = std::mem::zeroed();
-                                rc.left = LVIR_BOUNDS as i32;
-                                let okr = SendMessageW(s.h_listview, LVM_GETITEMRECT, 0, &mut rc as *mut _ as LPARAM);
-                                log(&format!("timer800 item0 got={got} text='{txt}' rectok={okr} rect={},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
-                            }
-                        }
-                    }
-                    if let Some(leaf) = s.pending_rename.clone() {
-                        if commands::select_and_edit(s, &leaf) {
-                            s.pending_rename = None;
-                        }
-                    }
-                    commands::update_status(s);
-                    commands::update_command_states(s);
-                    if (count > 0 && s.pending_rename.is_none()) || s.status_tries >= 12 {
-                        KillTimer(hwnd, 77);
-                    }
-                }
+                if wp == 77 { on_timer77(s, hwnd); }
                 0
             }
             WM_CLOSE => {
@@ -879,7 +895,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             _ => {
-                if msg == 0x0201 || msg == 0x0202 {
+                if msg == 0x0201 || msg == 0x0202 || msg == 0x0113 {
                     log(&format!("default arm hit msg=0x{msg:04X} WM_LBUTTONDOWN const=0x{:04X}", WM_LBUTTONDOWN));
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
