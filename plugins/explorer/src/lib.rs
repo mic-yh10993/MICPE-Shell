@@ -807,7 +807,7 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             // returns 0); drive the rename ourselves like new_folder does.
             let verb_of = |mid: u32| -> String {
                 let mut vbuf = [0u16; 64];
-                if mid == 0 {
+                if mid == 0 || mid == u32::MAX {
                     return String::new();
                 }
                 let vr = pcm.GetCommandString((mid - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
@@ -827,7 +827,13 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                 if sub.is_null() {
                     continue;
                 }
-                let rid = GetMenuItemID(hmenu, i);
+                // GetMenuItemID returns -1 for submenu items; the real
+                // id lives in MENUITEMINFO.wID
+                let mut mii: MENUITEMINFOW = std::mem::zeroed();
+                mii.cbSize = std::mem::size_of::<MENUITEMINFOW>() as u32;
+                mii.fMask = MIIM_ID;
+                GetMenuItemInfoW(hmenu, i as u32, 1, &mut mii);
+                let rid = mii.wID;
                 if !verb_of(rid).eq_ignore_ascii_case("new") {
                     continue;
                 }
