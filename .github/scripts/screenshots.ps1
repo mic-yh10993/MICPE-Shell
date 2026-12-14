@@ -669,6 +669,12 @@ public static class U32C {
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on copy'
   MenuChar $cm 'd'
+  Start-Sleep -Seconds 2
+  CaptureScreen 'context-menu-delete.png'
+  Log "delete gate: hello files = $((@(Get-ChildItem $testDir -Filter 'hello*') | ForEach-Object { $_.Name }) -join ', ')"
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    Log "delete gate: dialog hwnd=$h pid=$([U32]::PidOf($h)) title='$([U32]::TitleOf($h))'"
+  }
   # the shell delete confirmation can lag; keep answering it while
   # polling for the file to disappear
   $deadline = (Get-Date).AddSeconds(20)
