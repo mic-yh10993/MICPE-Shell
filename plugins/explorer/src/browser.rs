@@ -177,6 +177,7 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
         Ok(())
     }
     fn IncludeObject(&self, _ppshv: Ref<IShellView>, pidl: *const WITEMIDLIST) -> Result<()> {
+        log("IncludeObject called");
         // Search filtering runs through IncludeObject (the documented
         // ICommDlgBrowser hook DefView honours during enumeration);
         // IFolderFilterSite is not guaranteed on a bare DefView.
@@ -323,6 +324,27 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
                 return e.code().0;
             }
         };
+        {
+            // diagnostic: enumerate the bound folder directly
+            let mut en: Option<windows::Win32::UI::Shell::IEnumIDList> = None;
+            let hr = folder.EnumObjects(WHWND(s.hwnd as *mut c_void), 0xE0, &mut en);
+            if hr.is_ok() {
+                let mut n = 0;
+                if let Some(en) = en {
+                    loop {
+                        let mut items: [*mut WITEMIDLIST; 1] = [null_mut()];
+                        let hr = en.Next(&mut items, None);
+                        if hr.is_err() || items[0].is_null() { break; }
+                        n += 1;
+                        windows::Win32::System::Com::CoTaskMemFree(Some(items[0] as *const c_void));
+                        if n > 1000 { break; }
+                    }
+                }
+                log(&format!("direct EnumObjects count={n}"));
+            } else {
+                log(&format!("direct EnumObjects failed hr=0x{:08X}", hr.0 as u32));
+            }
+        }
         let is_pc = target.is_my_computer();
         let fs = FOLDERSETTINGS {
             ViewMode: if is_pc { 6 } else { s.view_mode as u32 }, // FVM_TILE / stored mode
@@ -357,7 +379,10 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         if !s.h_search_edit.is_null() {
             SetWindowTextW(s.h_search_edit, wide("").as_ptr());
         }
+        ShowWindow(s.view_hwnd, SW_SHOW);
+        log(&format!("view visible={} lv visible={}", IsWindowVisible(s.view_hwnd), IsWindowVisible(s.h_listview)));
         chrome::attach_listview(s);
+        log(&format!("after attach lv visible={}", IsWindowVisible(s.h_listview)));
         if !s.h_listview.is_null() {
             let n = SendMessageW(s.h_listview, 0x1004, 0, 0); // LVM_GETITEMCOUNT
             log(&format!("listview itemcount={n}"));
