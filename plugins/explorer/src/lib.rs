@@ -713,7 +713,10 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
         let r = DefSubclassProc(hwnd, msg, wp, lp);
         if msg == WM_NOTIFY && lp != 0 {
             let code = *(lp as *const i32).add(4); // NMHDR.code (after hwndFrom+idFrom on 64-bit: offset 16)
-            if code == -12 {
+            // only the listview's custom draw carries clrText/clrTextBk;
+            // the header's NM_CUSTOMDRAW struct ends at NMCUSTOMDRAW
+            let from_lv = *(lp as *const HWND) == (*(refdata as *const State)).h_listview;
+            if code == -12 && from_lv {
                 // NMLVCUSTOMDRAW: clrText/clrTextBk follow NMCUSTOMDRAW (80 bytes on 64-bit)
                 let stage = *(lp as *const u32).add(6); // dwDrawStage at offset 24
                 if stage == 1 {
