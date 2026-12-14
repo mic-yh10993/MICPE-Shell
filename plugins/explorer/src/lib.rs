@@ -744,6 +744,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             s.invalidate();
             return 0;
         }
+        if msg == WM_COMMAND {
+            let id = (wp & 0xFFFF) as usize;
+            let code = ((wp >> 16) & 0xFFFF) as u32;
+            if id == IDC_SEARCH && code == EN_CHANGE {
+                let mut buf = [0u16; 256];
+                GetWindowTextW(s.h_search_edit, buf.as_mut_ptr(), 256);
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+                s.search_text = String::from_utf16_lossy(&buf[..len]);
+                log(&format!("search EN_CHANGE text='{}'", s.search_text));
+                commands::apply_search_filter(s);
+            }
+            return 0;
+        }
         if msg == WM_LBUTTONDOWN {
             log("LBUTTONDOWN pre-match handler");
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
