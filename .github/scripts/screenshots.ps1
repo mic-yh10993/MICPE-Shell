@@ -331,6 +331,9 @@ try {
   Start-Sleep -Milliseconds 1200
   if (Test-Path $openLog) { Log '--- open log after explorer capture ---'; Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $closeDeadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $closeDeadline -and [U32]::IsWindow($fw)) { Start-Sleep -Milliseconds 250 }
+  Log "first file window closed: $(-not [U32]::IsWindow($fw))"
   Start-Sleep -Seconds 1
 
 
@@ -450,6 +453,7 @@ public static class U32B {
       Start-Sleep -Milliseconds 200
     }
     Log "FAIL: $desc (no rename edit control)"
+    if (Test-Path $openLog) { Log '--- open log tail ---'; Get-Content $openLog -Tail 60 | ForEach-Object { Log $_ } }
     throw "acceptance failed: $desc"
   }
   function WaitTitle($hwnd, $part, $desc) {

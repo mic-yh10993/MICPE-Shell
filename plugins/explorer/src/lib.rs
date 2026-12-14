@@ -855,10 +855,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_CLOSE => {
-                DestroyWindow(hwnd);
+                log("WM_CLOSE received");
+                let r = DestroyWindow(hwnd);
+                log(&format!("DestroyWindow ret={r}"));
                 0
             }
             WM_DESTROY => {
+                log("WM_DESTROY received");
                 browser::destroy_view(s);
                 PostQuitMessage(0);
                 0
