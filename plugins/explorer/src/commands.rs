@@ -151,7 +151,7 @@ pub fn selection_count(s: &State) -> i32 {
 }
 
 /// Absolute PIDLs of the selection (caller owns them).
-fn selection_pidls(s: &State) -> Vec<Pidl> {
+pub fn selection_pidls(s: &State) -> Vec<Pidl> {
     let mut out = Vec::new();
     if let Some(fv) = folder_view2(s) {
         unsafe {

@@ -562,6 +562,54 @@ public static class U32C {
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
   Assert ($copies.Count -eq 1) 'command bar Delete removes file'
 
+  # Win11 context menu: right-click file -> Copy, background -> Paste, copy -> Delete
+  function RightClickLv($lv, $sx, $sy) {
+    $lp2 = [IntPtr](($sy -shl 16) -bor ($sx -band 0xFFFF))
+    [U32]::PostMessage($lv, 0x007B, $lv, $lp2) | Out-Null
+    return (WaitWindow 'Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') })
+  }
+  $idx = [U32B]::LvFind($rwLv, 'hello')
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  $cm = RightClickLv $rwLv $c[0] $c[1]
+  Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on file'
+  CaptureScreen 'context-menu.png'
+  Keys 'c'
+  Start-Sleep -Seconds 1
+  $cmGone = [U32]::FindByClass('MicpeContextMenu')
+  Assert ($cmGone -eq [IntPtr]::Zero) 'context menu Copy executes and closes'
+  $lvRect = New-Object U32B+RECT
+  [U32B]::GetWindowRect($rwLv, [ref]$lvRect) | Out-Null
+  $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
+  Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on background'
+  CaptureScreen 'context-menu-bg.png'
+  Keys 'p'
+  Start-Sleep -Seconds 1
+  $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  Assert ($copies.Count -eq 2) 'context menu Paste duplicates file'
+  $idx = [U32B]::LvFind($rwLv, '副本')
+  if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, 'Copy') }
+  if ($idx -lt 0) { $idx = [U32B]::LvFind($rwLv, '(2)') }
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  $cm = RightClickLv $rwLv $c[0] $c[1]
+  Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on copy'
+  Keys 'd'
+  ConfirmDeleteIfAsked $rwPid
+  Start-Sleep -Seconds 1
+  $copies = @(Get-ChildItem $testDir -Filter 'hello*')
+  Assert ($copies.Count -eq 1) 'context menu Delete removes file'
+  # background New submenu creates a folder
+  $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
+  Assert ($cm -ne [IntPtr]::Zero) 'background menu reopens for New submenu'
+  Keys 'w'
+  Start-Sleep -Milliseconds 800
+  Keys 'f'
+  WaitEditControl $rwLv 'context menu New Folder rename edit appears'
+  Keys '{ESC}'
+  Start-Sleep -Seconds 1
+  $newDirs = @(Get-ChildItem $testDir -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
+  Assert ($newDirs.Count -ge 1) 'context menu New > Folder creates folder'
+  foreach ($d in $newDirs) { Remove-Item $d.FullName -Force -Recurse }
+
   # navigation pane: Desktop, then Alt+D back to the test folder
   ClickClient $rw 120 178
   $deskOk = $false

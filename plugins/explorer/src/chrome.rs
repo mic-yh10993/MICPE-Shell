@@ -12,6 +12,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture, SetFocus, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
+use windows_sys::Win32::UI::Shell::SetWindowSubclass;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{browser, commands, wide, CmdBtn, State};
@@ -469,6 +470,12 @@ pub fn attach_listview(s: &mut State) {
             s.h_listview = found;
         }
         apply_listview_colors(s);
+        if !s.h_listview.is_null() {
+            // Win11 context menu: subclass the listview so right-clicks
+            // render our menu surface over the system IContextMenu
+            // chain (falls back to DefView's menu on any failure).
+            SetWindowSubclass(s.h_listview, Some(crate::lv_subclass_proc), 1, s as *mut State as usize);
+        }
     }
 }
 

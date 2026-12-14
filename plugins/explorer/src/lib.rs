@@ -14,6 +14,7 @@
 pub mod browser;
 pub mod chrome;
 pub mod commands;
+pub mod menu;
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStrExt;
@@ -30,7 +31,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
-use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVM_GETEDITCONTROL, LVM_GETITEMRECT, LVM_GETITEMTEXTW, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
+use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // ---------------------------------------------------------------------------
@@ -686,6 +687,115 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
         if (count > 0 && s.pending_rename.is_none()) || s.status_tries >= 30 {
             KillTimer(hwnd, 77);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Win11 context menu over the system IContextMenu chain
+// ---------------------------------------------------------------------------
+pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
+    unsafe {
+        if msg == WM_CONTEXTMENU {
+            let s = &mut *(refdata as *mut State);
+            if handle_context_menu(s, hwnd, lp) {
+                return 0;
+            }
+            log("context menu: falling back to DefView menu");
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+}
+
+fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
+    use windows::core::Interface as _;
+    unsafe {
+        let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        if pt.x == -1 && pt.y == -1 {
+            // keyboard invocation: anchor at the selected item or view center
+            let mut r: RECT = std::mem::zeroed();
+            r.left = LVIR_LABEL as i32;
+            let sel = SendMessageW(lv, LVM_GETNEXTITEM, -1isize as WPARAM, LVNI_SELECTED as LPARAM);
+            if sel >= 0 && SendMessageW(lv, LVM_GETITEMRECT, sel as WPARAM, &mut r as *mut _ as LPARAM) != 0 {
+                pt = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+                ClientToScreen(lv, &mut pt);
+            } else {
+                GetWindowRect(lv, &mut r);
+                pt = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+            }
+        }
+        // column header keeps DefView's own menu
+        let hdr = SendMessageW(lv, LVM_GETHEADER, 0, 0);
+        if hdr != 0 {
+            let mut hr2: RECT = std::mem::zeroed();
+            GetWindowRect(hdr as HWND, &mut hr2);
+            if pt.x >= hr2.left && pt.x < hr2.right && pt.y >= hr2.top && pt.y < hr2.bottom {
+                return false;
+            }
+        }
+        let Some(folder) = s.folder.clone() else { return false };
+        // hit test
+        let mut cpt = pt;
+        ScreenToClient(lv, &mut cpt);
+        let mut ht: LVHITTESTINFO = std::mem::zeroed();
+        ht.pt = cpt;
+        let hit = SendMessageW(lv, LVM_HITTEST, 0, &mut ht as *mut _ as LPARAM) as i32;
+        let pcm: windows::Win32::UI::Shell::IContextMenu = if hit >= 0 {
+            // right-click on an unselected item selects it alone (DefView behavior)
+            let st = SendMessageW(lv, LVM_GETITEMSTATE, hit as WPARAM, LVIS_SELECTED as LPARAM);
+            if st & LVIS_SELECTED as isize == 0 {
+                if let Some(fv) = commands::folder_view2(s) {
+                    let _ = fv.SelectItem(hit, (windows::Win32::UI::Shell::SVSI_SELECT.0 | windows::Win32::UI::Shell::SVSI_FOCUSED.0 | windows::Win32::UI::Shell::SVSI_ENSUREVISIBLE.0 | 0x00000004) as u32);
+                }
+            }
+            let sel = commands::selection_pidls(s);
+            if sel.is_empty() {
+                return false;
+            }
+            let rel: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = sel.iter().map(|p| ILFindLastID(p.as_ptr()) as *const _).collect();
+            match folder.GetUIObjectOf(WHWND(s.hwnd as *mut _), &rel, None) {
+                Ok(cm) => cm,
+                Err(e) => {
+                    log(&format!("context menu GetUIObjectOf failed hr=0x{:08X}", e.code().0 as u32));
+                    return false;
+                }
+            }
+        } else {
+            let Some(view) = s.view.clone() else { return false };
+            match view.GetItemObject::<windows::Win32::UI::Shell::IContextMenu>(windows::Win32::UI::Shell::SVGIO_BACKGROUND) {
+                Ok(cm) => cm,
+                Err(e) => {
+                    log(&format!("context menu background GetItemObject failed hr=0x{:08X}", e.code().0 as u32));
+                    return false;
+                }
+            }
+        };
+        let hmenu = CreatePopupMenu();
+        if hmenu.is_null() {
+            return false;
+        }
+        let shift = GetKeyState(VK_SHIFT as i32) & 0x8000u16 as i16 != 0;
+        let flags = windows::Win32::UI::Shell::CMF_NORMAL | windows::Win32::UI::Shell::CMF_EXPLORE | windows::Win32::UI::Shell::CMF_CANRENAME | if shift { windows::Win32::UI::Shell::CMF_EXTENDEDVERBS } else { 0 };
+        let qr = pcm.QueryContextMenu(windows::Win32::UI::WindowsAndMessaging::HMENU(hmenu as *mut _), 0, 1, 0x7FFF, flags);
+        if qr.is_err() {
+            log(&format!("context menu QueryContextMenu failed hr=0x{:08X}", qr.0 as u32));
+            DestroyMenu(hmenu);
+            return false;
+        }
+        let id = menu::track(s, hmenu, &pcm, pt);
+        if id >= 1 {
+            let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
+            ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
+            ici.fMask = 0x0000_4000 | 0x2000_0000; // CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE
+            ici.hwnd = WHWND(s.hwnd as *mut _);
+            ici.lpVerb = windows::core::PCSTR((id - 1) as usize as *const u8);
+            ici.lpVerbW = windows::core::PCWSTR((id - 1) as usize as *const u16);
+            ici.nShow = SW_SHOWNORMAL as i32;
+            ici.ptInvoke = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
+            let r = pcm.InvokeCommand(&ici as *const _ as *const _);
+            log(&format!("context menu invoke id={id} hr={:?}", r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
+        }
+        DestroyMenu(hmenu);
+        true
     }
 }
 
