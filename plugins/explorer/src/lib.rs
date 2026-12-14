@@ -288,6 +288,10 @@ pub struct State {
     pub pending_rename: Option<String>,
     pub status_tries: i32,
     pub probed800: bool,
+    // Directory watcher stop flag (ReadDirectoryChangesW thread). Shell
+    // change-notify registration returned 0 in CI, so item freshness
+    // (rename labels etc.) is guaranteed by our own watcher instead.
+    pub watch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl State {
@@ -452,6 +456,7 @@ pub fn run() {
             pending_rename: None,
             status_tries: 0,
             probed800: false,
+            watch_stop: None,
         });
         let state_ptr = Box::into_raw(state);
 

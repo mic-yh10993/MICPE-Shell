@@ -394,6 +394,7 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
             commands::set_sort(s, s.sort_field, s.sort_asc, false);
         }
         register_notify(s);
+        start_watcher(s);
         commands::update_title(s);
         commands::rebuild_crumbs(s);
         commands::sync_nav_selection(s);
@@ -483,6 +484,87 @@ pub fn unregister_notify(s: &mut State) {
             s.notify_reg_drives = 0;
         }
     }
+    stop_watcher(s);
+}
+
+// ---------------------------------------------------------------------------
+// directory watcher (ReadDirectoryChangesW)
+//
+// SHChangeNotifyRegister returned 0 in CI (both NewDelivery and
+// old-style), and DefView's rename label stayed stale without shell
+// notifications. Our own watcher guarantees item freshness: any change
+// in the current folder posts WM_FE_SHELLNOTIFY (event in lParam,
+// old-style) and on_shell_notify refreshes the view. kernel32 only,
+// so it also works in the minimal PE.
+// ---------------------------------------------------------------------------
+pub fn stop_watcher(s: &mut State) {
+    if let Some(stop) = s.watch_stop.take() {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn start_watcher(s: &mut State) {
+    stop_watcher(s);
+    let Some(p) = &s.pidl else { return };
+    let dir = p.file_path();
+    if dir.is_empty() || !std::path::Path::new(&dir).is_dir() {
+        return;
+    }
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.watch_stop = Some(stop.clone());
+    let hwnd_bits = s.hwnd as usize;
+    std::thread::spawn(move || unsafe {
+        use windows_sys::Win32::Storage::FileSystem::*;
+        use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
+        use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        let wide_dir: Vec<u16> = dir.encode_utf16().chain(std::iter::once(0)).collect();
+        let hdir = CreateFileW(
+            wide_dir.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
+            null_mut(),
+        );
+        if hdir == INVALID_HANDLE_VALUE || hdir.is_null() {
+            log(&format!("watcher CreateFile failed dir={dir}"));
+            return;
+        }
+        let ev = CreateEventW(null_mut(), 1, 0, null_mut());
+        if ev.is_null() {
+            CloseHandle(hdir);
+            return;
+        }
+        log(&format!("watcher started dir={dir}"));
+        let mut buf = vec![0u8; 8192];
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION;
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut ov: OVERLAPPED = std::mem::zeroed();
+            ov.hEvent = ev;
+            let mut bytes: u32 = 0;
+            let ok = ReadDirectoryChangesW(hdir, buf.as_mut_ptr() as *mut _, buf.len() as u32, 0, filter, &mut bytes, &mut ov, None);
+            if ok == 0 {
+                break;
+            }
+            // Wait in slices so the stop flag is honored promptly.
+            let mut signaled = false;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let w = WaitForSingleObject(ev, 400);
+                if w == 0 {
+                    signaled = true;
+                    break;
+                }
+            }
+            if signaled {
+                PostMessageW(hwnd_bits as HWND, crate::WM_FE_SHELLNOTIFY, 0, SHCNE_UPDATEDIR as isize);
+            }
+        }
+        CancelIoEx(hdir, null_mut());
+        CloseHandle(ev);
+        CloseHandle(hdir);
+        log("watcher stopped");
+    });
 }
 
 pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM, lp: windows_sys::Win32::Foundation::LPARAM) {
