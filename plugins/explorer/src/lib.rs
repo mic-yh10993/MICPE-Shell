@@ -500,6 +500,7 @@ pub fn run() {
             log(&format!("after show title='{}'", String::from_utf16_lossy(&buf[..n.max(0) as usize])));
         }
         s.signal_ready();
+        SetTimer(hwnd, 77, 800, None);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -743,6 +744,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_FE_SHELLNOTIFY => {
                 browser::on_shell_notify(s, wp, lp);
+                0
+            }
+            WM_TIMER => {
+                if wp == 77 {
+                    KillTimer(hwnd, 77);
+                    if let Some(fv) = commands::folder_view2(s) {
+                        let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
+                        log(&format!("timer800 itemcount={n}"));
+                    }
+                    if !s.h_listview.is_null() {
+                        let n = SendMessageW(s.h_listview, 0x1004, 0, 0);
+                        let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
+                        let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
+                        log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
+                    }
+                    commands::update_status(s);
+                }
                 0
             }
             WM_CLOSE => {

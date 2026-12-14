@@ -101,7 +101,14 @@ pub fn apply_view_mode(s: &State) {
     if let Some(fv) = folder_view2(s) {
         let is_pc = s.pidl.as_ref().map(|p| p.is_my_computer()).unwrap_or(false);
         let mode = if is_pc { 6 } else { s.view_mode }; // FVM_TILE for This PC
-        unsafe { let _ = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), s.view_icon_size); }
+        unsafe {
+            let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), s.view_icon_size);
+            crate::log(&format!("SetViewModeAndIconSize mode={mode} size={} hr={:?}", s.view_icon_size, r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
+            let mut cur = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
+            let mut sz = 0;
+            let _ = fv.GetViewModeAndIconSize(&mut cur, &mut sz);
+            crate::log(&format!("current viewmode={} iconsize={sz}", cur.0));
+        }
     }
 }
 
