@@ -629,6 +629,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             log(&format!("wndproc text msg=0x{msg:04X} wp={wp} -> {r}"));
             return r;
         }
+        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
+            log(&format!("pre-match msg=0x{msg:04X} stylemsg=0x{:04X}", winrust_common::style::msg()));
+        }
         if msg == winrust_common::style::msg() {
             s.theme = load_theme();
             chrome::apply_listview_colors(s);
@@ -703,6 +706,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_LBUTTONDOWN => {
+                log("LBUTTONDOWN arm entered");
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let (zone, sub) = chrome::hit_test(s, pt);
                 log(&format!("LBUTTONDOWN pt={} ,{} zone={zone} sub={sub}", pt.x, pt.y));
