@@ -300,10 +300,22 @@ try {
   $deskPath = [Environment]::GetFolderPath('Desktop')
   $deskNew = @(Get-ChildItem $deskPath -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
   Assert ($deskNew.Count -ge 1) 'desktop menu New > Folder creates folder'
-  # click empty desktop: cancels the rename edit and clears the
-  # selection (a selected item would make the next menu an item menu)
-  [U32]::ClickAt(600, 300)
+  # cancel the rename edit and clear the selection: with a selection
+  # present the desktop shows the item menu instead of the background
+  # menu (DoContextMenu keys off SVGIO_SELECTION)
+  [U32]::PostMessage($lv0, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+  [U32]::ClickAt(900, 200)
   Start-Sleep -Milliseconds 700
+  $sel = [U32]::SendMessage($lv0, 0x1032, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  Log "desktop selection count after clear: $sel"
+  if ($sel -gt 0) {
+    [U32]::ClickAt(900, 200)
+    Start-Sleep -Milliseconds 700
+    $sel = [U32]::SendMessage($lv0, 0x1032, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+    Log "desktop selection count after second clear: $sel"
+  }
+  Assert ($sel -eq 0) 'desktop selection cleared before background menu'
   foreach ($d in $deskNew) { Remove-Item $d.FullName -Force -Recurse -ErrorAction SilentlyContinue }
   Start-Sleep -Milliseconds 700
   # Personalize entry (last item) opens Settings
