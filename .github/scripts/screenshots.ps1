@@ -273,11 +273,20 @@ try {
   # prune + existence-checked seeding). 此电脑 is a PIDL link and may
   # report an empty file target; the others must name a real file.
   $wsh = New-Object -ComObject WScript.Shell
+  $shellApp = New-Object -ComObject Shell.Application
   foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk','此电脑.lnk')) {
     $path = Join-Path $startRoot $lnk
     if (-not (Test-Path $path)) { $path = Join-Path $programs $lnk }
     $target = $wsh.CreateShortcut($path).TargetPath
-    Log "seeded link $lnk -> '$target'"
+    if (-not $target) {
+      # PIDL-style links report no WScript target; resolve via the shell
+      $item = $shellApp.NameSpace((Split-Path $path)).ParseName((Split-Path $path -Leaf))
+      if ($item -and $item.GetLink) {
+        $target = $item.GetLink.Path
+        if (-not $target -and $item.GetLink.Target) { $target = $item.GetLink.Target.Path }
+      }
+    }
+    Log "seeded link $lnk -> '$target' (link file $((Get-Item $path).Length) bytes)"
     if ($lnk -ne '此电脑.lnk') {
       Assert ($target -and (Test-Path $target)) "seeded link target exists: $lnk"
     }
