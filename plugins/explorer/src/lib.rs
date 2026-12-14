@@ -616,6 +616,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             create_controls(s);
             return 0;
         }
+        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
+            log(&format!("wndproc entry msg=0x{msg:04X} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
+        }
         let sp = state_of(hwnd);
         if sp.is_null() {
             return DefWindowProcW(hwnd, msg, wp, lp);
