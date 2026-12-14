@@ -523,6 +523,7 @@ pub fn run() {
 /// Frame keys first, then the shell view's own accelerators (Ctrl+C/X/V,
 /// F2, Delete, Enter...), matching the base host window's order.
 fn pretranslate(s: &mut State, msg: &MSG) -> bool {
+    use windows::core::Interface as _;
     unsafe {
         // only for messages aimed at our window tree
         let mut h = msg.hwnd;
@@ -535,17 +536,24 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
         if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
             if handle_frame_key(s, msg) { return true; }
         }
-        if let Some(view) = &s.view {
-            let wmsg = windows::Win32::UI::WindowsAndMessaging::MSG {
-                hwnd: WHWND(msg.hwnd as *mut _),
-                message: msg.message,
-                wParam: windows::Win32::Foundation::WPARAM(msg.wParam),
-                lParam: windows::Win32::Foundation::LPARAM(msg.lParam),
-                time: msg.time,
-                pt: windows::Win32::Foundation::POINT { x: msg.pt.x, y: msg.pt.y },
-            };
-            if view.TranslateAccelerator(&wmsg).is_ok() {
-                return true;
+        // Only key messages go to the view's accelerator translation,
+        // and only an exact S_OK consumes the message: S_FALSE (not
+        // translated) is a success HRESULT, so a Result::is_ok check
+        // would swallow every queued message (paint, timer, clicks).
+        if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
+            if let Some(view) = &s.view {
+                let mut wmsg = windows::Win32::UI::WindowsAndMessaging::MSG {
+                    hwnd: WHWND(msg.hwnd as *mut _),
+                    message: msg.message,
+                    wParam: windows::Win32::Foundation::WPARAM(msg.wParam),
+                    lParam: windows::Win32::Foundation::LPARAM(msg.lParam),
+                    time: msg.time,
+                    pt: windows::Win32::Foundation::POINT { x: msg.pt.x, y: msg.pt.y },
+                };
+                let hr = (view.vtable().TranslateAccelerator)(view.as_raw(), &mut wmsg);
+                if hr.0 == 0 {
+                    return true;
+                }
             }
         }
         false
