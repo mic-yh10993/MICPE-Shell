@@ -4,6 +4,7 @@
 #include <precomp.h>
 #include "win11menu.h"
 #include "../jconfig/jcfg.h"
+#pragma comment(lib, "msimg32.lib")
 #include <vector>
 #include <string>
 
@@ -498,22 +499,6 @@ void MoveHover(MenuState *s, int delta) {
     }
 }
 
-MenuState *g_hookRoot = NULL;
-
-LRESULT CALLBACK MenuMouseHook(int code, WPARAM wp, LPARAM lp) {
-    if (code == HC_ACTION && g_hookRoot &&
-        (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
-        const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lp;
-        // PointInChain is defined below; resolved at link time in this TU
-        extern bool MicpeMenuPointInChain(HWND, POINT);
-        if (!MicpeMenuPointInChain(g_hookRoot->root, ms->pt)) {
-            CloseChain(g_hookRoot, 0);
-            return 1; // swallow the cancelling click, like TrackPopupMenu
-        }
-    }
-    return CallNextHookEx(NULL, code, wp, lp);
-}
-
 bool MicpeMenuPointInChain(HWND root, POINT pt) {
     HWND cur = root;
     while (cur) {
@@ -527,6 +512,20 @@ bool MicpeMenuPointInChain(HWND root, POINT pt) {
         cur = s->child;
     }
     return false;
+}
+
+MenuState *g_hookRoot = NULL;
+
+LRESULT CALLBACK MenuMouseHook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && g_hookRoot &&
+        (wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN)) {
+        const MSLLHOOKSTRUCT *ms = (const MSLLHOOKSTRUCT *)lp;
+        if (!MicpeMenuPointInChain(g_hookRoot->root, ms->pt)) {
+            CloseChain(g_hookRoot, 0);
+            return 1; // swallow the cancelling click, like TrackPopupMenu
+        }
+    }
+    return CallNextHookEx(NULL, code, wp, lp);
 }
 
 LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
