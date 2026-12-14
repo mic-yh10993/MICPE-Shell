@@ -446,7 +446,11 @@ pub fn run() {
         });
         let state_ptr = Box::into_raw(state);
 
-        let style = WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+        // WS_CAPTION stays set even though WM_NCCALCSIZE returns 0 (no
+        // system caption is drawn): without it, cross-process
+        // GetWindowText returns an empty string by design, which would
+        // hide the folder name from taskbar/Alt-Tab/test harnesses.
+        let style = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW, class.as_ptr(), wide("文件资源管理器").as_ptr(), style,
             CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700, null_mut(), null_mut(), inst, state_ptr as *const _,
