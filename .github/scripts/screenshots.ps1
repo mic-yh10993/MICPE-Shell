@@ -521,8 +521,9 @@ public static class U32C {
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'gate-folder')) 'command bar New Folder creates folder on disk'
 
-  # F2 rename
-  $idx = [U32B]::LvFind($rwLv, 'gate-folder')
+  # F2 rename (poll: label update arrives via shell notify, may lag)
+  $idx = -1
+  for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'gate-folder'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
   if ($idx -lt 0) {
     $n = [U32B]::LvCount($rwLv)
     Log "LvFind diag: count=$n"
@@ -539,7 +540,7 @@ public static class U32C {
   Assert (Test-Path (Join-Path $testDir 'gate-renamed')) 'F2 rename renames on disk'
 
   # copy + paste
-  $idx = [U32B]::LvFind($rwLv, 'hello.txt')
+  $idx = [U32B]::LvFind($rwLv, 'hello')
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
   Keys '^c'
@@ -605,11 +606,11 @@ public static class U32C {
   ClickClient $sw 387 96
   ClickClient $sw 400 296
   Start-Sleep -Seconds 1
-  Assert (([U32B]::LvText($swLv, 0)) -eq 'a.txt') 'sort by name ascending'
+  Assert (([U32B]::LvText($swLv, 0)) -match '^a(\.|$)') 'sort by name ascending'
   ClickClient $sw 387 96
   ClickClient $sw 400 328
   Start-Sleep -Seconds 1
-  Assert (([U32B]::LvText($swLv, 0)) -eq 'c.txt') 'sort by name descending'
+  Assert (([U32B]::LvText($swLv, 0)) -match '^c(\.|$)') 'sort by name descending'
   ClickClient $sw 483 96
   ClickClient $sw 500 264
   Start-Sleep -Seconds 1

@@ -477,9 +477,22 @@ pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM
             SHChangeNotification_Unlock(wp as HANDLE);
         }
         let drive_events = (SHCNE_DRIVEADD as i32 | SHCNE_DRIVEREMOVED as i32 | SHCNE_MEDIAINSERTED as i32 | SHCNE_MEDIAREMOVED as i32);
+        log(&format!("shell notify event=0x{:08X}", event as u32));
         if event & drive_events != 0 {
             commands::rebuild_nav(s);
             chrome::layout(s);
+        }
+        // Item-level changes (rename/create/delete/update): refresh the
+        // view so labels never go stale even if DefView's own notify
+        // handling lags. Skip while a label edit is open (Refresh would
+        // cancel it); the rename event fires after commit, so this is
+        // just belt-and-braces.
+        let item_events = (SHCNE_RENAMEFOLDER as i32 | SHCNE_RENAMEITEM as i32 | SHCNE_MKDIR as i32 | SHCNE_RMDIR as i32 | SHCNE_CREATE as i32 | SHCNE_DELETE as i32 | SHCNE_UPDATEITEM as i32 | SHCNE_UPDATEDIR as i32);
+        if event & item_events != 0 {
+            let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
+            if !editing {
+                if let Some(v) = &s.view { let _ = v.Refresh(); }
+            }
         }
         commands::update_status(s);
         commands::update_command_states(s);
