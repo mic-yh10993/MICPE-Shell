@@ -292,6 +292,29 @@ pub fn select_and_edit(s: &mut State, leaf: &str) -> bool {
     false
 }
 
+pub fn find_new_folder_leaf(s: &State) -> Option<String> {
+    let p = s.pidl.as_ref()?;
+    let dir = p.file_path();
+    if dir.is_empty() {
+        return None;
+    }
+    let mut best: Option<(std::time::SystemTime, String)> = None;
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !(name.starts_with("新建文件夹") || name.starts_with("New folder")) {
+            continue;
+        }
+        if !e.path().is_dir() {
+            continue;
+        }
+        let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best.as_ref().map(|(t, _)| mt > *t).unwrap_or(true) {
+            best = Some((mt, name));
+        }
+    }
+    best.map(|(_, n)| n)
+}
+
 pub fn new_folder(s: &mut State) {
     let Some(p) = &s.pidl else { return };
     let dir = p.file_path();

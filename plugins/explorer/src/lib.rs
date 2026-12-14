@@ -300,6 +300,7 @@ pub struct State {
     // refreshes status/command states and retries rename-entry until
     // the fill lands.
     pub pending_rename: Option<String>,
+    pub pending_new_rename: bool,
     pub status_tries: i32,
     pub probed800: bool,
     // Directory watcher stop flag (ReadDirectoryChangesW thread). Shell
@@ -472,6 +473,7 @@ pub fn run() {
             ready_event,
             ready_signaled: false,
             pending_rename: None,
+            pending_new_rename: false,
             status_tries: 0,
             probed800: false,
             watch_stop: None,
@@ -682,9 +684,16 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
                 s.pending_rename = None;
             }
         }
+        if s.pending_new_rename {
+            if let Some(leaf) = commands::find_new_folder_leaf(s) {
+                if commands::select_and_edit(s, &leaf) {
+                    s.pending_new_rename = false;
+                }
+            }
+        }
         commands::update_status(s);
         commands::update_command_states(s);
-        if (count > 0 && s.pending_rename.is_none()) || s.status_tries >= 30 {
+        if (count > 0 && s.pending_rename.is_none() && !s.pending_new_rename) || s.status_tries >= 30 {
             KillTimer(hwnd, 77);
         }
     }
@@ -793,6 +802,19 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             ici.ptInvoke = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
             let r = pcm.InvokeCommand(&ici as *const _ as *const _);
             log(&format!("context menu invoke id={id} hr={:?}", r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
+            // DefView's New>Folder starts its rename edit off shell
+            // notifications, which do not flow in this process (register
+            // returns 0); drive the rename ourselves like new_folder does.
+            let mut vbuf = [0u16; 64];
+            let vr = pcm.GetCommandString((id - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
+            if vr.is_ok() {
+                let verb = String::from_utf16_lossy(&vbuf[..vbuf.iter().position(|&c| c == 0).unwrap_or(0)]);
+                if verb.eq_ignore_ascii_case("new") {
+                    s.pending_new_rename = true;
+                    s.status_tries = 0;
+                    SetTimer(s.hwnd, 77, 200, None);
+                }
+            }
         }
         DestroyMenu(hmenu);
         true
