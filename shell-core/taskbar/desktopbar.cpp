@@ -122,6 +122,9 @@ void DesktopBar::RefreshTheme(HBRUSH oldBrush)
     HBRUSH brushes[2] = { oldBrush, TASKBAR_BRUSH() };
     RefreshThemeBrushProc(_hwnd, (LPARAM)brushes);
     EnumChildWindows(_hwnd, RefreshThemeBrushProc, (LPARAM)brushes);
+    SetWindowTheme(_hwndTaskBar, THEME_DARK() ? TEXT("DarkMode_Explorer") : TEXT("Explorer"), NULL);
+    if (_hwndrebar)
+        SetWindowTheme(_hwndrebar, THEME_DARK() ? TEXT("DarkMode_Explorer") : TEXT("Explorer"), NULL);
     if (_hwndrebar) {
         HDC hdc = GetDC(_hwnd);
         HBITMAP hbmp = CreateSolidBitmap(hdc, 768, 16, TASKBAR_BKCOLOR());
@@ -549,7 +552,10 @@ LRESULT DesktopBar::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 
     case WM_SYSCOLORCHANGE:
         /* Forward WM_SYSCOLORCHANGE to common controls */
-        if (_hwndrebar) {
+        SetWindowTheme(_hwndTaskBar, THEME_DARK() ? TEXT("DarkMode_Explorer") : TEXT("Explorer"), NULL);
+    if (_hwndrebar)
+        SetWindowTheme(_hwndrebar, THEME_DARK() ? TEXT("DarkMode_Explorer") : TEXT("Explorer"), NULL);
+    if (_hwndrebar) {
             SendMessage(_hwndrebar, WM_SYSCOLORCHANGE, 0, 0);
         }
         SendMessage(_hwndQuickLaunch, WM_SYSCOLORCHANGE, 0, 0);

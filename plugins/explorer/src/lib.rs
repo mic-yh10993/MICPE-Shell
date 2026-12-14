@@ -707,6 +707,13 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 // ---------------------------------------------------------------------------
 pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
     unsafe {
+        // DefView resets list colors from the system (light) theme on
+        // refresh; rewrite its color sets to our theme colors.
+        if msg == 0x1001 || msg == 0x1026 || msg == 0x1024 {
+            let s = &*(refdata as *const State);
+            let lp2 = if msg == 0x1024 { s.theme.text as LPARAM } else { s.theme.view_bg as LPARAM };
+            return DefSubclassProc(hwnd, msg, wp, lp2);
+        }
         if msg == WM_CONTEXTMENU {
             let s = &mut *(refdata as *mut State);
             if handle_context_menu(s, hwnd, lp) {

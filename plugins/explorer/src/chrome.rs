@@ -495,6 +495,11 @@ pub fn apply_listview_colors(s: &State) {
             SendMessageW(s.h_listview, LVM_SETBKCOLOR, 0, s.theme.view_bg as LPARAM);
             SendMessageW(s.h_listview, LVM_SETTEXTBKCOLOR, 0, s.theme.view_bg as LPARAM);
             SendMessageW(s.h_listview, LVM_SETTEXTCOLOR, 0, s.theme.text as LPARAM);
+            let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0);
+            if hdr != 0 {
+                let happ: Vec<u16> = if s.theme.dark { "DarkMode_ItemsView\0".encode_utf16().collect() } else { "ItemsView\0".encode_utf16().collect() };
+                SetWindowTheme(hdr as HWND, happ.as_ptr(), std::ptr::null());
+            }
             InvalidateRect(s.h_listview, std::ptr::null(), 1);
         }
     }
