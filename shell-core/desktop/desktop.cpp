@@ -615,7 +615,10 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     // open from the same in-memory config.
     UINT reloadMsg = MicpeReloadConfigMessage();
     if (reloadMsg != 0 && nmsg == reloadMsg) {
+        HBRUSH oldBrush = TASKBAR_BRUSH();
         g_Globals.load_config();
+        if (_desktopBar)
+            GET_WINDOW(DesktopBar, _desktopBar)->RefreshTheme(oldBrush);
         g_Globals.get_systeminfo();
         if (_desktopBar) {
             int sw = GetSystemMetrics(SM_CXSCREEN);

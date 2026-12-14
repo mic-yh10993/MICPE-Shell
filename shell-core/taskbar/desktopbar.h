@@ -88,6 +88,11 @@ struct DesktopBar : public
 
     static HWND Create();
 
+    // After a config reload the taskbar brush object is recreated;
+    // window classes still hold the deleted handle, so re-point every
+    // class that used the old brush and refresh the rebar background.
+    void RefreshTheme(HBRUSH oldBrush);
+
 protected:
     RECT    _work_area_org;
     RECT    _work_area;

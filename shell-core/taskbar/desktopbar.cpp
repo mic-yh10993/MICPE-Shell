@@ -109,6 +109,35 @@ CreateSolidBitmap(HDC hdc, int width, int height, COLORREF cref)
     return hbmp;
 }
 
+static BOOL CALLBACK RefreshThemeBrushProc(HWND hwnd, LPARAM lparam)
+{
+    HBRUSH *brushes = (HBRUSH *)lparam;
+    if ((HBRUSH)GetClassLongPtr(hwnd, GCLP_HBRBACKGROUND) == brushes[0])
+        SetClassLongPtr(hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)brushes[1]);
+    return TRUE;
+}
+
+void DesktopBar::RefreshTheme(HBRUSH oldBrush)
+{
+    HBRUSH brushes[2] = { oldBrush, TASKBAR_BRUSH() };
+    RefreshThemeBrushProc(_hwnd, (LPARAM)brushes);
+    EnumChildWindows(_hwnd, RefreshThemeBrushProc, (LPARAM)brushes);
+    if (_hwndrebar) {
+        HDC hdc = GetDC(_hwnd);
+        HBITMAP hbmp = CreateSolidBitmap(hdc, 768, 16, TASKBAR_BKCOLOR());
+        ReleaseDC(_hwnd, hdc);
+        REBARBANDINFO rbBand;
+        rbBand.cbSize = sizeof(rbBand);
+        rbBand.fMask = RBBIM_BACKGROUND;
+        rbBand.hbmBack = hbmp;
+        SendMessage(_hwndrebar, RB_SETBANDINFO, 0, (LPARAM)&rbBand);
+        if (_hbmQuickLaunchBack)
+            DeleteObject(_hbmQuickLaunchBack);
+        _hbmQuickLaunchBack = hbmp;
+    }
+    InvalidateRect(_hwnd, NULL, TRUE);
+}
+
 LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
 {
     if (super::Init(pcs))

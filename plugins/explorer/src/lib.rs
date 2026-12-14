@@ -145,6 +145,7 @@ pub fn pidl_from_parsing(parsing: &str) -> Option<Pidl> {
 // ---------------------------------------------------------------------------
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub dark: bool,
     pub bg: u32,
     pub view_bg: u32,
     pub field_bg: u32,
@@ -170,6 +171,7 @@ pub fn load_theme() -> Theme {
     let p = winrust_common::style::pal();
     let light = winrust_common::style::style().light();
     Theme {
+        dark: !light,
         bg: p.bg,
         view_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.04) },
         field_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) },
@@ -691,6 +693,7 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
                 }
             }
         }
+        chrome::apply_listview_colors(s);
         commands::update_status(s);
         commands::update_command_states(s);
         if (count > 0 && s.pending_rename.is_none() && !s.pending_new_rename) || s.status_tries >= 30 {
@@ -931,6 +934,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             chrome::apply_listview_colors(s);
             s.invalidate();
             return 0;
+        }
+        if msg == WM_CTLCOLORSTATIC {
+            let hdc = wp as HDC;
+            SetBkColor(hdc, s.theme.bg);
+            SetTextColor(hdc, s.theme.text2);
+            return brush_for(s.theme.bg) as LRESULT;
+        }
+        if msg == WM_CTLCOLOREDIT {
+            let hdc = wp as HDC;
+            SetBkColor(hdc, s.theme.field_bg);
+            SetTextColor(hdc, s.theme.text);
+            return brush_for(s.theme.field_bg) as LRESULT;
         }
         if msg == WM_COMMAND {
             let id = (wp & 0xFFFF) as usize;

@@ -479,12 +479,23 @@ pub fn attach_listview(s: &mut State) {
     }
 }
 
+#[link(name = "uxtheme")]
+unsafe extern "system" {
+    fn SetWindowTheme(hwnd: HWND, sub_app_name: *const u16, sub_id_list: *const u16) -> i32;
+}
+
 pub fn apply_listview_colors(s: &State) {
     unsafe {
         if !s.h_listview.is_null() {
+            // DefView resets list colors on Refresh; callers re-apply
+            // after refresh/navigation. The theme name gives dark
+            // scrollbars and header in dark mode.
+            let app: Vec<u16> = if s.theme.dark { "DarkMode_Explorer\0".encode_utf16().collect() } else { "Explorer\0".encode_utf16().collect() };
+            SetWindowTheme(s.h_listview, app.as_ptr(), std::ptr::null());
             SendMessageW(s.h_listview, LVM_SETBKCOLOR, 0, s.theme.view_bg as LPARAM);
             SendMessageW(s.h_listview, LVM_SETTEXTBKCOLOR, 0, s.theme.view_bg as LPARAM);
             SendMessageW(s.h_listview, LVM_SETTEXTCOLOR, 0, s.theme.text as LPARAM);
+            InvalidateRect(s.h_listview, std::ptr::null(), 1);
         }
     }
 }

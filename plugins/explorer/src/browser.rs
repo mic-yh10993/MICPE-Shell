@@ -593,6 +593,7 @@ pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM
             let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
             if !editing {
                 if let Some(v) = &s.view { let _ = v.Refresh(); }
+                chrome::apply_listview_colors(s);
             }
         }
         commands::update_status(s);
