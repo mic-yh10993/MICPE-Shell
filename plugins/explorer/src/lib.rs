@@ -725,6 +725,55 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
             if code == -12 && from_lv {
                 // NMLVCUSTOMDRAW: clrText/clrTextBk follow NMCUSTOMDRAW (80 bytes on 64-bit)
                 let stage = *(lp as *const u32).add(6); // dwDrawStage at offset 24
+                if stage == 2 {
+                    // CDDS_POSTPAINT: final word on label painting.
+                    // DefView paints the name labels with the system
+                    // window colour in its own postpaint; repaint the
+                    // label column over it.
+                    let s = &*(refdata as *const State);
+                    let lv = *(lp as *const HWND);
+                    let hdc = *((lp as *const u8).add(32) as *const HDC);
+                    if !hdc.is_null() && s.theme.dark {
+                        let count = SendMessageW(lv, 0x1004, 0, 0) as i32;
+                        let himl = SendMessageW(lv, 0x1002, 1, 0);
+                        let font = SendMessageW(lv, WM_GETFONT, 0, 0);
+                        let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
+                        SetBkMode(hdc, TRANSPARENT as i32);
+                        SetTextColor(hdc, s.theme.text);
+                        for item in 0..count {
+                            let mut lrc: RECT = std::mem::zeroed();
+                            lrc.left = 2; // LVIR_LABEL
+                            if SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut lrc as *mut _ as LPARAM) == 0 {
+                                continue;
+                            }
+                            let mut irc: RECT = std::mem::zeroed();
+                            irc.left = 1; // LVIR_ICON
+                            SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM);
+                            let st = SendMessageW(lv, LVM_GETITEMSTATE, item as WPARAM, LVIS_SELECTED as LPARAM);
+                            let face = if st & LVIS_SELECTED as isize != 0 { s.theme.sel_bg } else { s.theme.view_bg };
+                            let brush = CreateSolidBrush(face);
+                            FillRect(hdc, &lrc, brush);
+                            DeleteObject(brush as _);
+                            let mut text = [0u16; 260];
+                            let mut lvi: LVITEMW = std::mem::zeroed();
+                            lvi.mask = LVIF_TEXT | 0x0002;
+                            lvi.iItem = item;
+                            lvi.pszText = text.as_mut_ptr();
+                            lvi.cchTextMax = 260;
+                            SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
+                            if himl != 0 && lvi.iImage >= 0 {
+                                ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, irc.left, irc.top, 0x0001);
+                            }
+                            let mut tr = lrc;
+                            tr.left += 2;
+                            DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                        }
+                        if !of.is_null() {
+                            SelectObject(hdc, of);
+                        }
+                    }
+                    return r;
+                }
                 if stage == 1 {
                     // CDDS_PREPAINT: DefView fills the name column with
                     // the system window colour; repaint it with our
