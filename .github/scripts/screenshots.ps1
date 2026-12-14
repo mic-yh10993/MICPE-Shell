@@ -302,6 +302,13 @@ try {
 
   # ---- file window for a folder (acceptance 2, folder path) ----
   Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  Start-Sleep -Seconds 8
+  Log '--- diagnostics: open log ---'
+  if (Test-Path $openLog) { Get-Content $openLog | ForEach-Object { Log $_ } } else { Log '(no open log)' }
+  Log '--- diagnostics: MICPE processes ---'
+  Get-Process | Where-Object { $_.ProcessName -like 'MICPE*' } | ForEach-Object { Log "$($_.ProcessName) pid=$($_.Id) title='$($_.MainWindowTitle)'" }
+  Log '--- diagnostics: visible windows ---'
+  [U32]::FindTitleContains('', 0) | Out-Null
   $fw = WaitWindow 'file window (test folder)' 20 { [U32]::FindTitleContains('micpe-test', 0) }
   Assert ($fw -ne [IntPtr]::Zero) 'file window opens for folder'
   Start-Sleep -Seconds 1
