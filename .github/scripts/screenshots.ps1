@@ -508,6 +508,12 @@ public static class U32C {
 
   # F2 rename
   $idx = [U32B]::LvFind($rwLv, 'gate-folder')
+  if ($idx -lt 0) {
+    $n = [U32B]::LvCount($rwLv)
+    Log "LvFind diag: count=$n"
+    for ($i = 0; $i -lt $n; $i++) { Log "  item[$i] = '$([U32B]::LvText($rwLv, $i))'" }
+    Log "  disk: $(@(Get-ChildItem $testDir | ForEach-Object Name) -join ', ')"
+  }
   Assert ($idx -ge 0) 'new folder visible in view'
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
