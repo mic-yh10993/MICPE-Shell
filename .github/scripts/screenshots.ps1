@@ -300,9 +300,12 @@ try {
   $deskPath = [Environment]::GetFolderPath('Desktop')
   $deskNew = @(Get-ChildItem $deskPath -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
   Assert ($deskNew.Count -ge 1) 'desktop menu New > Folder creates folder'
-  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-  Start-Sleep -Milliseconds 500
-  foreach ($d in $deskNew) { Remove-Item $d.FullName -Force -Recurse }
+  # click empty desktop: cancels the rename edit and clears the
+  # selection (a selected item would make the next menu an item menu)
+  [U32]::ClickAt(600, 300)
+  Start-Sleep -Milliseconds 700
+  foreach ($d in $deskNew) { Remove-Item $d.FullName -Force -Recurse -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 700
   # Personalize entry (last item) opens Settings
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
   $menu = WaitWindow 'desktop Win11 context menu (personalize)' 8 { [U32]::FindByClass('MicpeContextMenu') }
