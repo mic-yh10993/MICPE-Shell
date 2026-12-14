@@ -751,7 +751,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     // with the system window colour itself; draw that
                     // subitem ourselves so labels follow the theme.
                     let i_sub = *((lp as *const u8).add(88) as *const i32);
-                    if stage == 0x00030001 && i_sub == 0 {
+                    if (stage == 0x00030001 || stage == 0x00030002) && i_sub == 0 {
                         let lv = *(lp as *const HWND);
                         let hdc = *((lp as *const u8).add(32) as *const HDC);
                         let rc = *((lp as *const u8).add(40) as *const RECT);
@@ -789,7 +789,9 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         }
                         return 0x00000004; // CDRF_SKIPDEFAULT for this subitem
                     }
-                    return r | 2; // CDRF_NEWFONT: apply the colours
+                    // ask for subitem stages so the label column can be
+                    // self-drawn even when DefView does not request them
+                    return r | 2 | 0x20; // CDRF_NEWFONT | CDRF_NOTIFYSUBITEMDRAW
                 }
             }
         }
