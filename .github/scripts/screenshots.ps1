@@ -426,7 +426,8 @@ public static class U32B {
 
   # command bar: New > Folder creates on disk and enters rename
   ClickClient $rw 58 96
-  CaptureWindow $rw 'explorer-menu.png'
+  CaptureScreen 'explorer-menu-screen.png'
+  if (Test-Path $openLog) { Log '--- open log after New click ---'; Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }
   ClickClient $rw 80 136
   Start-Sleep -Seconds 1
   Keys 'gate-folder{ENTER}'

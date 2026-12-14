@@ -690,6 +690,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 s.invalidate();
                 0
             }
+            WM_NCLBUTTONDOWN | WM_MOUSEACTIVATE => {
+                log(&format!("nc/mouseactivate msg=0x{msg:04X} wp={wp} lp=0x{:X}", lp as u32));
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_LBUTTONDOWN => {
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let (zone, sub) = chrome::hit_test(s, pt);

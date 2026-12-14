@@ -897,6 +897,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             WM_LBUTTONDOWN => {
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+                crate::log(&format!("menu LBUTTONDOWN pt={} ,{} item={}", pt.x, pt.y, m.item_at(pt)));
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 if !pt_in(&rc, pt) {
