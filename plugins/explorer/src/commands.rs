@@ -506,7 +506,13 @@ pub fn update_title(s: &mut State) {
         let t = p.name(SIGDN_NORMALDISPLAY);
         if !t.is_empty() {
             s.title = t;
-            unsafe { SetWindowTextW(s.hwnd, wide(&s.title).as_ptr()) };
+            unsafe {
+                let ok = SetWindowTextW(s.hwnd, wide(&s.title).as_ptr());
+                let mut buf = [0u16; 128];
+                let n = GetWindowTextW(s.hwnd, buf.as_mut_ptr(), 128);
+                let back = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                crate::log(&format!("update_title set ok={ok} readback='{back}' hwnd={:p}", s.hwnd));
+            }
         }
     }
     unsafe {

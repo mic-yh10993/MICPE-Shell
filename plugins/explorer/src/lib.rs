@@ -474,6 +474,11 @@ pub fn run() {
         }
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
+        {
+            let mut buf = [0u16; 128];
+            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 128);
+            log(&format!("after show title='{}'", String::from_utf16_lossy(&buf[..n.max(0) as usize])));
+        }
         s.signal_ready();
 
         let mut msg: MSG = std::mem::zeroed();
