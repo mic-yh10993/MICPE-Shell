@@ -65,7 +65,23 @@ struct MenuState {
 }
 
 thread_local! {
-    static MENUS: RefCell<Vec<(HWND, *mut MenuState)>> = RefCell::new(Vec::new());
+    static HOOK_ROOT: RefCell<*mut MenuState> = RefCell::new(null_mut());
+}
+
+unsafe extern "system" fn menu_mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    unsafe {
+        if code == HC_ACTION as i32 && (wp == WM_LBUTTONDOWN as usize || wp == WM_RBUTTONDOWN as usize || wp == WM_MBUTTONDOWN as usize) {
+            let root = HOOK_ROOT.with(|r| *r.borrow());
+            if !root.is_null() {
+                let ms = &*(lp as *const MSLLHOOKSTRUCT);
+                if !point_in_chain((*root).root, ms.pt) {
+                    close_chain(&mut *root, 0);
+                    return 1; // swallow the cancelling click, like TrackPopupMenu
+                }
+            }
+        }
+        CallNextHookEx(null_mut(), code, wp, lp)
+    }
 }
 
 fn sc(scale: f32, v: i32) -> i32 {
@@ -593,6 +609,16 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         move_hover(s, -1);
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
+                    v if v == VK_HOME => {
+                        s.hover = -1;
+                        move_hover(s, 1);
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                    v if v == VK_END => {
+                        s.hover = s.items.len() as i32;
+                        move_hover(s, -1);
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
                     v if v == VK_RETURN => {
                         let idx = s.hover;
                         select_item(hwnd, s, idx);
@@ -760,7 +786,8 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
-        SetCapture(hwnd);
+        HOOK_ROOT.with(|r| *r.borrow_mut() = root_state.as_mut() as *mut MenuState);
+        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(menu_mouse_hook), GetModuleHandleW(null_mut()), 0);
         InvalidateRect(hwnd, null_mut(), 1);
         log(&format!("context menu shown items={} at {x},{y}", root_state.items.len()));
         for it in root_state.items.iter() {
@@ -777,7 +804,10 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
             DispatchMessageW(&msg);
         }
         let result = root_state.result;
-        ReleaseCapture();
+        if !hook.is_null() {
+            UnhookWindowsHookEx(hook);
+        }
+        HOOK_ROOT.with(|r| *r.borrow_mut() = null_mut());
         destroy_menu(hwnd);
         log(&format!("context menu result={result}"));
         result

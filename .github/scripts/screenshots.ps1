@@ -256,10 +256,31 @@ try {
   # PostMessage, not SendMessage: the shell view shows its menu with a modal TrackPopupMenu
   # loop, so a synchronous SendMessage would never return (run 79 hung here).
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null  # WM_CONTEXTMENU
-  $menu = WaitWindow 'desktop context menu (#32768)' 8 { [U32]::FindByClass('#32768') }
-  Assert ($menu -ne [IntPtr]::Zero) 'desktop context menu opens'
+  $menu = WaitWindow 'desktop Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
   CaptureScreen 'desktop-menu.png'
-  Esc
+  # New submenu creates a folder on the desktop (access keys: W then F)
+  [System.Windows.Forms.SendKeys]::SendWait('w')
+  Start-Sleep -Milliseconds 900
+  CaptureScreen 'desktop-menu-new.png'
+  [System.Windows.Forms.SendKeys]::SendWait('f')
+  Start-Sleep -Seconds 1
+  $deskPath = [Environment]::GetFolderPath('Desktop')
+  $deskNew = @(Get-ChildItem $deskPath -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
+  Assert ($deskNew.Count -ge 1) 'desktop menu New > Folder creates folder'
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Milliseconds 500
+  foreach ($d in $deskNew) { Remove-Item $d.FullName -Force -Recurse }
+  # Personalize entry (last item) opens Settings
+  [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
+  $menu = WaitWindow 'desktop Win11 context menu (personalize)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens'
+  [System.Windows.Forms.SendKeys]::SendWait('{END}{ENTER}')
+  $stFromMenu = WaitWindow 'settings from desktop menu' 15 { [U32]::FindByClass('MicpeSettings') }
+  Assert ($stFromMenu -ne [IntPtr]::Zero) 'desktop menu Personalize opens Settings'
+  CaptureScreen 'desktop-menu-personalize.png'
+  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
 
   # ---- start menu + seeded standard apps (acceptance 6) ----
   $startBtn = [U32]::FindChildByClass($tray, 'Start')

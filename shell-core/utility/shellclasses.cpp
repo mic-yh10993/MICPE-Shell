@@ -30,6 +30,7 @@
 
 #include <precomp.h>
 #include <ShObjIdl.h>
+#include "../micpe/win11menu.h"
 
 
 #ifdef _MS_VER
@@ -546,7 +547,9 @@ HRESULT ShellFolderContextMenu(IShellFolder *shell_folder, HWND hwndParent, int 
             hr = pcm->QueryContextMenu(hmenu, 0, FCIDM_SHVIEWFIRST, FCIDM_SHVIEWLAST, flags);
 
             if (SUCCEEDED(hr)) {
-                UINT idCmd = TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hwndParent, NULL);
+                UINT idCmd = MicpeTrackWin11Menu(hmenu, x, y, hwndParent,
+                    [](HMENU, void *ctx) -> CtxMenuInterfaces * { return (CtxMenuInterfaces *)ctx; },
+                    &cm_ifs, FCIDM_SHVIEWFIRST);
 
                 cm_ifs.reset();
 

@@ -34,6 +34,7 @@
 
 #include "../taskbar/desktopbar.h"
 #include "../micpe/micpe_components.h"
+#include "../micpe/win11menu.h"
 #include "../taskbar/taskbar.h" // for PM_GET_LAST_ACTIVE
 
 enum WallPaperStyle {
@@ -1344,6 +1345,15 @@ void SetSubMenuMap(HMENU hmenu, CtxMenuInterfaces *pcm_ifs, map<HMENU, CtxMenuIn
     }
 }
 
+CtxMenuInterfaces *DesktopShellView::MenuIfsResolver(HMENU hmenu, void *ctx)
+{
+    DesktopShellView *view = (DesktopShellView *)ctx;
+    map<HMENU, CtxMenuInterfaces *>::iterator it = view->_pcmMenuMap.find(hmenu);
+    if (it != view->_pcmMenuMap.end())
+        return it->second;
+    return &view->_cm_ifs;
+}
+
 HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
 {
     CtxMenuInterfaces cmSV_ifs;
@@ -1395,7 +1405,7 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
     if (GetKeyState(VK_SHIFT) < 0) {
         AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST - 1, ResString(IDS_ABOUT_EXPLORER));
     }
-    UINT idCmd = TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, _hwnd, NULL);
+    UINT idCmd = MicpeTrackWin11Menu(hmenu, x, y, _hwnd, MenuIfsResolver, this, FCIDM_SHVIEWFIRST);
 
     if (idCmd == FCIDM_SHVIEWLAST) {
         SetMenuCursorPos(-1, -1);

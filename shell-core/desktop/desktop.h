@@ -68,6 +68,7 @@ typedef struct DesktopShellView : public ExtMultiContextMenuHandlerT<SubclassedW
     DesktopShellView(HWND hwnd, IShellView *pShellView);
     ~DesktopShellView();
 
+    static CtxMenuInterfaces *MenuIfsResolver(HMENU hmenu, void *ctx);
     POINT   GetMenuCursorPos();
     void    SetMenuCursorPos(LONG x, LONG y);
     // MICPE-Shell v0.5.1: pin icon spacing to the configured icon size

@@ -303,6 +303,7 @@
     <ClCompile Include="micpe\micpe_components.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="micpe\win11menu.cpp" />
     <ClCompile Include="services\startup.c">
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
       </PrecompiledHeader>
@@ -344,6 +345,7 @@
     <ClInclude Include="precomp.h" />
     <ClInclude Include="services\shellservices.h" />
     <ClInclude Include="micpe\micpe_components.h" />
+    <ClInclude Include="micpe\win11menu.h" />
     <ClInclude Include="vendor\json.h" />
   </ItemGroup>
   <ItemGroup>
