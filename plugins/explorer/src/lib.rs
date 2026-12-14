@@ -583,6 +583,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         let s = &mut *sp;
+        if msg == WM_SETTEXT || msg == WM_GETTEXT || msg == WM_GETTEXTLENGTH {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            log(&format!("wndproc text msg=0x{msg:04X} wp={wp} -> {r}"));
+            return r;
+        }
         if msg == winrust_common::style::msg() {
             s.theme = load_theme();
             chrome::apply_listview_colors(s);
