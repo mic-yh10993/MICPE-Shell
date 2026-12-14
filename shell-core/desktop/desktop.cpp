@@ -337,7 +337,7 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
                 rect.top = work.top < 0 ? 0 : work.top;
                 rect.right = work.right;
                 rect.bottom = work.bottom;
-            } else if (!g_Globals._notaskbar) {
+            } else if (JCFG_TB(2, "notaskbar").ToBool() == FALSE) {
                 rect.bottom -= DESKTOPBARBAR_HEIGHT;
             }
             LOG(FmtString(TEXT("desktop view rect %d,%d-%d,%d"), rect.left, rect.top, rect.right, rect.bottom));

@@ -70,6 +70,12 @@ typedef struct DesktopShellView : public ExtMultiContextMenuHandlerT<SubclassedW
 
     POINT   GetMenuCursorPos();
     void    SetMenuCursorPos(LONG x, LONG y);
+    // MICPE-Shell v0.5.1: pin icon spacing to the configured icon size
+    // and re-arrange into the grid. The PE has no saved desktop view
+    // state, so without explicit spacing + arrange the icons scatter
+    // and the label edit box lands off the icon.
+    void    ArrangeIcons();
+    POINT   SnapToGrid(POINT pt);
 protected:
     IShellView *_pShellView;
 
@@ -85,12 +91,6 @@ protected:
     void    DrawDesktopBkgnd(HDC hdc);
     HRESULT DoDesktopContextMenu(int x, int y);
     void    PositionIcons(int dir = 1);
-    // MICPE-Shell v0.5.1: pin icon spacing to the configured icon size
-    // and re-arrange into the grid. The PE has no saved desktop view
-    // state, so without explicit spacing + arrange the icons scatter
-    // and the label edit box lands off the icon.
-    void    ArrangeIcons();
-    POINT   SnapToGrid(POINT pt);
     HMENU   GetShellViewContextMenu();
     HMENU   GetWinXNewContextMenu();
 
