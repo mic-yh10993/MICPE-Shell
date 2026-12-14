@@ -30,7 +30,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
-use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVM_GETEDITCONTROL, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
+use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVM_GETEDITCONTROL, LVM_GETITEMRECT, LVM_GETITEMTEXTW, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // ---------------------------------------------------------------------------
@@ -758,6 +758,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let style = GetWindowLongPtrW(s.h_listview, GWL_STYLE);
                         let hdr = SendMessageW(s.h_listview, 0x101F, 0, 0); // LVM_GETHEADER
                         log(&format!("timer800 lvcount={n} lvstyle=0x{:X} header=0x{:X}", style as u32, hdr));
+                        if hdr != 0 {
+                            let hc = SendMessageW(hdr as HWND, 0x1200, 0, 0); // HDM_GETITEMCOUNT
+                            log(&format!("timer800 headercount={hc}"));
+                        }
+                        if n > 0 {
+                            let mut buf = [0u16; 128];
+                            let mut item: LVITEMW = std::mem::zeroed();
+                            item.mask = LVIF_TEXT;
+                            item.iItem = 0;
+                            item.pszText = buf.as_mut_ptr();
+                            item.cchTextMax = 128;
+                            let got = SendMessageW(s.h_listview, LVM_GETITEMTEXTW, 0, &mut item as *mut _ as LPARAM);
+                            let txt = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+                            let mut rc: RECT = std::mem::zeroed();
+                            rc.left = LVIR_BOUNDS as i32;
+                            let okr = SendMessageW(s.h_listview, LVM_GETITEMRECT, 0, &mut rc as *mut _ as LPARAM);
+                            log(&format!("timer800 item0 got={got} text='{txt}' rectok={okr} rect={},{},{},{}", rc.left, rc.top, rc.right, rc.bottom));
+                        }
                     }
                     commands::update_status(s);
                 }

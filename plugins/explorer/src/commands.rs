@@ -266,13 +266,15 @@ fn select_and_edit(s: &mut State, leaf: &str) {
     let Some(folder) = &s.folder else { return };
     unsafe {
         let total = fv.ItemCount(SVGIO_ALLVIEW).unwrap_or(0);
+        crate::log(&format!("select_and_edit leaf={leaf} total={total}"));
         for i in 0..total {
             let Ok(child) = fv.Item(i) else { continue };
             let name = display_name(folder, child as *const WITEMIDLIST);
             windows_sys::Win32::System::Com::CoTaskMemFree(child as *const c_void);
             if name.eq_ignore_ascii_case(leaf) {
-                let _ = fv.SelectItem(i, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32);
-                let _ = fv.DoRename();
+                let r1 = fv.SelectItem(i, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32);
+                let r2 = fv.DoRename();
+                crate::log(&format!("select_and_edit found i={i} select={:?} rename={:?}", r1.map(|_| 0).unwrap_or_else(|e| e.code().0), r2.map(|_| 0).unwrap_or_else(|e| e.code().0)));
                 break;
             }
         }
@@ -284,7 +286,11 @@ pub fn new_folder(s: &mut State) {
     let dir = p.file_path();
     if dir.is_empty() { return; }
     let path = unique_path(&dir, "新建文件夹", "");
-    if std::fs::create_dir(&path).is_err() { return; }
+    crate::log(&format!("new_folder create {path}"));
+    if let Err(e) = std::fs::create_dir(&path) {
+        crate::log(&format!("new_folder create_dir failed: {e}"));
+        return;
+    }
     unsafe {
         SHChangeNotify(SHCNE_MKDIR as i32, SHCNF_PATH as u32, wide(&path).as_ptr() as *const c_void, null_mut());
     }
