@@ -657,17 +657,28 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_CHAR => {
                 let ch = (wp as u16 as u8 as char).to_ascii_lowercase();
                 // access keys first, then the extension's WM_MENUCHAR
+                let mut matches = 0;
                 let mut found = -1;
+                let mut next = -1;
                 for (i, it) in s.items.iter().enumerate() {
                     if !it.disabled && !it.separator && it.access == Some(ch) {
-                        found = i as i32;
-                        break;
+                        matches += 1;
+                        if found < 0 {
+                            found = i as i32;
+                        }
+                        if next < 0 && (i as i32) > s.hover {
+                            next = i as i32;
+                        }
                     }
                 }
-                if found >= 0 {
+                if matches == 1 {
                     s.hover = found;
                     InvalidateRect(hwnd, null_mut(), 0);
                     select_item(hwnd, s, found);
+                } else if matches > 1 {
+                    // duplicate mnemonics cycle the highlight, like TrackPopupMenu
+                    s.hover = if next >= 0 { next } else { found };
+                    InvalidateRect(hwnd, null_mut(), 0);
                 } else {
                     let mut res = windows::Win32::Foundation::LRESULT(0);
                     if let Some(p3) = &s.pcm3 {

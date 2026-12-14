@@ -650,17 +650,24 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CHAR: {
         TCHAR ch = (TCHAR)towlower((TCHAR)wp);
-        int found = -1;
+        int matches = 0, found = -1, next = -1;
         for (int i = 0; i < (int)s->items.size(); ++i) {
-            if (!s->items[i].disabled && !s->items[i].separator && s->items[i].access == ch && ch) {
-                found = i;
-                break;
+            if (!s->items[i].disabled && !s->items[i].separator && ch && s->items[i].access == ch) {
+                ++matches;
+                if (found < 0)
+                    found = i;
+                if (next < 0 && i > s->hover)
+                    next = i;
             }
         }
-        if (found >= 0) {
+        if (matches == 1) {
             s->hover = found;
             InvalidateRect(hwnd, NULL, FALSE);
             SelectItem(hwnd, s, found);
+        } else if (matches > 1) {
+            // duplicate mnemonics cycle the highlight, like TrackPopupMenu
+            s->hover = next >= 0 ? next : found;
+            InvalidateRect(hwnd, NULL, FALSE);
         } else {
             ForwardMsg(s, s->hmenu, WM_MENUCHAR, wp, lp);
         }
@@ -747,6 +754,19 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
     lf.lfWeight = FW_SEMIBOLD;
     root.fontBold = CreateFontIndirect(&lf);
     root.items = Enumerate(hmenu, &root);
+    {
+        TCHAR path[MAX_PATH];
+        if (GetTempPath(MAX_PATH, path)) {
+            String logPath = String(path) + TEXT("micpe-open.log");
+            FILE *f = NULL;
+            if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
+                fprintf(f, "win11menu shown items=%d\n", (int)root.items.size());
+                for (auto &it : root.items)
+                    fprintf(f, "win11menu item id=%u access=%c submenu=%d disabled=%d\n", it.id, it.access ? (char)it.access : '-', it.submenu ? 1 : 0, it.disabled ? 1 : 0);
+                fclose(f);
+            }
+        }
+    }
     if (root.items.empty()) {
         DeleteObject(root.font);
         DeleteObject(root.fontBold);

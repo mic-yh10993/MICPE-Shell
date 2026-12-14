@@ -283,12 +283,19 @@ try {
   $menu = WaitWindow 'desktop Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
   CaptureScreen 'desktop-menu.png'
-  # New submenu creates a folder on the desktop (access keys: W then F)
-  MenuChar $menu 'w'
+  # New submenu creates a folder on the desktop. Click New by position:
+  # its mnemonic collides with shell-extension items on the runner.
+  # Layout: 4px pad, 32px items, 9px separators; New is item index 11
+  # (View/Sort/Refresh, sep, 6 extension items, sep, New) -> top 310.
+  $mr = New-Object U32+RECT
+  [U32]::GetWindowRect($menu, [ref]$mr) | Out-Null
+  [U32]::ClickAt($mr.Left + 100, $mr.Top + 326)
   $sub = MenuSubmenu $menu
   Assert ($sub -ne [IntPtr]::Zero) 'desktop menu New submenu opens'
   CaptureScreen 'desktop-menu-new.png'
-  MenuChar $sub 'f'
+  $sr = New-Object U32+RECT
+  [U32]::GetWindowRect($sub, [ref]$sr) | Out-Null
+  [U32]::ClickAt($sr.Left + 100, $sr.Top + 20)
   Start-Sleep -Seconds 1
   $deskPath = [Environment]::GetFolderPath('Desktop')
   $deskNew = @(Get-ChildItem $deskPath -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
