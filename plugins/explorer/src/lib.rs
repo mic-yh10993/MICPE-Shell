@@ -470,14 +470,18 @@ pub fn run() {
         chrome::layout(s);
         chrome::apply_corner(s);
 
-        // first navigation; failure here hands control back to the base
+        // Show the frame BEFORE the first navigation: DefView defers
+        // enumeration while its parent chain is hidden (the base host
+        // window is created WS_VISIBLE for the same reason), so a
+        // hidden frame would leave the view empty. On navigation
+        // failure the process exits and the base falls back.
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
         let hr = browser::navigate(s, target, true);
         if hr < 0 {
             log(&format!("first navigation failed hr=0x{:08X}; exiting 3", hr as u32));
             std::process::exit(3);
         }
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
         if let Some(fv) = commands::folder_view2(s) {
             let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
             log(&format!("after show itemcount={n}"));
