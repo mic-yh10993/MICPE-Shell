@@ -638,6 +638,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             s.invalidate();
             return 0;
         }
+        if msg == WM_LBUTTONDOWN {
+            log("LBUTTONDOWN pre-match handler");
+            let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            let (zone, sub) = chrome::hit_test(s, pt);
+            log(&format!("LBUTTONDOWN pt={} ,{} zone={zone} sub={sub}", pt.x, pt.y));
+            s.press_zone = zone;
+            s.press_sub = sub;
+            if zone != chrome::ZONE_NONE { SetCapture(hwnd); }
+            s.invalidate();
+            return 0;
+        }
+        if msg == WM_LBUTTONUP {
+            log("LBUTTONUP pre-match handler");
+            let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            let (zone, sub) = chrome::hit_test(s, pt);
+            let (pz, ps) = (s.press_zone, s.press_sub);
+            s.press_zone = chrome::ZONE_NONE;
+            s.press_sub = -1;
+            ReleaseCapture();
+            s.invalidate();
+            log(&format!("LBUTTONUP pt={} ,{} zone={zone} sub={sub} press={pz}/{ps}", pt.x, pt.y));
+            if zone == pz && zone != chrome::ZONE_NONE {
+                chrome::on_click(s, zone, sub, ps);
+            }
+            return 0;
+        }
         match msg {
             WM_NCCALCSIZE => 0,
             WM_NCHITTEST => chrome::nc_hit_test(s, lp),
