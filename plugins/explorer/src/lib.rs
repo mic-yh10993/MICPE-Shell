@@ -708,6 +708,12 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 // DefView answers the listview's NM_CUSTOMDRAW itself and paints the
 // details label column with the system window colour; post-process its
 // answer so label text/background follow our theme.
+#[link(name = "comctl32")]
+unsafe extern "system" {
+    fn ImageList_GetIconSize(himl: *mut std::ffi::c_void, cx: *mut i32, cy: *mut i32) -> i32;
+    fn ImageList_Draw(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, style: u32) -> i32;
+}
+
 pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
     unsafe {
         let r = DefSubclassProc(hwnd, msg, wp, lp);
@@ -741,6 +747,48 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     let p = lp as *mut u8;
                     *(p.add(80) as *mut u32) = s.theme.text;
                     *(p.add(84) as *mut u32) = s.theme.view_bg;
+                    // DefView paints the name-column label background
+                    // with the system window colour itself; draw that
+                    // subitem ourselves so labels follow the theme.
+                    let i_sub = *((lp as *const u8).add(88) as *const i32);
+                    if stage == 0x00030001 && i_sub == 0 {
+                        let lv = *(lp as *const HWND);
+                        let hdc = *((lp as *const u8).add(32) as *const HDC);
+                        let rc = *((lp as *const u8).add(40) as *const RECT);
+                        let item = *((lp as *const u8).add(56) as *const usize) as i32;
+                        let istate = *((lp as *const u8).add(64) as *const u32);
+                        let face = if istate & 0x0001 != 0 { s.theme.sel_bg } else { s.theme.view_bg };
+                        let brush = CreateSolidBrush(face);
+                        FillRect(hdc, &rc, brush);
+                        DeleteObject(brush as _);
+                        let mut text = [0u16; 260];
+                        let mut lvi: LVITEMW = std::mem::zeroed();
+                        lvi.mask = LVIF_TEXT | 0x0002; // LVIF_IMAGE
+                        lvi.iItem = item;
+                        lvi.pszText = text.as_mut_ptr();
+                        lvi.cchTextMax = 260;
+                        SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
+                        let himl = SendMessageW(lv, 0x1002, 1, 0);
+                        let mut icon_w = 0;
+                        if himl != 0 && lvi.iImage >= 0 {
+                            let mut cx = 16;
+                            let mut cy = 16;
+                            ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut cx, &mut cy);
+                            ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, rc.left + 2, rc.top + (rc.bottom - rc.top - cy) / 2, 0x0001);
+                            icon_w = cx + 4;
+                        }
+                        SetBkMode(hdc, TRANSPARENT as i32);
+                        SetTextColor(hdc, s.theme.text);
+                        let font = SendMessageW(lv, WM_GETFONT, 0, 0);
+                        let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
+                        let mut tr = rc;
+                        tr.left += 2 + icon_w;
+                        DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                        if !of.is_null() {
+                            SelectObject(hdc, of);
+                        }
+                        return 0x00000004; // CDRF_SKIPDEFAULT for this subitem
+                    }
                     return r | 2; // CDRF_NEWFONT: apply the colours
                 }
             }
