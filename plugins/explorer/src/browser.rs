@@ -439,7 +439,22 @@ pub fn register_notify(s: &mut State) {
                 1,
                 &entry,
             );
-            log(&format!("notify register folder reg={}", s.notify_reg));
+            let err = windows_sys::Win32::Foundation::GetLastError();
+            log(&format!("notify register folder reg={} err={err} iswindow={}", s.notify_reg, IsWindow(s.hwnd)));
+            if s.notify_reg == 0 {
+                // Fall back to old-style delivery (no NewDelivery): the
+                // event code arrives in lParam, pidls in wParam.
+                s.notify_reg = SHChangeNotifyRegister(
+                    s.hwnd,
+                    SHCNRF_ShellLevel | SHCNRF_InterruptLevel,
+                    SHCNE_ALLEVENTS as i32,
+                    crate::WM_FE_SHELLNOTIFY,
+                    1,
+                    &entry,
+                );
+                let err2 = windows_sys::Win32::Foundation::GetLastError();
+                log(&format!("notify register folder fallback reg={} err={err2}", s.notify_reg));
+            }
         }
         let mut desk: *mut ITEMIDLIST = null_mut();
         if SHGetSpecialFolderLocation(null_mut(), CSIDL_DESKTOP as i32, &mut desk) == 0 && !desk.is_null() {
@@ -476,6 +491,9 @@ pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM
         let ppidl = SHChangeNotification_Lock(wp as HANDLE, lp as u32, null_mut(), &mut event);
         if !ppidl.is_null() {
             SHChangeNotification_Unlock(wp as HANDLE);
+        } else {
+            // Old-style delivery: lParam carries the event code.
+            event = lp as i32;
         }
         let drive_events = (SHCNE_DRIVEADD as i32 | SHCNE_DRIVEREMOVED as i32 | SHCNE_MEDIAINSERTED as i32 | SHCNE_MEDIAREMOVED as i32);
         log(&format!("shell notify event=0x{:08X}", event as u32));
