@@ -307,9 +307,11 @@ try {
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
   $menu = WaitWindow 'desktop Win11 context menu (personalize)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens'
-  [U32]::PostMessage($menu, 0x0100, [IntPtr]0x23, [IntPtr]::Zero) | Out-Null  # VK_END
-  Start-Sleep -Milliseconds 400
-  [U32]::PostMessage($menu, 0x0100, [IntPtr]0x0D, [IntPtr]::Zero) | Out-Null  # VK_RETURN
+  # Personalize (个性化) is the last item: click it by position
+  $mr = New-Object U32+RECT
+  [U32]::GetWindowRect($menu, [ref]$mr) | Out-Null
+  CaptureScreen 'desktop-menu-personalize-click.png'
+  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 20)
   $stFromMenu = WaitWindow 'settings from desktop menu' 15 { [U32]::FindByClass('MicpeSettings') }
   Assert ($stFromMenu -ne [IntPtr]::Zero) 'desktop menu Personalize opens Settings'
   CaptureScreen 'desktop-menu-personalize.png'
