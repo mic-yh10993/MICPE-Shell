@@ -1067,7 +1067,6 @@ public static class U32D {
   [StructLayout(LayoutKind.Sequential)] public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
 }
 "@
-  }
   $trayRect = New-Object U32+RECT
   [U32]::GetWindowRect($tray, [ref]$trayRect) | Out-Null
   $scrW = $trayRect.Right - $trayRect.Left
