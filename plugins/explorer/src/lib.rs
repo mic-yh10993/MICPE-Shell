@@ -884,6 +884,12 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
             let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
             let verdict = doc_m || app_m;
             log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={}", doc.is_some(), app.is_some()));
+            if !verdict {
+                let sample = |s: &[u32; 256]| -> String {
+                    s.iter().enumerate().filter(|(_, &p)| p != 0xFFFF_00FF).take(6).map(|(k, p)| format!("{k}:{p:08X}")).collect::<Vec<_>>().join(" ")
+                };
+                log(&format!("icon-sig i={i} cand[{}] doc[{}]", sample(&sig), doc.map(|d| sample(&d)).unwrap_or_default()));
+            }
             verdict
         }
     };
