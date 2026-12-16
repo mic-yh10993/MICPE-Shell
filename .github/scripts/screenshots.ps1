@@ -274,6 +274,19 @@ try {
   [U32]::MinimizeByClass('ConsoleWindowClass')
   Start-Sleep -Milliseconds 600
   CaptureScreen 'desktop.png'
+  # v0.6.1: the desktop Recycle Bin (first grid cell) must show the
+  # built-in Fluent bin (green), proving the DefaultIcon seeds land
+  # before the desktop view builds its image list.
+  Add-Type -AssemblyName System.Drawing
+  $dbmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'desktop.png'))
+  $greenPx = 0
+  for ($y = 8; $y -lt 72; $y++) { for ($x = 8; $x -lt 72; $x++) {
+    $c = $dbmp.GetPixel($x, $y)
+    if ($c.G -gt 110 -and $c.G -gt $c.R + 30 -and $c.G -gt $c.B + 20) { $greenPx++ }
+  } }
+  $dbmp.Dispose()
+  Log "desktop recycle-bin green pixels: $greenPx"
+  Assert ($greenPx -gt 40) 'desktop Recycle Bin shows built-in Fluent icon'
   CaptureWindow $tray 'taskbar.png'
 
   # ---- desktop icon grid (v0.5.1: spacing pinned + arranged) ----

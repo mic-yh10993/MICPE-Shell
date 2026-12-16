@@ -502,7 +502,7 @@ static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId
     MicpeWriteDefaultIconValue(classesKey, NULL, exePath, resId);
 }
 
-static void MicpeSeedBuiltinIcons()
+void MicpeSeedBuiltinIcons()
 {
     TCHAR exePath[MAX_PATH];
     if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
