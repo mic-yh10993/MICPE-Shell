@@ -1025,6 +1025,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
             log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
         }
+        if msg == WM_SYSCOMMAND {
+            // Handle before the state check: taskbar minimize/restore
+            // must work even if frame state lookup ever fails.
+            log(&format!("WM_SYSCOMMAND wp=0x{wp:X} userdata={:p}", state_of(hwnd)));
+            match (wp & 0xFFF0) as u32 {
+                SC_MINIMIZE => { let r = ShowWindow(hwnd, SW_MINIMIZE); log(&format!("SC_MINIMIZE ShowWindow={r} iconic={}", IsIconic(hwnd))); return 0; }
+                SC_RESTORE => { let r = ShowWindow(hwnd, SW_RESTORE); log(&format!("SC_RESTORE ShowWindow={r}")); return 0; }
+                _ => {}
+            }
+        }
         let sp = state_of(hwnd);
         if sp.is_null() {
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1283,18 +1293,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if wp == 77 { on_timer77(s, hwnd); }
                 0
             }
-            WM_SYSCOMMAND => {
-                log(&format!("WM_SYSCOMMAND wp=0x{wp:X}"));
-                // Taskbar minimize/restore posts SC_MINIMIZE/SC_RESTORE;
-                // handle explicitly so custom-NC windows always obey
-                // (DefWindowProc minimize is unreliable with our
-                // WM_NCCALCSIZE=>0 chrome on some hosts).
-                match (wp & 0xFFF0) as u32 {
-                    SC_MINIMIZE => { let r = ShowWindow(hwnd, SW_MINIMIZE); log(&format!("SC_MINIMIZE ShowWindow={r} iconic={}", IsIconic(hwnd))); 0 }
-                    SC_RESTORE => { let r = ShowWindow(hwnd, SW_RESTORE); log(&format!("SC_RESTORE ShowWindow={r}")); 0 }
-                    _ => DefWindowProcW(hwnd, msg, wp, lp),
-                }
-            }
+            WM_SYSCOMMAND => DefWindowProcW(hwnd, msg, wp, lp),
             WM_CLOSE => {
                 log("WM_CLOSE received");
                 let r = DestroyWindow(hwnd);
