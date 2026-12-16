@@ -91,6 +91,17 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  public static IntPtr FindVisibleChildByClass(IntPtr parent, string cls) {
+    IntPtr found = IntPtr.Zero;
+    EnumChildWindows(parent, (h, l) => {
+      if (ClassOf(h) == cls && IsWindowVisible(h)) {
+        RECT r; GetWindowRect(h, out r);
+        if (r.Right - r.Left > 50 && r.Bottom - r.Top > 5) { found = h; return false; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
   public static IntPtr FindMainWindow(uint pid) {
     IntPtr found = IntPtr.Zero;
     EnumWindows((h, l) => {
@@ -1169,7 +1180,7 @@ public static class U32D {
   [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
   Log "start menu rect=$($smRect.Left),$($smRect.Top)-$($smRect.Right),$($smRect.Bottom)"
   Assert (($smRect.Right - $smRect.Left) -ge 600) 'win11 start menu has Win11 width'
-  $smEdit = [U32]::FindChildByClass($sm, 'Edit')
+  $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
   # v0.7.1: the search cue is the Chinese Win11 wording (own string)
   $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(1024)
