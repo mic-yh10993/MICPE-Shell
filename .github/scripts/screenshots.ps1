@@ -1202,17 +1202,43 @@ public static class U32D {
   Assert (($smRect.Right - $smRect.Left) -ge 600) 'win11 start menu has Win11 width'
   $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
-  # v0.7.1: the search cue is the Chinese Win11 wording (own string)
-  $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(1024)
-  [Runtime.InteropServices.Marshal]::WriteInt16($cueBuf, 0)
-  # EM_GETCUEBANNER is Unicode-only: SendMessageA would convert the
-  # cue through CP1252 on the en-US runner and destroy the Chinese
-  $cueRet = [U32]::SendMessageW($smEdit, 0x1502, [IntPtr]512, $cueBuf)  # EM_GETCUEBANNER
-  $cueText = [Runtime.InteropServices.Marshal]::PtrToStringUni($cueBuf)
-  [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
-  $editRect = New-Object U32+RECT
-  [U32]::GetWindowRect($smEdit, [ref]$editRect) | Out-Null
-  Log "start menu search cue=$cueText ret=$cueRet editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom) isWindow=$([U32]::IsWindow($smEdit)) children=$([U32]::DumpChildren($sm))"
+  # v0.7.1: the search cue is the Chinese Win11 wording (own string).
+  # The menu window can be recreated under us (taskbar reload), so
+  # re-find the menu/edit and reopen if the handles went stale.
+  $cueText = ''
+  foreach ($try in 1..3) {
+    if (-not [U32]::IsWindow($smEdit)) {
+      $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+      if ($sm -eq [IntPtr]::Zero) {
+        $sc = GetStartCentre
+        [U32]::ClickAt($sc.x, $sc.y)
+        $deadline = (Get-Date).AddSeconds(4)
+        while ((Get-Date) -lt $deadline) {
+          $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+          if ($sm -ne [IntPtr]::Zero) { break }
+          Start-Sleep -Milliseconds 400
+        }
+      }
+      if ($sm -ne [IntPtr]::Zero) { $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit') }
+    }
+    if ($smEdit -eq [IntPtr]::Zero -or -not [U32]::IsWindow($smEdit)) {
+      Log "cue read try ${try}: no live edit, retrying"
+      Start-Sleep -Milliseconds 600
+      continue
+    }
+    $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(1024)
+    [Runtime.InteropServices.Marshal]::WriteInt16($cueBuf, 0)
+    # EM_GETCUEBANNER is Unicode-only: SendMessageA would convert the
+    # cue through CP1252 on the en-US runner and destroy the Chinese
+    $cueRet = [U32]::SendMessageW($smEdit, 0x1502, [IntPtr]512, $cueBuf)  # EM_GETCUEBANNER
+    $cueText = [Runtime.InteropServices.Marshal]::PtrToStringUni($cueBuf)
+    [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
+    $editRect = New-Object U32+RECT
+    [U32]::GetWindowRect($smEdit, [ref]$editRect) | Out-Null
+    Log "start menu search cue=$cueText ret=$cueRet editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom) isWindow=$([U32]::IsWindow($smEdit)) children=$([U32]::DumpChildren($sm))"
+    if ($cueText -eq '搜索应用、设置和文档') { break }
+    Start-Sleep -Milliseconds 600
+  }
   Assert ($cueText -eq '搜索应用、设置和文档') 'start menu search cue is Chinese'
   # The runner codepage is en-US: an ANSI edit cannot receive CJK via
   # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
