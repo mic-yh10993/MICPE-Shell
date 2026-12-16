@@ -2078,6 +2078,11 @@ LRESULT NotifyArea::HandleIconIdent(COPYDATASTRUCT *pcds)
 
     MicpeTrayIdentCDS *ptr = (MicpeTrayIdentCDS *)pcds->lpData;
     NOTIFYICONDATA *pnid = &ptr->nicon_data;
+    MicpeTaskbarLog(TEXT("HandleIconIdent cbData=%lu code=%lu nidCbSize=%lu unicode=%d ansi=%d"),
+                    (unsigned long)pcds->cbData, (unsigned long)ptr->notify_code,
+                    (unsigned long)pnid->cbSize,
+                    (int)IS_NID_UNICODE_SIZE(pnid->cbSize),
+                    (int)IS_NID_ANSI_SIZE(pnid->cbSize));
 
     RECT rect;
     bool haveRect = false;
