@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // MICPE-Shell Win11 start menu window; see win11startmenu.h.
 //
 // Behaviour basis (Win11 start menu, adapted to the PE/SYSTEM session):

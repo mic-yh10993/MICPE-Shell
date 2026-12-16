@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright 2003, 2004, 2005 Martin Fuchs
  *
  * This library is free software; you can redistribute it and/or
@@ -1471,6 +1471,22 @@ void TaskBar::RebuildGroups()
             if (!used[j] && _groups[j].key == key) {
                 found = (int)j;
                 break;
+            }
+        }
+        if (found < 0 && _pinnedRaw[i].compare(TEXT("@explorer")) == 0) {
+            // The @explorer pin launches through the core, but its
+            // windows belong to MICPE-Explorer.exe: merge by basename
+            // so the pinned button tracks those windows (Win11 does).
+            for (size_t j = 0; j < _groups.size(); ++j) {
+                if (used[j])
+                    continue;
+                size_t slash = _groups[j].exePath.rfind(TEXT('\\'));
+                String base = slash == String::npos ? _groups[j].exePath
+                                                    : _groups[j].exePath.substr(slash + 1);
+                if (MicpeLowerPath(base) == TEXT("micpe-explorer.exe")) {
+                    found = (int)j;
+                    break;
+                }
             }
         }
         if (found >= 0) {

@@ -414,19 +414,14 @@ public static class IconLoc {
   Start-Sleep -Seconds 1
 
   # ---- start menu + seeded standard apps (acceptance 6) ----
-  # v0.7.0: Win11 taskbar is the default. The start button is a
-  # MicpeTaskbarButton in the centered group; its centre follows the
-  # layout formula (88 = start+search, task buttons titled 148 wide).
-  $trayRect0 = New-Object U32+RECT
-  [U32]::GetWindowRect($tray, [ref]$trayRect0) | Out-Null
-  $scrW0 = $trayRect0.Right - $trayRect0.Left
-  $scale0 = [Math]::Max(1.0, ($trayRect0.Bottom - $trayRect0.Top) / 48.0)
-  $taskW0 = [int](3 * 148 * $scale0 + 2 * 4 * $scale0)
-  $groupX0 = [int](($scrW0 - (88 * $scale0 + $taskW0)) / 2)
-  $startCx = $trayRect0.Left + $groupX0 + [int](20 * $scale0)
-  $startCy = [int](($trayRect0.Top + $trayRect0.Bottom) / 2)
-  Log "win11 start button centre=($startCx,$startCy) screenW=$scrW0"
-  [U32]::ClickAt($startCx, $startCy)
+  # v0.7.0: Win11 taskbar is the default. The start button is the
+  # first MicpeTaskbarButton child (created before search/show-desktop).
+  $startBtn = [U32]::FindChildByClass($tray, 'MicpeTaskbarButton')
+  Assert ($startBtn -ne [IntPtr]::Zero) 'win11 start button exists'
+  $btnRect = New-Object U32+RECT
+  [U32]::GetWindowRect($startBtn, [ref]$btnRect) | Out-Null
+  Log "win11 start button rect=$($btnRect.Left),$($btnRect.Top)-$($btnRect.Right),$($btnRect.Bottom)"
+  [U32]::ClickAt([int](($btnRect.Left + $btnRect.Right) / 2), [int](($btnRect.Top + $btnRect.Bottom) / 2))
   $startMenu = WaitWindow 'start menu visible (MicpeStartMenu)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens (visible)'
   Start-Sleep -Milliseconds 600
@@ -1077,25 +1072,31 @@ public static class U32B {
   $scrW = $trayRect.Right - $trayRect.Left
   $scale = [Math]::Max(1.0, ($trayRect.Bottom - $trayRect.Top) / 48.0)
   $barCy = [int](($trayRect.Top + $trayRect.Bottom) / 2)
-  function StartCentre($groups) {
-    $btnW = 148.0; $avail = $scrW - 94 * $scale - 96 * $scale
-    if ($groups * 148 * $scale + ($groups - 1) * 4 * $scale -gt $avail) { $btnW = 40.0 }
-    $taskW = $groups * $btnW * $scale + ($groups - 1) * 4 * $scale
-    $gx = [int](($scrW - (88 * $scale + $taskW)) / 2)
-    return @{ gx = $gx; btnW = $btnW; taskW = $taskW }
+  function GetStartCentre {
+    $b = [U32]::FindChildByClass($tray, 'MicpeTaskbarButton')
+    $r = New-Object U32+RECT
+    [U32]::GetWindowRect($b, [ref]$r) | Out-Null
+    return @{ x = [int](($r.Left + $r.Right) / 2); y = [int](($r.Top + $r.Bottom) / 2); left = $r.Left }
+  }
+  function GetTaskFirstCentre {
+    $tb = [U32]::FindChildByClass($tray, 'MSTaskSwWClass')
+    $r = New-Object U32+RECT
+    [U32]::GetWindowRect($tb, [ref]$r) | Out-Null
+    return @{ x = $r.Left + [int](20 * $scale); y = [int](($r.Top + $r.Bottom) / 2); left = $r.Left; width = $r.Right - $r.Left }
   }
   # taskbar surfaces: centred start glyph + clock text are painted
   CaptureWindow $tray 'taskbar-win11.png'
-  $lay = StartCentre 3
+  $sc0 = GetStartCentre
   $tbPath = Join-Path $shots 'taskbar-win11.png'
-  $startPx = NonBgPixels $tbPath ($lay.gx + 4) 6 ($lay.gx + [int](84 * $scale)) 42
+  $startPx = NonBgPixels $tbPath ($sc0.left - $trayRect.Left + 4) 6 ($sc0.left - $trayRect.Left + [int](84 * $scale)) 42
   Log "win11 taskbar start/search non-bg pixels=$startPx"
   Assert ($startPx -gt 150) 'win11 taskbar start+search buttons painted'
   $clockPx = NonBgPixels $tbPath ($scrW - [int](86 * $scale)) 6 ($scrW - [int](12 * $scale)) 42
   Log "win11 taskbar clock non-bg pixels=$clockPx"
   Assert ($clockPx -gt 40) 'win11 taskbar clock painted'
   # start menu: open, search Notepad by name, launch it from results
-  [U32]::ClickAt($trayRect.Left + $lay.gx + [int](20 * $scale), $barCy)
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
   $sm = WaitWindow 'win11 start menu' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($sm -ne [IntPtr]::Zero) 'win11 start menu opens from taskbar button'
   Start-Sleep -Milliseconds 600
@@ -1122,7 +1123,8 @@ public static class U32B {
   Assert ($np -ne [IntPtr]::Zero) 'start menu search launches Notepad'
   if ($np -ne [IntPtr]::Zero) { [U32]::PostMessage($np, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1 }
   # power secondary menu
-  [U32]::ClickAt($trayRect.Left + $lay.gx + [int](20 * $scale), $barCy)
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
   $sm = WaitWindow 'win11 start menu (power)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($sm -ne [IntPtr]::Zero) 'win11 start menu reopens'
   [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
@@ -1134,18 +1136,17 @@ public static class U32B {
   Esc; Start-Sleep -Milliseconds 300; Esc
   Start-Sleep -Seconds 1
   # task button: first pinned (explorer) opens This PC, second click minimizes
-  $lay4 = StartCentre 3
-  $taskCx = $trayRect.Left + $lay4.gx + [int](88 * $scale) + [int]($lay4.btnW * $scale / 2)
-  [U32]::ClickAt($taskCx, $barCy)
+  $tf = GetTaskFirstCentre
+  Log "taskbar task area left=$($tf.left) width=$($tf.width)"
+  [U32]::ClickAt($tf.x, $tf.y)
   $pcWin = WaitWindow 'This PC from task button' 15 { [U32]::FindTitleContains('This PC', 0) }
   if ($pcWin -eq [IntPtr]::Zero) { $pcWin = WaitWindow 'This PC from task button (zh)' 5 { [U32]::FindTitleContains('此电脑', 0) } }
   Assert ($pcWin -ne [IntPtr]::Zero) 'task button click opens This PC'
   Start-Sleep -Seconds 1
   CaptureWindow $tray 'taskbar-taskbutton.png'
   # the group recentres with the new window group: recompute before re-clicking
-  $lay5 = StartCentre 4
-  $taskCx2 = $trayRect.Left + $lay5.gx + [int](88 * $scale) + [int]($lay5.btnW * $scale / 2)
-  [U32]::ClickAt($taskCx2, $barCy)
+  $tf2 = GetTaskFirstCentre
+  [U32]::ClickAt($tf2.x, $tf2.y)
   Start-Sleep -Seconds 1
   $iconic = [U32B]::IsIconic($pcWin)
   Log "This PC iconic after second task-button click=$iconic"
@@ -1198,7 +1199,8 @@ public static class U32B {
   [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 2
-  [U32]::ClickAt($trayRect.Left + $lay.gx + [int](20 * $scale), $barCy)
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
   $sm = WaitWindow 'dark start menu' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($sm -ne [IntPtr]::Zero) 'start menu opens in dark theme'
   Start-Sleep -Milliseconds 500
