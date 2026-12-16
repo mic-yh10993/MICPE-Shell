@@ -1145,8 +1145,10 @@ public static class U32D {
   Start-Sleep -Seconds 1
   CaptureWindow $tray 'taskbar-taskbutton.png'
   # minimize-on-click applies to the foreground window: establish that
-  # precondition deterministically before the second click
-  [U32]::SetForegroundWindow($pcWin) | Out-Null
+  # precondition by clicking the window's own title bar first
+  $pcRect = New-Object U32+RECT
+  [U32]::GetWindowRect($pcWin, [ref]$pcRect) | Out-Null
+  [U32]::ClickAt([int](($pcRect.Left + $pcRect.Right) / 2), $pcRect.Top + 12)
   Start-Sleep -Milliseconds 600
   # the group recentres with the new window group: recompute before re-clicking
   $tf2 = GetTaskFirstCentre
