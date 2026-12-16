@@ -443,13 +443,19 @@ public static class IconLoc {
   [U32]::GetWindowRect($startBtn, [ref]$btnRect) | Out-Null
   Log "win11 start button rect=$($btnRect.Left),$($btnRect.Top)-$($btnRect.Right),$($btnRect.Bottom)"
   $startMenu = [IntPtr]::Zero
-  foreach ($try in 1..3) {
+  foreach ($try in 1..5) {
+    # Foreground the taskbar first: a click racing the foreground
+    # shuffle after the Settings window closed can toggle the menu
+    # open and straight back closed before a slow poll sees it.
+    [U32]::SetForegroundWindow($tray) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [U32]::GetWindowRect($startBtn, [ref]$btnRect) | Out-Null
     [U32]::ClickAt([int](($btnRect.Left + $btnRect.Right) / 2), [int](($btnRect.Top + $btnRect.Bottom) / 2))
     $deadline = (Get-Date).AddSeconds(4)
     while ((Get-Date) -lt $deadline) {
       $startMenu = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
       if ($startMenu -ne [IntPtr]::Zero) { break }
-      Start-Sleep -Milliseconds 400
+      Start-Sleep -Milliseconds 150
     }
     if ($startMenu -ne [IntPtr]::Zero) { break }
     Log "start menu not visible after click try $try, retrying"

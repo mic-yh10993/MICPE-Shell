@@ -859,6 +859,7 @@ struct SmState {
     bool menuOpen;    // a Win11 menu surface is tracking above us
     DWORD menuCloseTick; // last menu-surface close (activation grace)
     DWORD hideTick;   // last activation-loss hide (start-button race)
+    DWORD showTick;   // last show (foreground-shuffle grace)
     int winW, winH;   // device px
 
     SmState()
@@ -868,7 +869,8 @@ struct SmState {
           selPinned(0), selAll(0), selSearch(0), selFooter(1),
           hoverPinned(-1), hoverAll(-1), hoverSearch(-1), hoverRecent(-1),
           hoverFooter(-1), scrollPinned(0), scrollAll(0), scrollSearch(0),
-          menuOpen(false), menuCloseTick(0), hideTick(0), winW(0), winH(0) {}
+          menuOpen(false), menuCloseTick(0), hideTick(0), showTick(0),
+          winW(0), winH(0) {}
 };
 
 SmState *g_sm = NULL;
@@ -1968,6 +1970,7 @@ void ShowMenu(SmState *s)
         SetWindowText(s->hwndEdit, TEXT(""));
     PlaceWindow(s);
     ShowWindow(s->hwnd, SW_SHOW);
+    s->showTick = GetTickCount();
     SetForegroundWindow(s->hwnd);
     if (s->hwndEdit)
         SetFocus(s->hwndEdit);
@@ -2329,10 +2332,13 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     case WM_ACTIVATE:
-        // The grace window covers the activation shuffle while a menu
-        // surface above us tears down and foreground returns here.
+        // The grace windows cover the activation shuffle while a menu
+        // surface above us tears down and foreground returns here, and
+        // the foreground shuffle right after showing (a WA_INACTIVE
+        // racing the show must not hide the menu before it is seen).
         if (LOWORD(wp) == WA_INACTIVE && !s->menuOpen &&
-            GetTickCount() - s->menuCloseTick > 200)
+            GetTickCount() - s->menuCloseTick > 200 &&
+            GetTickCount() - s->showTick > 800)
             HideMenu(s, true);
         return 0;
     case WM_KEYDOWN:
