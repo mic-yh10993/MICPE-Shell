@@ -2001,6 +2001,10 @@ bool NotifyArea::GetTrayIconRect(HWND hWnd, UINT uID, const GUID *guid, bool has
             }
         }
     }
+    MicpeTaskbarLog(TEXT("GetRect hWnd=%p uID=%u guid=%d found=%d hasRect=%d overflow=%d"),
+                    hWnd, uID, (int)hasGuid, (int)(found != NULL),
+                    found ? (int)found->_hasRect : 0,
+                    found ? (int)found->_inOverflow : 0);
     if (!found)
         return false;
 

@@ -1210,15 +1210,13 @@ public static class U32D {
   $grc = [U32D]::Shell_NotifyIconGetRect([ref]$ident, [ref]$gr)
   Log "Shell_NotifyIconGetRect rc=$grc rect=$($gr.Left),$($gr.Top)-$($gr.Right),$($gr.Bottom)"
   Assert ($grc -eq 0 -and $gr.Right -gt $gr.Left -and $gr.Left -ge $trayRect.Left -and $gr.Right -le $trayRect.Right -and $gr.Top -ge $trayRect.Top -and $gr.Bottom -le $trayRect.Bottom) 'tray GetRect returns a true in-taskbar rect'
+  # the true rect sits in the tray zone (right side), not the cursor fallback
+  Assert ($gr.Left -gt ($trayRect.Right - [int](220 * $scale))) 'tray GetRect rect is in the tray zone (not cursor fallback)'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null  # NIM_DELETE
   $probeForm.Close(); $probeForm.Dispose(); $probeIco.Dispose()
   # clock click opens quick settings
   [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
-  $pq2 = WaitWindow 'quick settings from clock' 12 { [U32]::FindByClass('MicpePanels') }
-  if ($pq2 -eq [IntPtr]::Zero) {
-    $panProc = Get-Process MICPE-Panels -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($panProc) { $pq2 = [U32]::FindMainWindow([uint32]$panProc.Id) }
-  }
+  $pq2 = WaitWindow 'quick settings from clock' 12 { [U32]::FindByClass('MICPE_Panels') }
   Assert ($pq2 -ne [IntPtr]::Zero) 'clock click opens quick settings'
   if ($pq2 -ne [IntPtr]::Zero) { CaptureWindow $pq2 'panels-from-clock.png'; [U32]::PostMessage($pq2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1 }
   # dark theme reaches the start menu too
