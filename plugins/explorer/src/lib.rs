@@ -737,6 +737,7 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 unsafe extern "system" {
     fn ImageList_GetIconSize(himl: *mut std::ffi::c_void, cx: *mut i32, cy: *mut i32) -> i32;
     fn ImageList_Draw(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, style: u32) -> i32;
+    fn ImageList_DrawEx(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, cx: i32, cy: i32, bk: u32, fg: u32, style: u32) -> i32;
 }
 
 // ---------------------------------------------------------------------------
@@ -760,11 +761,11 @@ fn icon_force_fallback() -> bool {
 /// Comparing signatures rendered any other way (DrawIconEx on a
 /// GetIcon copy) is unreliable: the local DefView list and the
 /// system list store alpha differently and the renders diverge.
-unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 256]> {
-    let px = 16;
+unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 1024]> {
+    let px = 32;
     let dc = CreateCompatibleDC(null_mut());
     if dc.is_null() {
-        return Some([0xFFFF_00FF; 256]);
+        return Some([0xFFFF_00FF; 1024]);
     }
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -777,19 +778,22 @@ unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 256]> {
     let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
     if bmp.is_null() || bits.is_null() {
         DeleteDC(dc);
-        return Some([0xFFFF_00FF; 256]);
+        return Some([0xFFFF_00FF; 1024]);
     }
     let old = SelectObject(dc, bmp as _);
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
     pixels.fill(0xFFFF_00FF);
-    ImageList_Draw(himl as *mut std::ffi::c_void, i, dc, 0, 0, 0x0001);
-    let mut sig = [0u32; 256];
+    // DrawEx scales to 32x32 whatever the list's native icon size is
+    // (the local DefView list and the system list differ), so both
+    // signatures cover the whole artwork at the same scale.
+    ImageList_DrawEx(himl as *mut std::ffi::c_void, i, dc, 0, 0, px, px, 0xFFFF_FFFF, 0xFFFF_FFFF, 0x0001);
+    let mut sig = [0u32; 1024];
     sig.copy_from_slice(pixels);
     let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
     SelectObject(dc, old);
     DeleteObject(bmp as _);
     DeleteDC(dc);
-    if changed < 3 { None } else { Some(sig) }
+    if changed < 12 { None } else { Some(sig) }
 }
 
 /// Generic-placeholder test for DefView's own image list. DefView
@@ -799,8 +803,8 @@ unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 256]> {
 /// both sides from image lists keeps the pixel comparison honest
 /// (image-list icons and SHGetFileInfo resource icons render with
 /// different backgrounds and never match).
-fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
-    static SIGS: std::sync::OnceLock<(Option<[u32; 256]>, Option<[u32; 256]>)> = std::sync::OnceLock::new();
+fn generic_signatures() -> (Option<[u32; 1024]>, Option<[u32; 1024]>) {
+    static SIGS: std::sync::OnceLock<(Option<[u32; 1024]>, Option<[u32; 1024]>)> = std::sync::OnceLock::new();
     *SIGS.get_or_init(|| unsafe {
         let (doc_idx, app_idx) = generic_indexes();
         let mut ppv: *mut std::ffi::c_void = null_mut();
@@ -810,7 +814,7 @@ fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
             return (None, None);
         }
         let himl = ppv as isize;
-        let sig_of = |idx: i32| -> Option<[u32; 256]> {
+        let sig_of = |idx: i32| -> Option<[u32; 1024]> {
             if idx < 0 {
                 return None;
             }
@@ -821,10 +825,10 @@ fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
 }
 
 /// Over the pixels where either icon draws, at least 85% must agree.
-fn sig_generic_match(a: &[u32; 256], b: &[u32; 256]) -> (bool, usize, usize) {
+fn sig_generic_match(a: &[u32; 1024], b: &[u32; 1024]) -> (bool, usize, usize) {
     let mut union = 0;
     let mut agree = 0;
-    for i in 0..256 {
+    for i in 0..1024 {
         let (x, y) = (a[i], b[i]);
         if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
             continue;
@@ -835,7 +839,7 @@ fn sig_generic_match(a: &[u32; 256], b: &[u32; 256]) -> (bool, usize, usize) {
             agree += 1;
         }
     }
-    (union > 20 && agree * 100 >= union * 85, agree, union)
+    (union > 80 && agree * 100 >= union * 85, agree, union)
 }
 
 /// System image-list indexes of the generic document / generic app
@@ -874,9 +878,11 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
             let (doc_m, doc_agree, doc_union) = doc.map(|d| sig_generic_match(&sig, &d)).unwrap_or((false, 0, 0));
             let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
             let verdict = doc_m || app_m;
-            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={}", doc.is_some(), app.is_some()));
+            let (mut icx, mut icy) = (0, 0);
+            ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut icx, &mut icy);
+            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={} list_icon={icx}x{icy}", doc.is_some(), app.is_some()));
             if !verdict {
-                let sample = |s: &[u32; 256]| -> String {
+                let sample = |s: &[u32; 1024]| -> String {
                     s.iter().enumerate().filter(|&(_, p)| *p != 0xFFFF_00FF).take(6).map(|(k, p)| format!("{k}:{p:08X}")).collect::<Vec<_>>().join(" ")
                 };
                 log(&format!("icon-sig i={i} cand[{}] doc[{}]", sample(&sig), doc.map(|d| sample(&d)).unwrap_or_default()));
