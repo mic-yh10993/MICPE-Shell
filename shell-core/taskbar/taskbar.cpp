@@ -538,6 +538,8 @@ void TaskBar::ActivateApp(TaskBarMap::iterator it, bool can_minimize, bool can_r
 
     bool minimize_it = can_minimize && !IsIconic(hwnd) &&
                        (hwnd == GetForegroundWindow() || hwnd == _last_foreground_wnd);
+    MicpeTaskbarLog(TEXT("ActivateApp hwnd=%p fg=%p last=%p minimize=%d"),
+                    hwnd, GetForegroundWindow(), _last_foreground_wnd, (int)minimize_it);
 
     // switch to selected application window
     if (can_restore && !minimize_it)
@@ -1653,6 +1655,8 @@ void TaskBar::OnGroupClick(int groupIdx)
         LaunchGroupApp(g);
         return;
     }
+    MicpeTaskbarLog(TEXT("OnGroupClick idx=%d windows=%d pinned=%d"),
+                    groupIdx, (int)g.windows.size(), (int)g.pinned);
     if (g.windows.size() == 1) {
         ActivateWindow(g.windows[0]);
         return;
