@@ -22,6 +22,50 @@ static void MicpeLog(LPCTSTR text)
     OutputDebugString(TEXT("\n"));
 }
 
+// Append one diagnostic line to %TEMP%\micpe-open.log (the same log
+// the open chain uses; CI reads it, and it survives in PE for
+// post-mortem). Best-effort only.
+static void MicpeSeedLog(LPCTSTR text)
+{
+    MicpeLog(text);
+    TCHAR path[MAX_PATH];
+    if (GetTempPath(MAX_PATH, path) == 0)
+        return;
+    if (FAILED(StringCchCat(path, MAX_PATH, TEXT("micpe-open.log"))))
+        return;
+    HANDLE file = CreateFile(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    char line[512];
+    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, line, sizeof(line) - 2, NULL, NULL);
+    if (n > 1) {
+        line[n - 1] = '\n';
+        DWORD written = 0;
+        WriteFile(file, line, (DWORD)n, &written, NULL);
+    }
+    CloseHandle(file);
+}
+
+// Enable SeBackup/SeRestore so REG_OPTION_BACKUP_RESTORE can bypass
+// restrictive key DACLs (some HKLM CLSID DefaultIcon keys deny even
+// administrators; PE runs as SYSTEM, which holds these privileges).
+static void MicpeEnableBackupRestorePrivileges()
+{
+    HANDLE token = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
+        return;
+    const LPCTSTR names[2] = { SE_BACKUP_NAME, SE_RESTORE_NAME };
+    for (int i = 0; i < 2; ++i) {
+        TOKEN_PRIVILEGES tp;
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        if (LookupPrivilegeValue(NULL, names[i], &tp.Privileges[0].Luid))
+            AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), NULL, NULL);
+    }
+    CloseHandle(token);
+}
+
 BOOL MicpeModuleDirPath(LPTSTR buffer, DWORD bufferChars)
 {
     if (!buffer || bufferChars == 0)
@@ -498,8 +542,21 @@ static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
     HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
     for (int i = 0; i < 2; ++i) {
         HKEY key = NULL;
-        if (RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
-                           NULL, &key, NULL) != ERROR_SUCCESS)
+        LONG rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
+                                 NULL, &key, NULL);
+        if (rc != ERROR_SUCCESS && i == 1) {
+            // HKLM CLSID keys may deny administrators via DACL; the
+            // backup/restore open bypasses the DACL (PE runs as
+            // SYSTEM and holds the privileges).
+            MicpeEnableBackupRestorePrivileges();
+            rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
+                                KEY_WRITE, NULL, &key, NULL);
+        }
+        TCHAR msg[384];
+        StringCchPrintf(msg, 384, TEXT("seed DefaultIcon %s %s -> -%d rc=%ld"),
+                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), classesKey, resId, rc);
+        MicpeSeedLog(msg);
+        if (rc != ERROR_SUCCESS)
             continue;
         RegSetValueEx(key, valueName, 0, REG_SZ, (const BYTE *)value,
                       (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));

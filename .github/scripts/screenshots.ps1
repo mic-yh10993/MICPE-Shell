@@ -282,6 +282,33 @@ try {
     $hklmBin = Get-ItemProperty -Path 'HKLM:\Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon' -ErrorAction Stop
     Log "HKLM recycle DefaultIcon empty=$($hklmBin.empty) full=$($hklmBin.full)"
   } catch { Log "HKLM recycle DefaultIcon unreadable: $($_.Exception.Message)" }
+  # diagnostic: what icon location does shell32 resolve for the
+  # Recycle Bin namespace item right now?
+  Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class IconLoc {
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+  public static extern int SHParseDisplayName(string name, IntPtr bc, out IntPtr pidl, uint attrs, out uint eaten);
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+  public static extern IntPtr SHGetFileInfo(IntPtr pidl, uint attrs, ref SHFILEINFO info, uint size, uint flags);
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public struct SHFILEINFO {
+    public IntPtr hIcon; public int iIcon; public uint dwAttributes;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string szDisplayName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string szTypeName;
+  }
+}
+'@
+  $pidl = [IntPtr]::Zero; $eaten = 0
+  $hr = [IconLoc]::SHParseDisplayName('shell:RecycleBinFolder', [IntPtr]::Zero, [ref]$pidl, 0, [ref]$eaten)
+  if ($hr -eq 0 -and $pidl -ne [IntPtr]::Zero) {
+    $info = New-Object IconLoc+SHFILEINFO
+    [IconLoc]::SHGetFileInfo($pidl, 0, [ref]$info, [uint32][System.Runtime.InteropServices.Marshal]::SizeOf($info), 0x1000 -bor 0x0008) | Out-Null
+    Log "recycle icon location: $($info.szDisplayName) index=$($info.iIcon)"
+  } else { Log "recycle SHParseDisplayName hr=$hr" }
+  if (Test-Path $openLog) { Get-Content $openLog | Where-Object { $_ -match 'seed DefaultIcon' } | Select-Object -First 8 | ForEach-Object { Log $_ } }
   Start-Sleep -Seconds 3
   # keep runner terminal windows out of the screen captures
   [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
