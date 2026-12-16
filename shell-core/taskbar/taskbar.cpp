@@ -1141,6 +1141,10 @@ static HICON MicpeMakeTaskIcon(HICON src, bool &owned)
 {
     owned = false;
     int sz = MicpeTaskIconSize();
+    // a window without its own icon reports the shared default app
+    // icon: that is the generic placeholder, use the built-in one
+    if (src && src == (HICON)LoadIcon(NULL, IDI_APPLICATION))
+        src = NULL;
     if (src && !MicpeIconForceFallback()) {
         HICON copy = (HICON)CopyImage(src, IMAGE_ICON, sz, sz, 0);
         if (copy) {
@@ -1176,7 +1180,18 @@ static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
 
         SHFILEINFO sfi;
         memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(exePath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+        if (SHGetFileInfo(exePath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SYSICONINDEX) && sfi.hIcon) {
+            // generic placeholder index: the exe carries no icon of
+            // its own, so the built-in app icon is the honest one
+            SHFILEINFO probe;
+            memset(&probe, 0, sizeof(probe));
+            int genericApp = SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &probe,
+                                           sizeof(probe), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
+                                 ? probe.iIcon : -1;
+            if (genericApp >= 0 && sfi.iIcon == genericApp) {
+                DestroyIcon(sfi.hIcon);
+                return MicpeFallbackAppIcon();
+            }
             HICON out = MicpeMakeTaskIcon(sfi.hIcon, owned);
             DestroyIcon(sfi.hIcon);
             return out;

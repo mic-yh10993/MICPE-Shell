@@ -357,95 +357,25 @@ bool IconForceFallback()
     return force != 0;
 }
 
-// 16x16 pixel signature (magenta background); returns false when the
-// icon draws nothing. Comparing at 16px with a per-channel tolerance
-// recognises the same artwork across icon sizes (exact hashes do not
-// survive rescaling between 16/24/32px sources).
-bool IconPixelSignature16(HICON icon, DWORD sig[256])
+// System image-list indexes of the generic document / generic app
+// icons: an entry resolving to one of these counts as "system could
+// not provide a real icon" (exact at any icon size).
+void GenericIconIndexes(int &docIdx, int &appIdx)
 {
-    if (!icon)
-        return false;
-    for (int i = 0; i < 256; ++i)
-        sig[i] = 0xFFFF00FF;
-    const int px = 16;
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc)
-        return true; // cannot test: treat as a real icon
-    BITMAPINFO bi = {0};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = px;
-    bi.bmiHeader.biHeight = -px;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bmp || !bits) {
-        if (bmp) DeleteObject(bmp);
-        DeleteDC(dc);
-        return true;
-    }
-    HGDIOBJ ob = SelectObject(dc, bmp);
-    DWORD *pixels = (DWORD *)bits;
-    for (int i = 0; i < px * px; ++i)
-        pixels[i] = 0xFFFF00FF;
-    DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
-    int changed = 0;
-    for (int i = 0; i < px * px; ++i) {
-        sig[i] = pixels[i];
-        if (pixels[i] != 0xFFFF00FF)
-            ++changed;
-    }
-    SelectObject(dc, ob);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    return changed >= 3;
-}
-
-bool IconSigMatch(const DWORD a[256], const DWORD b[256])
-{
-    // over the pixels where either icon draws, >=85% must agree
-    int unionPx = 0, agree = 0;
-    for (int i = 0; i < 256; ++i) {
-        if (a[i] == 0xFFFF00FF && b[i] == 0xFFFF00FF)
-            continue;
-        ++unionPx;
-        int dr = (int)((a[i] >> 16) & 0xFF) - (int)((b[i] >> 16) & 0xFF);
-        int dg = (int)((a[i] >> 8) & 0xFF) - (int)((b[i] >> 8) & 0xFF);
-        int db = (int)(a[i] & 0xFF) - (int)(b[i] & 0xFF);
-        if (dr < 0) dr = -dr;
-        if (dg < 0) dg = -dg;
-        if (db < 0) db = -db;
-        if (dr <= 24 && dg <= 24 && db <= 24)
-            ++agree;
-    }
-    return unionPx > 20 && agree * 100 >= unionPx * 85;
-}
-
-bool IconIsGenericPlaceholder(HICON icon)
-{
-    static DWORD genericDoc[256], genericApp[256];
-    static bool docReady = false, appReady = false, genericReady = false;
-    if (!genericReady) {
-        genericReady = true;
+    static int cachedDoc = -2, cachedApp = -2;
+    if (cachedDoc == -2) {
         SHFILEINFO sfi;
         memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            docReady = IconPixelSignature16(sfi.hIcon, genericDoc);
-            DestroyIcon(sfi.hIcon);
-        }
+        cachedDoc = SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                                  sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
+                        ? sfi.iIcon : -1;
         memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            appReady = IconPixelSignature16(sfi.hIcon, genericApp);
-            DestroyIcon(sfi.hIcon);
-        }
+        cachedApp = SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                                  sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
+                        ? sfi.iIcon : -1;
     }
-    DWORD sig[256];
-    if (!IconPixelSignature16(icon, sig))
-        return true;
-    return (docReady && IconSigMatch(sig, genericDoc)) || (appReady && IconSigMatch(sig, genericApp));
+    docIdx = cachedDoc;
+    appIdx = cachedApp;
 }
 
 String ResolveLinkTargetPath(LPCTSTR linkPath)
@@ -518,7 +448,7 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
 {
     SHFILEINFO sfi = {0};
-    UINT flags = SHGFI_ICON | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
     DWORD_PTR ok = 0;
     if (!IconForceFallback()) {
         if (entry.pidl) {
@@ -530,7 +460,10 @@ HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
     }
     // v0.7.1: system icon first; blank or generic placeholder falls
     // back to the built-in icon for the entry type.
-    if (ok && sfi.hIcon && IconHasVisiblePixels(sfi.hIcon) && !IconIsGenericPlaceholder(sfi.hIcon))
+    int docIdx = -1, appIdx = -1;
+    GenericIconIndexes(docIdx, appIdx);
+    bool generic = (docIdx >= 0 && sfi.iIcon == docIdx) || (appIdx >= 0 && sfi.iIcon == appIdx);
+    if (ok && sfi.hIcon && !generic && IconHasVisiblePixels(sfi.hIcon))
         return sfi.hIcon;
     if (sfi.hIcon)
         DestroyIcon(sfi.hIcon);

@@ -795,56 +795,21 @@ unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
     if changed < 3 { None } else { Some(sig) }
 }
 
-fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
-    sig_same(a, b) >= 240
-}
-
-fn sig_same(a: &[u32; 256], b: &[u32; 256]) -> usize {
-    let mut same = 0;
-    for i in 0..256 {
-        let (x, y) = (a[i], b[i]);
-        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
-        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
-            same += 1;
-        }
-    }
-    same
-}
-
-/// Generic-placeholder test: over the pixels where either icon
-/// actually draws (non-background), at least 85% must agree. This
-/// survives rescaling anti-aliasing while real icons (a picture
-/// glyph, a blue text page) disagree on their glyph area.
-fn sig_generic_match(a: &[u32; 256], b: &[u32; 256]) -> (bool, usize, usize) {
-    let mut union = 0;
-    let mut agree = 0;
-    for i in 0..256 {
-        let (x, y) = (a[i], b[i]);
-        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
-            continue;
-        }
-        union += 1;
-        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
-        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
-            agree += 1;
-        }
-    }
-    (union > 20 && agree * 100 >= union * 85, agree, union)
-}
-
-/// Signatures of the system's generic document / generic app icons.
-fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
-    static SIGS: std::sync::OnceLock<(Option<[u32; 256]>, Option<[u32; 256]>)> = std::sync::OnceLock::new();
-    *SIGS.get_or_init(|| unsafe {
-        let probe = |name: &str| -> Option<[u32; 256]> {
+/// System image-list indexes of the generic document / generic app
+/// icons. DefView's listview uses the system image list, so an
+/// item's iImage IS the system index: equality with the generic
+/// index is an exact "system could not provide a real icon" test,
+/// independent of icon sizes or rendering quirks.
+fn generic_indexes() -> (i32, i32) {
+    static IDX: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+    *IDX.get_or_init(|| unsafe {
+        let probe = |name: &str| -> i32 {
             let mut fi: SHFILEINFOW = std::mem::zeroed();
-            let flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
-            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
-                return None;
+            let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
+            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+                return -1;
             }
-            let s = icon_signature(fi.hIcon);
-            DestroyIcon(fi.hIcon);
-            s
+            fi.iIcon
         };
         (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
     })
@@ -862,21 +827,17 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
     if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
         return v;
     }
-    let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
-    let bad = match icon_signature(icon) {
-        None => true,
-        Some(sig) => {
-            let (doc, app) = generic_signatures();
-            let (doc_m, doc_agree, doc_union) = doc.map(|d| sig_generic_match(&sig, &d)).unwrap_or((false, 0, 0));
-            let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
-            let verdict = doc_m || app_m;
-            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={}", doc.is_some(), app.is_some()));
-            verdict
+    let (doc_idx, app_idx) = generic_indexes();
+    let mut bad = (doc_idx >= 0 && i == doc_idx) || (app_idx >= 0 && i == app_idx);
+    if !bad {
+        // blank check: an entry that draws nothing also falls back
+        let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
+        bad = icon_signature(icon).is_none();
+        if !icon.is_null() {
+            DestroyIcon(icon);
         }
-    };
-    if !icon.is_null() {
-        DestroyIcon(icon);
     }
+    log(&format!("icon-verdict i={i} bad={bad} doc_idx={doc_idx} app_idx={app_idx}"));
     VERDICTS.with_borrow_mut(|c| {
         c.insert((himl, i), bad);
     });

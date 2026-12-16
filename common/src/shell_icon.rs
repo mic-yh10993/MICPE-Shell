@@ -190,102 +190,52 @@ fn shget_icon(path: &str, px: i32, use_attrs: bool) -> isize {
     }
 }
 
-/// 16x16 pixel signature of an icon (magenta background); None when
-/// blank. Comparing at 16px with a per-channel tolerance recognises
-/// the same artwork across icon sizes (exact hashes do not survive
-/// rescaling between 16/24/32px sources).
-unsafe fn pixel_signature(icon: isize) -> Option<[u32; 256]> {
-    if icon == 0 {
-        return None;
-    }
-    let px = 16;
-    let dc = CreateCompatibleDC(std::ptr::null_mut());
-    if dc.is_null() {
-        return Some([0xFFFF_00FF; 256]);
-    }
-    let mut bmi: BITMAPINFO = std::mem::zeroed();
-    bmi.bmiHeader.biSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = px;
-    bmi.bmiHeader.biHeight = -px;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    let mut bits: *mut c_void = std::ptr::null_mut();
-    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
-    if bmp.is_null() || bits.is_null() {
-        DeleteDC(dc);
-        return Some([0xFFFF_00FF; 256]);
-    }
-    let old = SelectObject(dc, bmp as _);
-    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
-    pixels.fill(0xFFFF_00FF);
-    DrawIconEx(dc, 0, 0, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
-    let mut sig = [0u32; 256];
-    sig.copy_from_slice(pixels);
-    let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
-    SelectObject(dc, old);
-    DeleteObject(bmp as _);
-    DeleteDC(dc);
-    if changed < 3 { None } else { Some(sig) }
-}
-
-fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
-    // over the pixels where either icon draws, >=85% must agree
-    let mut union = 0;
-    let mut agree = 0;
-    for i in 0..256 {
-        let (x, y) = (a[i], b[i]);
-        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
-            continue;
-        }
-        union += 1;
-        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
-        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
-            agree += 1;
-        }
-    }
-    union > 20 && agree * 100 >= union * 85
-}
-
-/// Signatures of the system's generic document / generic app icons
-/// (v0.7.1: a file icon matching one of these counts as "system
-/// could not provide one" and falls back to built-in).
-fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
-    static SIGS: std::sync::OnceLock<(Option<[u32; 256]>, Option<[u32; 256]>)> = std::sync::OnceLock::new();
-    *SIGS.get_or_init(|| unsafe {
-        let probe = |name: &str| -> Option<[u32; 256]> {
+/// System image-list indexes of the generic document / generic app
+/// icons (v0.7.1: a file icon resolving to one of these counts as
+/// "system could not provide one" and falls back to built-in).
+fn generic_indexes() -> (i32, i32) {
+    static IDX: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
+    *IDX.get_or_init(|| unsafe {
+        let probe = |name: &str| -> i32 {
             let mut fi: SHFILEINFOW = std::mem::zeroed();
-            let flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
-            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
-                return None;
+            let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
+            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+                return -1;
             }
-            let s = pixel_signature(fi.hIcon as isize);
-            DestroyIcon(fi.hIcon);
-            s
+            fi.iIcon
         };
         (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
     })
 }
 
-unsafe fn is_generic(icon: isize) -> bool {
-    match pixel_signature(icon) {
-        None => true,
-        Some(sig) => {
-            let (doc, app) = generic_signatures();
-            doc.is_some_and(|d| sig_match(&sig, &d)) || app.is_some_and(|a| sig_match(&sig, &a))
-        }
-    }
-}
-
 /// shget_icon for file icons: a generic placeholder counts as a miss
 /// (destroyed, 0 returned) so the chain reaches the built-in icon.
+/// The generic test is the system icon index (exact at any size);
+/// blank icons are already rejected by accept().
 fn file_shget_icon(path: &str, px: i32, use_attrs: bool) -> isize {
-    let ic = shget_icon(path, px, use_attrs);
-    if ic != 0 && unsafe { is_generic(ic) } {
-        unsafe { DestroyIcon(ic as _) };
-        return 0;
+    unsafe {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        let mut flags = SHGFI_ICON | SHGFI_SYSICONINDEX | if px > 24 { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
+        let attr = if use_attrs {
+            flags |= SHGFI_USEFILEATTRIBUTES;
+            if std::path::Path::new(path).is_dir() { 0x10 } else { 0x80 }
+        } else {
+            0
+        };
+        if SHGetFileInfoW(wide(path).as_ptr(), attr, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+            return 0;
+        }
+        let ic = accept(fi.hIcon as isize, px);
+        if ic == 0 {
+            return 0;
+        }
+        let (doc_idx, app_idx) = generic_indexes();
+        if (doc_idx >= 0 && fi.iIcon == doc_idx) || (app_idx >= 0 && fi.iIcon == app_idx) {
+            DestroyIcon(ic as _);
+            return 0;
+        }
+        ic
     }
-    ic
 }
 
 /// v0.7.1 CI evidence switch: force every file icon to the built-in
