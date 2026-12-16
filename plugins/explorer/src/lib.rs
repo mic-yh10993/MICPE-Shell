@@ -795,11 +795,59 @@ unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
     if changed < 3 { None } else { Some(sig) }
 }
 
+/// Generic-placeholder test for DefView's own image list. DefView
+/// builds a per-folder image list (its iImage values are local, not
+/// system indexes), so the generic reference icons must come from an
+/// image list too: ImageList_GetIcon on the system list. Rendering
+/// both sides from image lists keeps the pixel comparison honest
+/// (image-list icons and SHGetFileInfo resource icons render with
+/// different backgrounds and never match).
+fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
+    static SIGS: std::sync::OnceLock<(Option<[u32; 256]>, Option<[u32; 256]>)> = std::sync::OnceLock::new();
+    *SIGS.get_or_init(|| unsafe {
+        let (doc_idx, app_idx) = generic_indexes();
+        let mut ppv: *mut std::ffi::c_void = null_mut();
+        // SHIL_SMALL = 1; IID_IImageList
+        let iid = windows_sys::core::GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
+        if SHGetImageList(1, &iid, &mut ppv) != 0 || ppv.is_null() {
+            return (None, None);
+        }
+        let himl = ppv as isize;
+        let sig_of = |idx: i32| -> Option<[u32; 256]> {
+            if idx < 0 {
+                return None;
+            }
+            let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, idx, 0);
+            let s = icon_signature(icon);
+            if !icon.is_null() {
+                DestroyIcon(icon);
+            }
+            s
+        };
+        (sig_of(doc_idx), sig_of(app_idx))
+    })
+}
+
+/// Over the pixels where either icon draws, at least 85% must agree.
+fn sig_generic_match(a: &[u32; 256], b: &[u32; 256]) -> (bool, usize, usize) {
+    let mut union = 0;
+    let mut agree = 0;
+    for i in 0..256 {
+        let (x, y) = (a[i], b[i]);
+        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
+            continue;
+        }
+        union += 1;
+        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
+        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
+            agree += 1;
+        }
+    }
+    (union > 20 && agree * 100 >= union * 85, agree, union)
+}
+
 /// System image-list indexes of the generic document / generic app
-/// icons. DefView's listview uses the system image list, so an
-/// item's iImage IS the system index: equality with the generic
-/// index is an exact "system could not provide a real icon" test,
-/// independent of icon sizes or rendering quirks.
+/// icons (used to fetch the reference icons from the system list).
 fn generic_indexes() -> (i32, i32) {
     static IDX: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
     *IDX.get_or_init(|| unsafe {
@@ -827,17 +875,21 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
     if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
         return v;
     }
-    let (doc_idx, app_idx) = generic_indexes();
-    let mut bad = (doc_idx >= 0 && i == doc_idx) || (app_idx >= 0 && i == app_idx);
-    if !bad {
-        // blank check: an entry that draws nothing also falls back
-        let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
-        bad = icon_signature(icon).is_none();
-        if !icon.is_null() {
-            DestroyIcon(icon);
+    let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
+    let bad = match icon_signature(icon) {
+        None => true,
+        Some(sig) => {
+            let (doc, app) = generic_signatures();
+            let (doc_m, doc_agree, doc_union) = doc.map(|d| sig_generic_match(&sig, &d)).unwrap_or((false, 0, 0));
+            let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
+            let verdict = doc_m || app_m;
+            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={}", doc.is_some(), app.is_some()));
+            verdict
         }
+    };
+    if !icon.is_null() {
+        DestroyIcon(icon);
     }
-    log(&format!("icon-verdict i={i} bad={bad} doc_idx={doc_idx} app_idx={app_idx}"));
     VERDICTS.with_borrow_mut(|c| {
         c.insert((himl, i), bad);
     });
