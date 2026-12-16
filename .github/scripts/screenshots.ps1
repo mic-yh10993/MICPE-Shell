@@ -1055,10 +1055,9 @@ public static class U32C {
   Start-Sleep -Seconds 1
 
   # ---- v0.7.0: Win11 taskbar + start menu (stage B) ----
-  if (-not ('U32B' -as [type])) {
   Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
-public static class U32B {
+public static class U32D {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT r);
@@ -1113,7 +1112,7 @@ public static class U32B {
   $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalUni('记事')
   [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
-  $editId = [U32B]::GetDlgCtrlID($smEdit)
+  $editId = [U32D]::GetDlgCtrlID($smEdit)
   [U32]::PostMessage($sm, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($editId -band 0xFFFF)), $smEdit) | Out-Null
   Start-Sleep -Seconds 1
   CaptureScreen 'startmenu-search.png'
@@ -1150,7 +1149,7 @@ public static class U32B {
   $tf2 = GetTaskFirstCentre
   [U32]::ClickAt($tf2.x, $tf2.y)
   Start-Sleep -Seconds 1
-  $iconic = [U32B]::IsIconic($pcWin)
+  $iconic = [U32D]::IsIconic($pcWin)
   Log "This PC iconic after second task-button click=$iconic"
   Assert ($iconic) 'task button second click minimizes window'
   [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -1161,7 +1160,7 @@ public static class U32B {
   $probeForm.ShowInTaskbar = $false
   $probeForm.WindowState = 'Minimized'
   $probeForm.Show()
-  $nid = New-Object U32B+NOTIFYICONDATA
+  $nid = New-Object U32D+NOTIFYICONDATA
   $nid.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($nid)
   $nid.hWnd = $probeForm.Handle
   $nid.uID = 42
@@ -1170,7 +1169,7 @@ public static class U32B {
   $probeIco = [System.Drawing.Icon]::ExtractAssociatedIcon($core)
   $nid.hIcon = $probeIco.Handle
   $nid.szTip = 'MICPE tray probe'
-  $added = [U32B]::Shell_NotifyIcon(0, [ref]$nid)  # NIM_ADD
+  $added = [U32D]::Shell_NotifyIcon(0, [ref]$nid)  # NIM_ADD
   Log "Shell_NotifyIcon NIM_ADD=$added"
   Assert ($added) 'tray icon registration accepted'
   Start-Sleep -Seconds 2
@@ -1178,14 +1177,14 @@ public static class U32B {
   $trayPx = NonBgPixels (Join-Path $shots 'taskbar-tray.png') ($scrW - [int](170 * $scale)) 8 ($scrW - [int](90 * $scale)) 40
   Log "tray zone non-bg pixels=$trayPx"
   Assert ($trayPx -gt 20) 'tray icon from Shell_NotifyIcon is painted'
-  $ident = New-Object U32B+NOTIFYICONIDENTIFIER
+  $ident = New-Object U32D+NOTIFYICONIDENTIFIER
   $ident.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($ident)
   $ident.hWnd = $probeForm.Handle; $ident.uID = 42; $ident.guidItem = [Guid]::Empty
-  $gr = New-Object U32B+RECT
-  $grc = [U32B]::Shell_NotifyIconGetRect([ref]$ident, [ref]$gr)
+  $gr = New-Object U32D+RECT
+  $grc = [U32D]::Shell_NotifyIconGetRect([ref]$ident, [ref]$gr)
   Log "Shell_NotifyIconGetRect rc=$grc rect=$($gr.Left),$($gr.Top)-$($gr.Right),$($gr.Bottom)"
   Assert ($grc -eq 0 -and $gr.Right -gt $gr.Left -and $gr.Left -ge $trayRect.Left -and $gr.Right -le $trayRect.Right -and $gr.Top -ge $trayRect.Top -and $gr.Bottom -le $trayRect.Bottom) 'tray GetRect returns a true in-taskbar rect'
-  [U32B]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null  # NIM_DELETE
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null  # NIM_DELETE
   $probeForm.Close(); $probeForm.Dispose(); $probeIco.Dispose()
   # clock click opens quick settings
   [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
