@@ -2091,6 +2091,43 @@ LRESULT NotifyArea::HandleIconIdent(COPYDATASTRUCT *pcds)
         GUID guid;
         bool hasGuid = MicpeNidGuid(pnid, &guid);
         haveRect = GetTrayIconRect(idx._hWnd, idx._uID, hasGuid ? &guid : NULL, hasGuid, &rect);
+    } else {
+        // Real shell32 sends a NOTIFYICONIDENTIFIER, not a full
+        // NOTIFYICONDATA (CI run 187: cbData=40, ident cbSize=32).
+        // Layouts: cbSize=32 -> hWnd+4, uID+12, guid+16 (packed);
+        // cbSize=40 -> hWnd+8, uID+16, guid+24 (x64 aligned);
+        // cbSize=28 -> hWnd+4, uID+8, guid+12 (x86).
+        const BYTE *ident = (const BYTE *)pnid;
+        DWORD identSize = pnid->cbSize;
+        HWND idWnd = NULL;
+        UINT idUid = 0;
+        GUID guid;
+        bool hasGuid = false;
+        if (identSize == 32 && pcds->cbData >= 8 + 32) {
+            memcpy(&idWnd, ident + 4, sizeof(HWND));
+            memcpy(&idUid, ident + 12, sizeof(UINT));
+            memcpy(&guid, ident + 16, sizeof(GUID));
+            hasGuid = true;
+        } else if (identSize == 40 && pcds->cbData >= 8 + 40) {
+            memcpy(&idWnd, ident + 8, sizeof(HWND));
+            memcpy(&idUid, ident + 16, sizeof(UINT));
+            memcpy(&guid, ident + 24, sizeof(GUID));
+            hasGuid = true;
+        } else if (identSize == 28 && pcds->cbData >= 8 + 28) {
+            DWORD w32 = 0;
+            memcpy(&w32, ident + 4, sizeof(DWORD));
+            idWnd = (HWND)(UINT_PTR)w32;
+            memcpy(&idUid, ident + 8, sizeof(UINT));
+            memcpy(&guid, ident + 12, sizeof(GUID));
+            hasGuid = true;
+        }
+        if (hasGuid) {
+            GUID zeroGuid;
+            memset(&zeroGuid, 0, sizeof(zeroGuid));
+            if (IsEqualGUID(guid, zeroGuid))
+                hasGuid = false;
+            haveRect = GetTrayIconRect(idWnd, idUid, hasGuid ? &guid : NULL, hasGuid, &rect);
+        }
     }
 
     if (ptr->notify_code == 2) {
