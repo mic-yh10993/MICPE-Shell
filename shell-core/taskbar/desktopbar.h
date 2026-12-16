@@ -68,6 +68,7 @@
 // hard-coded dark/light RGB values in the visual layer).
 bool MicpeTaskbarWin11();          // JS_TASKBAR.style == "win11"
 bool MicpeTaskbarCenter();         // JS_TASKBAR.alignment == "center"
+bool MicpeTaskbarShowLabels();     // JS_TASKBAR.show_labels (default false: merged, icon only)
 COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB);
 COLORREF MicpeTaskbarHoverColor();
 COLORREF MicpeTaskbarPressedColor();

@@ -1968,7 +1968,7 @@ int StartMenuHandler::Command(int id, int code)
 
     case IDC_START_HELP:
         CloseStartMenu(id);
-        MessageBox(g_Globals._hwndDesktopBar, TEXT("Help not yet implemented"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(g_Globals._hwndDesktopBar, TEXT("帮助功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
         break;
 
     case IDC_LOGOFF:
@@ -2066,7 +2066,7 @@ int StartMenuHandler::Command(int id, int code)
 
     case IDC_NETWORK:
 #ifdef __REACTOS__  ///@todo to be removed when network browsing will be implemented in shell namespace
-        MessageBox(0, TEXT("not yet implemented"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(0, TEXT("此功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 #else
         CreateSubmenu(id, CSIDL_NETWORK, ResString(IDS_NETWORK));
 #endif
@@ -2106,7 +2106,7 @@ void StartMenuHandler::ShowSearchDialog()
         (*SHFindFiles)(NULL, NULL);
     else
 #endif
-        MessageBox(0, TEXT("SHFindFiles() not yet implemented in SHELL32"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(0, TEXT("查找文件功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 }
 
 void StartMenuHandler::ShowSearchComputer()
@@ -2118,7 +2118,7 @@ void StartMenuHandler::ShowSearchComputer()
         (*SHFindComputer)(NULL, NULL);
     else
 #endif
-        MessageBox(0, TEXT("SHFindComputer() not yet implemented in SHELL32"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(0, TEXT("查找计算机功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 }
 
 struct RunDialogThread : public Thread {
@@ -2196,7 +2196,7 @@ void ShowLogoffDialog(HWND hwndOwner)
             return (*RestartDialog)(hwndOwner, (LPWSTR)L"You selected <Log Off>.\n\n", EWX_LOGOFF) == 1;    ///@todo ANSI string conversion if needed
     */
     else
-        MessageBox(hwndOwner, TEXT("LogoffWindowsDialog() not yet implemented in SHELL32"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(hwndOwner, TEXT("注销功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 }
 
 void ShowExitWindowsDialog(HWND hwndOwner)
@@ -2206,7 +2206,7 @@ void ShowExitWindowsDialog(HWND hwndOwner)
     if (ExitWindowsDialog)
         (*ExitWindowsDialog)(hwndOwner);
     else
-        MessageBox(hwndOwner, TEXT("ExitWindowsDialog() not yet implemented in SHELL32"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(hwndOwner, TEXT("关机功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 }
 
 void StartMenuHandler::ShowRestartDialog(HWND hwndOwner, UINT flags)
@@ -2216,7 +2216,7 @@ void StartMenuHandler::ShowRestartDialog(HWND hwndOwner, UINT flags)
     if (RestartDlg)
         (*RestartDlg)(hwndOwner, (LPWSTR)L"You selected restart.\n\n", flags);
     else
-        MessageBox(hwndOwner, TEXT("RestartDlg() not yet implemented in SHELL32"), ResString(IDS_TITLE), MB_OK);
+        MessageBox(hwndOwner, TEXT("重新启动功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
 }
 
 void SettingsMenu::AddEntries()

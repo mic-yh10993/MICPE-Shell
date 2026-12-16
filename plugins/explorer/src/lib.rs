@@ -110,6 +110,31 @@ impl Pidl {
             }
         }
     }
+    /// v0.7.1: our own Chinese name for the well-known shell folders
+    /// whose display name would otherwise follow the image language
+    /// (This PC / Recycle Bin / Network). Breadcrumb segments and the
+    /// window title use this so the own UI stays Chinese on any
+    /// image; drive volume labels and folder names remain system data.
+    pub fn own_name(&self) -> Option<&'static str> {
+        const KNOWN: [(&str, &str); 3] = [
+            ("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "此电脑"),
+            ("::{645FF040-5081-101B-9F08-00AA002F954E}", "回收站"),
+            ("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "网络"),
+        ];
+        for (clsid, name) in KNOWN {
+            unsafe {
+                let mut pc: *mut ITEMIDLIST = null_mut();
+                if SHParseDisplayName(wide(clsid).as_ptr(), null_mut(), &mut pc, 0, null_mut()) == 0 && !pc.is_null() {
+                    let eq = ILIsEqual(self.0, pc) != 0;
+                    ILFree(pc);
+                    if eq {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        None
+    }
     pub fn file_path(&self) -> String {
         unsafe {
             let mut buf = [0u16; MAX_PATH as usize];
@@ -712,6 +737,181 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 unsafe extern "system" {
     fn ImageList_GetIconSize(himl: *mut std::ffi::c_void, cx: *mut i32, cy: *mut i32) -> i32;
     fn ImageList_Draw(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, style: u32) -> i32;
+    fn ImageList_GetIcon(himl: *mut std::ffi::c_void, i: i32, flags: u32) -> HICON;
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.1: file-icon fallback. File icons come from the system chain
+// first (DefView's image list); an icon that draws nothing (blank) or
+// is the generic placeholder (pixel-identical to the system's generic
+// document/app icon) counts as "system could not provide one" and the
+// built-in Fluent icon for the item type is drawn instead. Verdicts
+// are cached per (image list, index). MICPE_ICON_FORCE_FALLBACK=1
+// forces the fallback path for CI evidence.
+// ---------------------------------------------------------------------------
+
+fn icon_force_fallback() -> bool {
+    static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
+}
+
+/// FNV-1a over the pixels an icon actually draws at 32px (magenta
+/// background); None when it draws nothing (blank icon).
+unsafe fn icon_pixel_hash(icon: HICON) -> Option<u64> {
+    if icon.is_null() {
+        return None;
+    }
+    let px = 32;
+    let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
+        return Some(1); // cannot test: treat as a real icon
+    }
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = px;
+    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut std::ffi::c_void = null_mut();
+    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        DeleteDC(dc);
+        return Some(1);
+    }
+    let old = SelectObject(dc, bmp as _);
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
+    pixels.fill(0xFFFF_00FF);
+    DrawIconEx(dc, 0, 0, icon, px, px, 0, null_mut(), DI_NORMAL);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut changed = 0usize;
+    for (i, &p) in pixels.iter().enumerate() {
+        if p != 0xFFFF_00FF {
+            changed += 1;
+            for b in (i as u32).to_le_bytes().iter().chain(p.to_le_bytes().iter()) {
+                hash ^= *b as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp as _);
+    DeleteDC(dc);
+    if changed < 3 { None } else { Some(hash) }
+}
+
+/// Hashes of the system's generic document / generic app icons.
+fn generic_icon_hashes() -> (Option<u64>, Option<u64>) {
+    static HASHES: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
+    *HASHES.get_or_init(|| unsafe {
+        let probe = |name: &str| -> Option<u64> {
+            let mut fi: SHFILEINFOW = std::mem::zeroed();
+            let flags = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES;
+            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
+                return None;
+            }
+            let h = icon_pixel_hash(fi.hIcon);
+            DestroyIcon(fi.hIcon);
+            h
+        };
+        (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
+    })
+}
+
+/// True when image-list entry `i` is blank or the generic placeholder.
+unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
+    if icon_force_fallback() {
+        return true;
+    }
+    thread_local! {
+        static VERDICTS: std::cell::RefCell<std::collections::HashMap<(isize, i32), bool>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
+        return v;
+    }
+    let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
+    let bad = match icon_pixel_hash(icon) {
+        None => true,
+        Some(h) => {
+            let (doc, app) = generic_icon_hashes();
+            Some(h) == doc || Some(h) == app
+        }
+    };
+    if !icon.is_null() {
+        DestroyIcon(icon);
+    }
+    VERDICTS.with_borrow_mut(|c| {
+        c.insert((himl, i), bad);
+    });
+    bad
+}
+
+/// Built-in icon kind for one list item (folder / drive / by extension).
+fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
+    let mut is_folder = false;
+    let mut path = String::new();
+    if let Some(fv) = commands::folder_view2(s) {
+        unsafe {
+            if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
+                if let Ok(it) = items.GetItemAt(item as u32) {
+                    if let Ok(attrs) = it.GetAttributes(windows::Win32::System::SystemServices::SFGAO_FOLDER) {
+                        is_folder = attrs.0 & windows::Win32::System::SystemServices::SFGAO_FOLDER.0 != 0;
+                    }
+                    if let Ok(p) = it.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) {
+                        path = p.to_string().unwrap_or_default();
+                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                    }
+                }
+            }
+        }
+    }
+    let low = path.to_lowercase();
+    let b = path.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b.len() <= 3 {
+        return "drive";
+    }
+    if is_folder {
+        return if low.ends_with("\\desktop") {
+            "desktop"
+        } else if low.ends_with("\\documents") {
+            "documents"
+        } else if low.ends_with("\\downloads") {
+            "downloads"
+        } else if low.ends_with("\\pictures") {
+            "pictures"
+        } else if low.ends_with("\\music") {
+            "music"
+        } else if low.ends_with("\\videos") {
+            "videos"
+        } else {
+            "folder"
+        };
+    }
+    let name = if path.is_empty() { text } else { &path };
+    let ext = std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "webp" | "tif" | "tiff" | "heic" | "avif" => "image",
+        "txt" | "md" | "log" | "ini" | "rtf" => "text",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" => "archive",
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => "music",
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" => "videos",
+        "lnk" => "shortcut",
+        "exe" | "dll" | "msi" | "com" | "scr" => "app",
+        _ => "file",
+    }
+}
+
+/// Draw the built-in fallback icon for `item` centred in `rc`.
+unsafe fn draw_fallback_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) {
+    let w = (rc.right - rc.left).max(1);
+    let h = (rc.bottom - rc.top).max(1);
+    let px = w.min(h).clamp(12, 64);
+    let kind = fallback_kind(s, item, text);
+    let icon = winrust_common::shell_icon::glyph_icon(kind, px);
+    if icon != 0 {
+        DrawIconEx(hdc, rc.left + (w - px) / 2, rc.top + (h - px) / 2, icon as HICON, px, px, 0, null_mut(), DI_NORMAL);
+    }
 }
 
 pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
@@ -733,13 +933,17 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     let s = &*(refdata as *const State);
                     let lv = *(lp as *const HWND);
                     let hdc = *((lp as *const u8).add(32) as *const HDC);
-                    if !hdc.is_null() && s.theme.dark {
+                    // v0.7.1: postpaint runs in both themes now — dark
+                    // repaints labels as before; both themes replace
+                    // blank/generic system icons with built-in ones.
+                    if !hdc.is_null() {
                         let count = SendMessageW(lv, 0x1004, 0, 0) as i32;
                         let himl = SendMessageW(lv, 0x1002, 1, 0);
                         let font = SendMessageW(lv, WM_GETFONT, 0, 0);
                         let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
                         SetBkMode(hdc, TRANSPARENT as i32);
                         SetTextColor(hdc, s.theme.text);
+                        let mut fallback_items = 0;
                         for item in 0..count {
                             let mut lrc: RECT = std::mem::zeroed();
                             lrc.left = 2; // LVIR_LABEL
@@ -751,9 +955,6 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM);
                             let st = SendMessageW(lv, LVM_GETITEMSTATE, item as WPARAM, LVIS_SELECTED as LPARAM);
                             let face = if st & LVIS_SELECTED as isize != 0 { s.theme.sel_bg } else { s.theme.view_bg };
-                            let brush = CreateSolidBrush(face);
-                            FillRect(hdc, &lrc, brush);
-                            DeleteObject(brush as _);
                             let mut text = [0u16; 260];
                             let mut lvi: LVITEMW = std::mem::zeroed();
                             lvi.mask = LVIF_TEXT | 0x0002;
@@ -761,12 +962,41 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             lvi.pszText = text.as_mut_ptr();
                             lvi.cchTextMax = 260;
                             SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
-                            if himl != 0 && lvi.iImage >= 0 {
-                                ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, irc.left, irc.top, 0x0001);
+                            let bad = himl != 0 && lvi.iImage >= 0 && list_icon_bad(himl, lvi.iImage);
+                            if bad {
+                                fallback_items += 1;
                             }
-                            let mut tr = lrc;
-                            tr.left += 2;
-                            DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                            if s.theme.dark {
+                                let brush = CreateSolidBrush(face);
+                                FillRect(hdc, &lrc, brush);
+                                DeleteObject(brush as _);
+                                if himl != 0 && lvi.iImage >= 0 {
+                                    if bad {
+                                        let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
+                                        draw_fallback_icon(hdc, s, item, &name, &irc);
+                                    } else {
+                                        ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, irc.left, irc.top, 0x0001);
+                                    }
+                                }
+                                let mut tr = lrc;
+                                tr.left += 2;
+                                DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                            } else if bad {
+                                // light theme: DefView already drew the
+                                // (blank/generic) icon; cover it with
+                                // the built-in one on the item face
+                                let brush = CreateSolidBrush(face);
+                                FillRect(hdc, &irc, brush);
+                                DeleteObject(brush as _);
+                                let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
+                                draw_fallback_icon(hdc, s, item, &name, &irc);
+                            }
+                        }
+                        if fallback_items > 0 {
+                            static LAST_FALLBACK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+                            if LAST_FALLBACK.swap(fallback_items, std::sync::atomic::Ordering::Relaxed) != fallback_items {
+                                log(&format!("icon-fallback items={fallback_items} forced={}", icon_force_fallback()));
+                            }
                         }
                         if !of.is_null() {
                             SelectObject(hdc, of);
@@ -823,7 +1053,15 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             let mut cx = 16;
                             let mut cy = 16;
                             ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut cx, &mut cy);
-                            ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, rc.left + 2, rc.top + (rc.bottom - rc.top - cy) / 2, 0x0001);
+                            // v0.7.1: blank/generic system icons fall
+                            // back to the built-in icon for the type
+                            if list_icon_bad(himl, lvi.iImage) {
+                                let irc = RECT { left: rc.left + 2, top: rc.top + (rc.bottom - rc.top - cy) / 2, right: rc.left + 2 + cx, bottom: rc.top + (rc.bottom - rc.top - cy) / 2 + cy };
+                                let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
+                                draw_fallback_icon(hdc, s, item, &name, &irc);
+                            } else {
+                                ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, rc.left + 2, rc.top + (rc.bottom - rc.top - cy) / 2, 0x0001);
+                            }
                             icon_w = cx + 4;
                         }
                         SetBkMode(hdc, TRANSPARENT as i32);
@@ -1335,6 +1573,11 @@ fn create_controls(s: &mut State) {
             WS_CHILD | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_ADDR_EDIT as HMENU, inst, null_mut());
         s.h_search_edit = CreateWindowExW(0, wide("EDIT").as_ptr(), wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_SEARCH as HMENU, inst, null_mut());
+        // v0.7.1: preset the search cue so the first frame already
+        // shows it (update_title refreshes it per folder afterwards)
+        if !s.h_search_edit.is_null() {
+            SendMessageW(s.h_search_edit, EM_SETCUEBANNER, 1, wide("搜索 文件资源管理器").as_ptr() as LPARAM);
+        }
         s.h_status = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 0, 0, s.hwnd, IDC_STATUS as HMENU, inst, null_mut());
         s.h_tip = CreateWindowExW(WS_EX_TOPMOST, wide("tooltips_class32").as_ptr(), null_mut(),

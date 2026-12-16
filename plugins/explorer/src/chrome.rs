@@ -420,14 +420,25 @@ pub fn update_tooltip(s: &State, pt: POINT) {
     unsafe {
         if s.h_tip.is_null() { return; }
         SendMessageW(s.h_tip, TTM_POP, 0, 0);
-        if s.hover_zone != ZONE_CMD { return; }
-        let tip: Option<&str> = match s.hover_sub {
-            FEC_CUT => Some("剪切 (Ctrl+X)"),
-            FEC_COPY => Some("复制 (Ctrl+C)"),
-            FEC_PASTE => Some("粘贴 (Ctrl+V)"),
-            FEC_RENAME => Some("重命名 (F2)"),
-            FEC_DELETE => Some("删除 (Delete)"),
-            FEC_REFRESH => Some("刷新 (F5)"),
+        // v0.7.1: every chrome button carries a Chinese tooltip
+        // (navigation keys and the icon-only command buttons).
+        let tip: Option<&str> = match s.hover_zone {
+            ZONE_BACK => Some("后退 (Alt+←)"),
+            ZONE_FORWARD => Some("前进 (Alt+→)"),
+            ZONE_UP => Some("上移 (Alt+↑)"),
+            ZONE_CMD => match s.hover_sub {
+                FEC_NEW => Some("新建"),
+                FEC_CUT => Some("剪切 (Ctrl+X)"),
+                FEC_COPY => Some("复制 (Ctrl+C)"),
+                FEC_PASTE => Some("粘贴 (Ctrl+V)"),
+                FEC_RENAME => Some("重命名 (F2)"),
+                FEC_DELETE => Some("删除 (Delete)"),
+                FEC_SORT => Some("排序"),
+                FEC_VIEW => Some("查看"),
+                FEC_MORE => Some("查看更多"),
+                FEC_REFRESH => Some("刷新 (F5)"),
+                _ => None,
+            },
             _ => None,
         };
         let Some(tip) = tip else { return };

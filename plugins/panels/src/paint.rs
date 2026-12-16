@@ -323,7 +323,19 @@ fn entry_icon(e: &crate::apps::Entry, px: i32) -> HICON {
 
 fn entry_sub(e: &crate::apps::Entry) -> String {
     if let Some(page) = e.target.strip_prefix("micpe-settings:") {
-        return format!("{} · {page}", t!("设置", "Settings", ja: "設定", pt: "Configurações", zh: "设置"));
+        // v0.7.1: subtitle shows the localized page name, not the slug
+        let page_name = match page {
+            "display" => t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器"),
+            "sound" => t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音"),
+            "network" => t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络"),
+            "bluetooth" => t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙"),
+            "personalization" => t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"),
+            "taskbar" => t!("Панель задач и Пуск", "Taskbar & Start", ja: "タスク バーとスタート", pt: "Barra de tarefas e Iniciar", zh: "任务栏和开始菜单"),
+            "desktop" => t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面"),
+            "about" => t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于"),
+            other => other,
+        };
+        return format!("{} · {page_name}", t!("Параметры", "Settings", ja: "設定", pt: "Configurações", zh: "设置"));
     }
     match e.kind {
         crate::apps::Kind::App => t!("应用", "App", ja: "アプリ", pt: "App", zh: "应用").to_string(),

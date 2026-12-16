@@ -749,8 +749,12 @@ BOOL CALLBACK TaskBar::EnumWndProc(HWND hwnd, LPARAM lparam)
 
         if (!last_id) {
             // create new toolbar buttons for new windows
-            if (title[0])
+            // v0.7.1: merged mode (JS_TASKBAR.show_labels=false, the
+            // default) keeps classic buttons icon-only too.
+            if (title[0] && MicpeTaskbarShowLabels())
                 btn.iString = (INT_PTR)title;
+            else
+                btn.iString = (INT_PTR)TEXT("");
 
             btn.iBitmap = entry._bmp_idx;
             entry._btn_idx = (int)SendMessage(pThis->_htoolbar, TB_BUTTONCOUNT, 0, 0);
@@ -768,7 +772,8 @@ BOOL CALLBACK TaskBar::EnumWndProc(HWND hwnd, LPARAM lparam)
 
                 info.cbSize = sizeof(TBBUTTONINFO);
                 info.dwMask = TBIF_TEXT;
-                info.pszText = title;
+                // v0.7.1: merged mode shows no title text on the button
+                info.pszText = MicpeTaskbarShowLabels() ? title : const_cast<LPTSTR>(TEXT(""));
 
                 SendMessage(pThis->_htoolbar, TB_SETBUTTONINFO, entry._id, (LPARAM)&info);
 
@@ -828,7 +833,7 @@ void TaskBar::Refresh()
             int idx = *it;
 
             if (!SendMessage(_htoolbar, TB_DELETEBUTTON, idx, 0))
-                MessageBoxW(NULL, L"failed to delete button", NULL, MB_OK);
+                MessageBoxW(NULL, L"删除任务按钮失败。", NULL, MB_OK);
 
 
             for (TaskBarMap::iterator it2 = _map.begin(); it2 != _map.end(); ++it2) {
@@ -847,7 +852,7 @@ void TaskBar::Refresh()
                     info.iImage = entry._bmp_idx;
 
                     if (!SendMessage(_htoolbar, TB_SETBUTTONINFO, entry._id, (LPARAM)&info))
-                        MessageBoxW(NULL, L"failed to set button info", NULL, MB_OK);
+                        MessageBoxW(NULL, L"设置任务按钮信息失败。", NULL, MB_OK);
 #endif
                 }
             }
@@ -888,12 +893,16 @@ void TaskBar::ResizeButtons()
 
     if (btns > 0) {
         int bar_width = ClientRect(_hwnd).right;
-        int btn_width = (bar_width / btns) - 3;
+        // v0.7.1: merged mode pins classic buttons to icon width
+        int btn_width = MicpeTaskbarShowLabels() ? (bar_width / btns) - 3
+                                                 : MicpeTaskbarBtnSize();
 
-        if (btn_width < TASKBUTTONWIDTH_MIN)
-            btn_width = TASKBUTTONWIDTH_MIN;
-        else if (btn_width > TASKBUTTONWIDTH_MAX)
-            btn_width = TASKBUTTONWIDTH_MAX;
+        if (MicpeTaskbarShowLabels()) {
+            if (btn_width < TASKBUTTONWIDTH_MIN)
+                btn_width = TASKBUTTONWIDTH_MIN;
+            else if (btn_width > TASKBUTTONWIDTH_MAX)
+                btn_width = TASKBUTTONWIDTH_MAX;
+        }
 
         if (btn_width != _last_btn_width) {
             _last_btn_width = btn_width;
@@ -1019,6 +1028,91 @@ static HICON MicpeFallbackAppIcon()
                             IMAGE_ICON, sz, sz, LR_SHARED);
 }
 
+// v0.7.1: a task icon that is the system's generic placeholder
+// (pixel-identical to the generic app/document icon at 32px) counts
+// as "system could not provide one" and falls back to the built-in
+// app icon, same rule as the start menu and the file window.
+static unsigned long long MicpeIconPixelHash32(HICON icon)
+{
+    if (!icon)
+        return 0;
+    const int px = 32;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc)
+        return 1;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = px;
+    bi.bmiHeader.biHeight = -px;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(dc);
+        return 1;
+    }
+    HGDIOBJ ob = SelectObject(dc, bmp);
+    DWORD *pixels = (DWORD *)bits;
+    for (int i = 0; i < px * px; ++i)
+        pixels[i] = 0xFFFF00FF;
+    DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
+    unsigned long long hash = 0xcbf29ce484222325ULL;
+    int changed = 0;
+    for (int i = 0; i < px * px; ++i) {
+        if (pixels[i] != 0xFFFF00FF) {
+            ++changed;
+            unsigned int v = (unsigned int)i;
+            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
+            v = pixels[i];
+            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
+        }
+    }
+    SelectObject(dc, ob);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    return changed < 3 ? 0 : hash;
+}
+
+static bool MicpeIconIsGeneric(HICON icon)
+{
+    static unsigned long long genericDoc = 0, genericApp = 0;
+    static bool genericReady = false;
+    if (!genericReady) {
+        genericReady = true;
+        SHFILEINFO sfi;
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            genericDoc = MicpeIconPixelHash32(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+        }
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            genericApp = MicpeIconPixelHash32(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+        }
+    }
+    unsigned long long h = MicpeIconPixelHash32(icon);
+    if (h == 0)
+        return true;
+    return (genericDoc && h == genericDoc) || (genericApp && h == genericApp);
+}
+
+static bool MicpeIconForceFallback()
+{
+    static int force = -1;
+    if (force < 0) {
+        TCHAR buf[8] = {0};
+        DWORD n = GetEnvironmentVariable(TEXT("MICPE_ICON_FORCE_FALLBACK"), buf, COUNTOF(buf));
+        force = (n > 0 && _tcscmp(buf, TEXT("0")) != 0) ? 1 : 0;
+    }
+    return force != 0;
+}
+
 // Copy + validate a window icon at taskbar size. The copy result is
 // checked before use; any failure falls back to the built-in icon
 // instead of painting a blank (defect #5).
@@ -1026,10 +1120,10 @@ static HICON MicpeMakeTaskIcon(HICON src, bool &owned)
 {
     owned = false;
     int sz = MicpeTaskIconSize();
-    if (src) {
+    if (src && !MicpeIconForceFallback()) {
         HICON copy = (HICON)CopyImage(src, IMAGE_ICON, sz, sz, 0);
         if (copy) {
-            if (MicpeIconHasPixels(copy, sz)) {
+            if (MicpeIconHasPixels(copy, sz) && !MicpeIconIsGeneric(copy)) {
                 owned = true;
                 return copy;
             }
@@ -1534,8 +1628,10 @@ int TaskBar::LayoutWin11(int availWidth)
         return 0;
     }
 
+    // v0.7.1: merged (icon-only) is the default Win11 form; titled
+    // buttons only when JS_TASKBAR.show_labels is on and they fit.
     int needTitled = n * titledBtn + (n - 1) * gap;
-    if (needTitled <= availWidth) {
+    if (MicpeTaskbarShowLabels() && needTitled <= availWidth) {
         _showTitles = true;
         _btnWidth = titledBtn;
     } else {

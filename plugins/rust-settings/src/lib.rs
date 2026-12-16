@@ -105,6 +105,7 @@ enum Op {
     BarStyle,  // taskbar style (JS_TASKBAR/style: win11/classic)
     StartStyle, // start menu style (JS_STARTMENU/style: win11/classic)
     SmallIcon, // small taskbar icons (JS_TASKBAR/smallicon)
+    BarLabels, // taskbar button titles (JS_TASKBAR/show_labels; off = merged, icon only)
     IconSize,  // the desktop icon size (JS_DESKTOP/iconsize)
     DeskView,  // the desktop view mode (JS_DESKTOP/viewmode)
 }
@@ -716,8 +717,8 @@ fn power_rows() -> Vec<Row> {
 fn bt_rows() -> Vec<Row> {
     let s = bt::state();
     let head = |x: &str| Row::Header(x.into());
-    let label = if s.bt.is_some() { "Bluetooth".into() } else { t!("Bluetooth: адаптера нет", "Bluetooth: no adapter", ja: "Bluetooth: アダプターなし", pt: "Bluetooth: sem adaptador", zh: "蓝牙：没有适配器").into() };
-    let mut rows = vec![head("Bluetooth"), Row::Switch(label, bt_on, Op::Bt), Row::Switch(t!("Режим «в самолёте»", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式").into(), air_on, Op::Air)];
+    let label = if s.bt.is_some() { t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").into() } else { t!("Bluetooth: адаптера нет", "Bluetooth: no adapter", ja: "Bluetooth: アダプターなし", pt: "Bluetooth: sem adaptador", zh: "蓝牙：没有适配器").into() };
+    let mut rows = vec![head(t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙")), Row::Switch(label, bt_on, Op::Bt), Row::Switch(t!("Режим «в самолёте»", "Airplane mode", ja: "機内モード", pt: "Modo avião", zh: "飞行模式").into(), air_on, Op::Air)];
     if s.bt == Some(true) {
         rows.push(head(t!("Сопряжённые устройства", "Paired devices", ja: "ペアリング済みデバイス", pt: "Dispositivos pareados", zh: "已配对设备")));
         if s.paired.is_empty() {
@@ -838,6 +839,10 @@ fn small_icon() -> bool {
     jcfg::read().get_bool("JS_TASKBAR", "smallicon").unwrap_or(false)
 }
 
+fn bar_labels() -> bool {
+    jcfg::read().get_bool("JS_TASKBAR", "show_labels").unwrap_or(false)
+}
+
 fn icon_size_idx() -> usize {
     let s = jcfg::read().get_i64("JS_DESKTOP", "iconsize").unwrap_or(0);
     if s <= 0 { 0 } else { nearest_idx(&ICON_SIZES, s) }
@@ -899,6 +904,7 @@ fn taskbar_rows() -> Vec<Row> {
         Row::Cycle(t!("Выравнивание панели задач", "Taskbar alignment", ja: "タスク バーの配置", pt: "Alinhamento da barra de tarefas", zh: "任务栏对齐方式").into(), bar_align_text, Op::BarAlign),
         Row::Cycle(t!("Стиль панели задач", "Taskbar style", ja: "タスク バーのスタイル", pt: "Estilo da barra de tarefas", zh: "任务栏样式").into(), || shell_style_text(bar_style_idx() == 1), Op::BarStyle),
         Row::Switch(t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").into(), || Some(small_icon()), Op::SmallIcon),
+        Row::Switch(t!("Показывать подписи кнопок", "Show taskbar labels", ja: "タスク バーのラベルを表示する", pt: "Mostrar rótulos da barra de tarefas", zh: "显示任务栏标签").into(), || Some(bar_labels()), Op::BarLabels),
         head(t!("Меню «Пуск»", "Start menu", ja: "スタート メニュー", pt: "Menu Iniciar", zh: "开始菜单")),
         Row::Cycle(t!("Стиль меню «Пуск»", "Start menu style", ja: "スタート メニューのスタイル", pt: "Estilo do menu Iniciar", zh: "开始菜单样式").into(), || shell_style_text(start_style_idx() == 1), Op::StartStyle),
         Row::Info(t!("Программы в меню «Пуск»", "Start menu programs", ja: "スタート メニューのプログラム", pt: "Programas do menu Iniciar", zh: "开始菜单程序").into(), t!("из папки «Программы»", "from the Programs folder", ja: "プログラム フォルダーから", pt: "da pasta Programas", zh: "来自 Programs 文件夹").into()),
@@ -926,7 +932,7 @@ fn pages() -> Vec<Page> {
         Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器").into(), rows: display_rows().into_iter().chain(power_rows()).collect() },
         Page { title: t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音").into(), rows: sound_rows() },
         Page { title: t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络").into(), rows: network_rows() },
-        Page { title: "Bluetooth".into(), rows: bt_rows() },
+        Page { title: t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").into(), rows: bt_rows() },
         Page { title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化").into(), rows: personalization_rows() },
         Page { title: t!("Панель задач и Пуск", "Taskbar & Start", ja: "タスク バーとスタート", pt: "Barra de tarefas e Iniciar", zh: "任务栏和开始菜单").into(), rows: taskbar_rows() },
         Page { title: t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面").into(), rows: desktop_rows() },
@@ -1584,6 +1590,10 @@ unsafe fn display_or_mute(_hwnd: HWND, op: Op) {
         Op::SmallIcon => jcfg_apply(|j| {
             let on = j.get_bool("JS_TASKBAR", "smallicon").unwrap_or(false);
             j.set_bool("JS_TASKBAR", "smallicon", !on);
+        }),
+        Op::BarLabels => jcfg_apply(|j| {
+            let on = j.get_bool("JS_TASKBAR", "show_labels").unwrap_or(false);
+            j.set_bool("JS_TASKBAR", "show_labels", !on);
         }),
         Op::HotName => unsafe { open_prompt(_hwnd, Prompt::HotName) },
         Op::HotPass => unsafe { open_prompt(_hwnd, Prompt::HotPass) },

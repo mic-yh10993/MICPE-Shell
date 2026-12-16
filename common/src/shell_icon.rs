@@ -190,6 +190,99 @@ fn shget_icon(path: &str, px: i32, use_attrs: bool) -> isize {
     }
 }
 
+/// FNV-1a over the pixels an icon draws at 32px (magenta background);
+/// None when blank. Used to recognise the generic placeholder icons.
+unsafe fn pixel_hash(icon: isize) -> Option<u64> {
+    if icon == 0 {
+        return None;
+    }
+    let px = 32;
+    let dc = CreateCompatibleDC(std::ptr::null_mut());
+    if dc.is_null() {
+        return Some(1);
+    }
+    let mut bmi: BITMAPINFO = std::mem::zeroed();
+    bmi.bmiHeader.biSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = px;
+    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+    if bmp.is_null() || bits.is_null() {
+        DeleteDC(dc);
+        return Some(1);
+    }
+    let old = SelectObject(dc, bmp as _);
+    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
+    pixels.fill(0xFFFF_00FF);
+    DrawIconEx(dc, 0, 0, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut changed = 0usize;
+    for (i, &p) in pixels.iter().enumerate() {
+        if p != 0xFFFF_00FF {
+            changed += 1;
+            for b in (i as u32).to_le_bytes().iter().chain(p.to_le_bytes().iter()) {
+                hash ^= *b as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp as _);
+    DeleteDC(dc);
+    if changed < 3 { None } else { Some(hash) }
+}
+
+/// Hashes of the system's generic document / generic app icons
+/// (v0.7.1: a file icon pixel-identical to one of these counts as
+/// "system could not provide one" and falls back to built-in).
+fn generic_hashes() -> (Option<u64>, Option<u64>) {
+    static HASHES: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
+    *HASHES.get_or_init(|| unsafe {
+        let probe = |name: &str| -> Option<u64> {
+            let mut fi: SHFILEINFOW = std::mem::zeroed();
+            let flags = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES;
+            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
+                return None;
+            }
+            let h = pixel_hash(fi.hIcon as isize);
+            DestroyIcon(fi.hIcon);
+            h
+        };
+        (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
+    })
+}
+
+unsafe fn is_generic(icon: isize) -> bool {
+    match pixel_hash(icon) {
+        None => true,
+        Some(h) => {
+            let (doc, app) = generic_hashes();
+            Some(h) == doc || Some(h) == app
+        }
+    }
+}
+
+/// shget_icon for file icons: a generic placeholder counts as a miss
+/// (destroyed, 0 returned) so the chain reaches the built-in icon.
+fn file_shget_icon(path: &str, px: i32, use_attrs: bool) -> isize {
+    let ic = shget_icon(path, px, use_attrs);
+    if ic != 0 && unsafe { is_generic(ic) } {
+        unsafe { DestroyIcon(ic as _) };
+        return 0;
+    }
+    ic
+}
+
+/// v0.7.1 CI evidence switch: force every file icon to the built-in
+/// fallback (MICPE_ICON_FORCE_FALLBACK=1).
+fn icon_force_fallback() -> bool {
+    static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
+}
+
 fn is_drive_root(path: &str) -> bool {
     let b = path.as_bytes();
     b.len() >= 2 && b[1] == b':' && (b.len() == 2 || (b.len() == 3 && (b[2] == b'\\' || b[2] == b'/')))
@@ -210,12 +303,34 @@ fn file_uncached(path: &str, px: i32) -> isize {
     if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
         return unsafe { known("thispc", px) };
     }
+    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let kind = match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "heic" | "avif" => "image",
+        "txt" | "md" | "log" | "ini" | "rtf" => "text",
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "iso" => "archive",
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => "music",
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" => "videos",
+        "lnk" => "shortcut",
+        "exe" | "dll" | "com" | "scr" | "msi" => "app",
+        _ => "file",
+    };
+    // v0.7.1: system chain first; blank or generic-placeholder
+    // results fall through to the built-in icon for the type.
+    if icon_force_fallback() {
+        if is_drive_root(path) {
+            return unsafe { glyph_icon("drive", px) };
+        }
+        if std::path::Path::new(path).is_dir() {
+            return unsafe { glyph_icon("folder", px) };
+        }
+        return unsafe { glyph_icon(kind, px) };
+    }
     if is_drive_root(path) {
         let ic = drive_resource(path, px);
         if ic != 0 {
             return ic;
         }
-        let ic = shget_icon(path, px, false);
+        let ic = file_shget_icon(path, px, false);
         if ic != 0 {
             return ic;
         }
@@ -225,14 +340,13 @@ fn file_uncached(path: &str, px: i32) -> isize {
         }
         return unsafe { glyph_icon("drive", px) };
     }
-    let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if matches!(ext.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
         let ic = resource_uncached(path, 0, px);
         if ic != 0 {
             return ic;
         }
     }
-    let ic = shget_icon(path, px, false);
+    let ic = file_shget_icon(path, px, false);
     if ic != 0 {
         return ic;
     }
@@ -242,7 +356,7 @@ fn file_uncached(path: &str, px: i32) -> isize {
             return ic;
         }
     }
-    let ic = shget_icon(path, px, true);
+    let ic = file_shget_icon(path, px, true);
     if ic != 0 {
         return ic;
     }
@@ -253,11 +367,6 @@ fn file_uncached(path: &str, px: i32) -> isize {
         }
         return unsafe { glyph_icon("folder", px) };
     }
-    let kind = match ext.as_str() {
-        "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "heic" | "avif" => "photo",
-        "exe" | "dll" | "com" | "scr" | "msi" => "app",
-        _ => "file",
-    };
     unsafe { glyph_icon(kind, px) }
 }
 

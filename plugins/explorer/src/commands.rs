@@ -540,7 +540,7 @@ pub fn end_address_edit(s: &mut State, commit: bool) {
             match crate::pidl_from_parsing(&text) {
                 Some(p) => browser::navigate(s, p, true),
                 None => unsafe {
-                    MessageBoxW(s.hwnd, wide("无法找到该路径。").as_ptr(), wide("MICPE-Shell").as_ptr(), MB_OK | MB_ICONWARNING);
+                    MessageBoxW(s.hwnd, wide("无法找到该路径。").as_ptr(), wide("文件资源管理器").as_ptr(), MB_OK | MB_ICONWARNING);
                     0
                 },
             };
@@ -556,7 +556,9 @@ pub fn end_address_edit(s: &mut State, commit: bool) {
 // ---------------------------------------------------------------------------
 pub fn update_title(s: &mut State) {
     if let Some(p) = &s.pidl {
-        let t = p.name(SIGDN_NORMALDISPLAY);
+        // v0.7.1: This PC / Recycle Bin / Network keep the Chinese
+        // title on any image language (own UI surface).
+        let t = p.own_name().map(str::to_string).unwrap_or_else(|| p.name(SIGDN_NORMALDISPLAY));
         if !t.is_empty() {
             s.title = t;
             unsafe {
@@ -778,7 +780,10 @@ pub fn rebuild_crumbs(s: &mut State) {
             std::ptr::copy_nonoverlapping(pidl.as_ptr() as *const u8, mem, total);
             *(mem.add(total) as *mut u16) = 0;
             if let Some(prefix) = Pidl::from_raw(mem as *mut ITEMIDLIST) {
-                let mut name = prefix.name(SIGDN_PARENTRELATIVEFORUI);
+                // v0.7.1: well-known folders keep our Chinese segment
+                // name on any image language; the rest is system data
+                // (folder names, drive volume labels).
+                let mut name = prefix.own_name().map(str::to_string).unwrap_or_else(|| prefix.name(SIGDN_PARENTRELATIVEFORUI));
                 if name.is_empty() {
                     name = prefix.name(SIGDN_NORMALDISPLAY);
                 }

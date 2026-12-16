@@ -63,6 +63,14 @@ bool MicpeTaskbarCenter()
     return JCFG2_DEF("JS_TASKBAR", "alignment", TEXT("center")).ToString().compare(TEXT("center")) == 0;
 }
 
+// v0.7.1: task buttons default to the Win11 merged form (icon only,
+// no title text). JS_TASKBAR.show_labels=true restores titled
+// buttons (still collapsing to icon-only when space runs out).
+bool MicpeTaskbarShowLabels()
+{
+    return JCFG2_DEF("JS_TASKBAR", "show_labels", false).ToBool() != FALSE;
+}
+
 COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB)
 {
     if (pctB < 0) pctB = 0;
@@ -290,10 +298,11 @@ void DesktopBar::ApplyTaskbarStyle()
     ClientRect size(_hwnd);
     Resize(size.right, size.bottom);
     InvalidateRect(_hwnd, NULL, TRUE);
-    MicpeTaskbarLog(TEXT("style=%s alignment=%s height=%d"),
+    MicpeTaskbarLog(TEXT("style=%s alignment=%s height=%d labels=%s"),
                     win11 ? TEXT("win11") : TEXT("classic"),
                     MicpeTaskbarCenter() ? TEXT("center") : TEXT("left"),
-                    (int)DESKTOPBARBAR_HEIGHT);
+                    (int)DESKTOPBARBAR_HEIGHT,
+                    MicpeTaskbarShowLabels() ? TEXT("titled") : TEXT("merged"));
 }
 
 LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)

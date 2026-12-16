@@ -903,6 +903,11 @@ public static class U32C {
     $h
   }
   Assert ($thispc -ne [IntPtr]::Zero) 'This PC opens'
+  # v0.7.1: the own window title is Chinese on any image language
+  # (system display names only carry folder/volume data)
+  $pcTitle = [U32]::TitleOf($thispc)
+  Log "This PC window title=$pcTitle"
+  Assert ($pcTitle.Contains('此电脑')) 'This PC title is Chinese (own UI string)'
   Start-Sleep -Seconds 1
   $pcLv = [U32]::FindChildByClass($thispc, 'SysListView32')
   Assert ($pcLv -ne [IntPtr]::Zero) 'This PC hosts a shell view (SysListView32)'
@@ -924,6 +929,64 @@ public static class U32C {
   CaptureWindow $shellpc 'thispc-shell.png'
   [U32]::PostMessage($shellpc, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
+
+  # ---- v0.7.1: file icons, system first with built-in fallback ----
+  # An unknown-extension file gets the system's generic placeholder,
+  # which must fall back to the built-in icon (log line proves the
+  # generic detection fired); a real .png keeps its system icon.
+  Set-Content (Join-Path $testDir 'micpe-probe.zzz9') 'micpe'
+  Set-Content (Join-Path $testDir 'micpe-note.txt') 'micpe'
+  [IO.File]::WriteAllBytes((Join-Path $testDir 'micpe-photo.png'), [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='))
+  Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  $iw = WaitWindow 'file window (icon probes)' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  Assert ($iw -ne [IntPtr]::Zero) 'icon probe folder opens'
+  Start-Sleep -Seconds 2
+  CaptureWindow $iw 'explorer-icons-system.png'
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'icon-fallback items=[1-9]') 'generic system icon fell back to built-in (log)'
+  [U32]::PostMessage($iw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  # forced fallback: every file icon comes from the built-in set
+  $env:MICPE_ICON_FORCE_FALLBACK = '1'
+  $fx = Start-Process (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList '--path', $testDir -PassThru
+  $fw2 = WaitWindow 'file window (forced icon fallback)' 20 { [U32]::FindMainWindow([uint32]$fx.Id) }
+  Assert ($fw2 -ne [IntPtr]::Zero) 'explorer opens with forced icon fallback'
+  Start-Sleep -Seconds 2
+  CaptureWindow $fw2 'explorer-icons-fallback.png'
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'icon-fallback items=[1-9][0-9]* forced=true') 'forced icon fallback active (log)'
+  [U32]::PostMessage($fw2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  Remove-Item Env:MICPE_ICON_FORCE_FALLBACK
+
+  # ---- v0.7.1: Chinese own UI in the Rust components ----
+  # lang.txt pins the component language; titles are own strings and
+  # must read Chinese (system strings follow the image language and
+  # are not asserted here).
+  $langDir = Join-Path $env:ProgramData 'MICPE-Shell'
+  New-Item -ItemType Directory -Force $langDir | Out-Null
+  Set-Content (Join-Path $langDir 'lang.txt') 'zh' -NoNewline
+  $stZh = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
+  $stZhWin = WaitWindow 'settings window (zh)' 20 { [U32]::FindMainWindow([uint32]$stZh.Id) }
+  Assert ($stZhWin -ne [IntPtr]::Zero) 'settings opens (zh)'
+  Start-Sleep -Seconds 1
+  $stTitle = [U32]::TitleOf($stZhWin)
+  Log "settings title (zh)=$stTitle"
+  Assert ($stTitle.Contains('设置')) 'settings title is Chinese'
+  CaptureWindow $stZhWin 'settings-zh.png'
+  [U32]::PostMessage($stZhWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  $tmZh = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
+  $tmZhWin = WaitWindow 'task manager window (zh)' 20 { [U32]::FindMainWindow([uint32]$tmZh.Id) }
+  Assert ($tmZhWin -ne [IntPtr]::Zero) 'task manager opens (zh)'
+  Start-Sleep -Seconds 1
+  $tmTitle = [U32]::TitleOf($tmZhWin)
+  Log "taskmgr title (zh)=$tmTitle"
+  Assert ($tmTitle.Contains('任务管理器')) 'task manager title is Chinese'
+  CaptureWindow $tmZhWin 'taskmgr-zh.png'
+  [U32]::PostMessage($tmZhWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  Remove-Item (Join-Path $langDir 'lang.txt') -Force -ErrorAction SilentlyContinue
 
   # ---- task manager closes directly, no tray dialog (acceptance 4) ----
   $tm = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
@@ -1107,6 +1170,13 @@ public static class U32D {
   Assert (($smRect.Right - $smRect.Left) -ge 600) 'win11 start menu has Win11 width'
   $smEdit = [U32]::FindChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
+  # v0.7.1: the search cue is the Chinese Win11 wording (own string)
+  $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
+  [U32]::SendMessage($smEdit, 0x1502, [IntPtr]128, $cueBuf) | Out-Null  # EM_GETCUEBANNER
+  $cueText = [Runtime.InteropServices.Marshal]::PtrToStringUni($cueBuf)
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
+  Log "start menu search cue=$cueText"
+  Assert ($cueText -eq '搜索应用、设置和文档') 'start menu search cue is Chinese'
   # The runner codepage is en-US: an ANSI edit cannot receive CJK via
   # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
   # Search an ASCII-named seeded app instead: Windows PowerShell.
@@ -1178,6 +1248,38 @@ public static class U32D {
     if (Test-Path $openLog) { Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }
   }
   Assert ($iconic) 'task button second click minimizes window'
+  # ---- v0.7.1: merged task buttons by default, labels switchable ----
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'labels=merged') 'taskbar defaults to merged buttons (log)'
+  $mergedWidth = (GetTaskFirstCentre).width
+  Log "task area width merged=$mergedWidth"
+  $labelsCfg = $themeCfg -replace '"show_labels":false', '"show_labels":true'
+  Assert ($labelsCfg -ne $themeCfg) 'theme carries show_labels key'
+  Set-Content $jcfgPath $labelsCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'labels=titled') 'show_labels=true applies titled buttons (log)'
+  $titledWidth = (GetTaskFirstCentre).width
+  Log "task area width titled=$titledWidth"
+  Assert ($titledWidth -gt ($mergedWidth + [int](60 * $scale))) 'titled buttons widen the task area'
+  CaptureWindow $tray 'taskbar-titled.png'
+  # titled buttons still act: restore This PC, click its button, it minimizes
+  [U32]::ShowWindow($pcWin, 9) | Out-Null  # SW_RESTORE
+  Start-Sleep -Milliseconds 800
+  [U32]::GetWindowRect($pcWin, [ref]$pcRect) | Out-Null
+  [U32]::ClickAt([int](($pcRect.Left + $pcRect.Right) / 2), $pcRect.Top + 12)
+  Start-Sleep -Milliseconds 600
+  $tf3 = GetTaskFirstCentre
+  [U32]::ClickAt($tf3.x, $tf3.y)
+  Start-Sleep -Seconds 1
+  Assert ([U32D]::IsIconic($pcWin)) 'titled task button click still minimizes'
+  Set-Content $jcfgPath $themeCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'labels=merged') 'merged buttons restored (log)'
+  CaptureWindow $tray 'taskbar-merged.png'
   [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   # tray: a real Shell_NotifyIcon registration appears and GetRect is true

@@ -342,22 +342,177 @@ HICON BuiltinAppIcon(int size)
     return (HICON)LoadImage(NULL, IDI_APPLICATION, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
 }
 
+// v0.7.1: file/app icons come from the system chain first; a blank
+// icon or the generic placeholder (pixel-identical to the system's
+// generic document/app icon) counts as "system could not provide
+// one" and the built-in icon for the entry type is used instead.
+bool IconForceFallback()
+{
+    static int force = -1;
+    if (force < 0) {
+        TCHAR buf[8] = {0};
+        DWORD n = GetEnvironmentVariable(TEXT("MICPE_ICON_FORCE_FALLBACK"), buf, COUNTOF(buf));
+        force = (n > 0 && _tcscmp(buf, TEXT("0")) != 0) ? 1 : 0;
+    }
+    return force != 0;
+}
+
+unsigned long long IconPixelHash32(HICON icon)
+{
+    if (!icon)
+        return 0;
+    const int px = 32;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc)
+        return 1;
+    BITMAPINFO bi = {0};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = px;
+    bi.bmiHeader.biHeight = -px;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(dc);
+        return 1;
+    }
+    HGDIOBJ ob = SelectObject(dc, bmp);
+    DWORD *pixels = (DWORD *)bits;
+    for (int i = 0; i < px * px; ++i)
+        pixels[i] = 0xFFFF00FF;
+    DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
+    unsigned long long hash = 0xcbf29ce484222325ULL;
+    int changed = 0;
+    for (int i = 0; i < px * px; ++i) {
+        if (pixels[i] != 0xFFFF00FF) {
+            ++changed;
+            unsigned int v = (unsigned int)i;
+            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
+            v = pixels[i];
+            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
+        }
+    }
+    SelectObject(dc, ob);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    return changed < 3 ? 0 : hash;
+}
+
+bool IconIsGenericPlaceholder(HICON icon)
+{
+    static unsigned long long genericDoc = 0, genericApp = 0;
+    static bool genericReady = false;
+    if (!genericReady) {
+        genericReady = true;
+        SHFILEINFO sfi = {0};
+        if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            genericDoc = IconPixelHash32(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+        }
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            genericApp = IconPixelHash32(sfi.hIcon);
+            DestroyIcon(sfi.hIcon);
+        }
+    }
+    unsigned long long h = IconPixelHash32(icon);
+    if (h == 0)
+        return true;
+    return (genericDoc && h == genericDoc) || (genericApp && h == genericApp);
+}
+
+String ResolveLinkTargetPath(LPCTSTR linkPath)
+{
+    String out;
+    IShellLink *link = NULL;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                IID_IShellLink, (void **)&link)) || !link)
+        return out;
+    IPersistFile *persist = NULL;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+        if (SUCCEEDED(persist->Load(linkPath, STGM_READ))) {
+            TCHAR target[MAX_PATH] = TEXT("");
+            WIN32_FIND_DATA fd;
+            if (SUCCEEDED(link->GetPath(target, MAX_PATH, &fd, SLGP_RAWPATH)) && target[0]) {
+                TCHAR expanded[MAX_PATH];
+                DWORD len = ExpandEnvironmentStrings(target, expanded, MAX_PATH);
+                out = (len > 0 && len <= MAX_PATH) ? expanded : target;
+            }
+        }
+        persist->Release();
+    }
+    link->Release();
+    return out;
+}
+
+HICON BuiltinIconForEntry(const SmEntry &entry, int size)
+{
+    int resId = IDI_MICPE_APP;
+    if (entry.pidl) {
+        resId = IDI_MICPE_COMPUTER;
+    } else if (!entry.linkPath.empty()) {
+        String target = ResolveLinkTargetPath(entry.linkPath.c_str());
+        if (!target.empty()) {
+            DWORD attrs = GetFileAttributes(target.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+                resId = IDI_MICPE_FOLDER;
+            } else {
+                String low = target;
+                for (size_t i = 0; i < low.size(); ++i)
+                    low[i] = (TCHAR)_totlower(low[i]);
+                size_t dot = low.rfind(TEXT('.'));
+                String ext = dot == String::npos ? String() : low.substr(dot + 1);
+                if (ext == TEXT("jpg") || ext == TEXT("jpeg") || ext == TEXT("png") || ext == TEXT("bmp") ||
+                    ext == TEXT("gif") || ext == TEXT("webp") || ext == TEXT("tif") || ext == TEXT("tiff"))
+                    resId = IDI_MICPE_IMAGE;
+                else if (ext == TEXT("txt") || ext == TEXT("md") || ext == TEXT("log") || ext == TEXT("ini") || ext == TEXT("rtf"))
+                    resId = IDI_MICPE_TEXT;
+                else if (ext == TEXT("zip") || ext == TEXT("7z") || ext == TEXT("rar") || ext == TEXT("tar") ||
+                         ext == TEXT("gz") || ext == TEXT("iso"))
+                    resId = IDI_MICPE_ARCHIVE;
+                else if (ext == TEXT("mp3") || ext == TEXT("wav") || ext == TEXT("flac") || ext == TEXT("ogg") || ext == TEXT("m4a"))
+                    resId = IDI_MICPE_MUSIC;
+                else if (ext == TEXT("mp4") || ext == TEXT("mkv") || ext == TEXT("avi") || ext == TEXT("mov") || ext == TEXT("webm"))
+                    resId = IDI_MICPE_VIDEO;
+                else if (ext == TEXT("lnk"))
+                    resId = IDI_MICPE_SHORTCUT;
+                else if (ext == TEXT("exe") || ext == TEXT("dll") || ext == TEXT("msi") || ext == TEXT("com") || ext == TEXT("scr"))
+                    resId = IDI_MICPE_APP;
+                else
+                    resId = IDI_MICPE_FILE;
+            }
+        }
+    }
+    HICON icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(resId),
+                                  IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    return icon ? icon : BuiltinAppIcon(size);
+}
+
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
 {
     SHFILEINFO sfi = {0};
     UINT flags = SHGFI_ICON | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
     DWORD_PTR ok = 0;
-    if (entry.pidl) {
-        ok = SHGetFileInfo((LPCTSTR)entry.pidl, 0, &sfi, sizeof(sfi),
-                           flags | SHGFI_PIDL);
-    } else if (!entry.linkPath.empty()) {
-        ok = SHGetFileInfo(entry.linkPath.c_str(), 0, &sfi, sizeof(sfi), flags);
+    if (!IconForceFallback()) {
+        if (entry.pidl) {
+            ok = SHGetFileInfo((LPCTSTR)entry.pidl, 0, &sfi, sizeof(sfi),
+                               flags | SHGFI_PIDL);
+        } else if (!entry.linkPath.empty()) {
+            ok = SHGetFileInfo(entry.linkPath.c_str(), 0, &sfi, sizeof(sfi), flags);
+        }
     }
-    if (ok && sfi.hIcon && IconHasVisiblePixels(sfi.hIcon))
+    // v0.7.1: system icon first; blank or generic placeholder falls
+    // back to the built-in icon for the entry type.
+    if (ok && sfi.hIcon && IconHasVisiblePixels(sfi.hIcon) && !IconIsGenericPlaceholder(sfi.hIcon))
         return sfi.hIcon;
     if (sfi.hIcon)
         DestroyIcon(sfi.hIcon);
-    return BuiltinAppIcon(size);
+    return BuiltinIconForEntry(entry, size);
 }
 
 
@@ -1320,9 +1475,15 @@ void DrawFooter(HDC dc, SmState *s)
     SetBkMode(dc, TRANSPARENT);
     SelectObject(dc, s->fontBody);
     SetTextColor(dc, t.text);
-    // PE runs in the SYSTEM session; the identity line says so instead
-    // of inventing a user profile.
-    DrawText(dc, TEXT("SYSTEM"), -1, &nameRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    // PE runs in the SYSTEM session; the identity line shows the real
+    // account name, with the well-known SYSTEM account localized.
+    TCHAR userName[128] = TEXT("");
+    DWORD userNameLen = COUNTOF(userName);
+    LPCTSTR identity = TEXT("系统");
+    if (GetUserName(userName, &userNameLen) && userName[0] &&
+        _tcsicmp(userName, TEXT("SYSTEM")) != 0)
+        identity = userName;
+    DrawText(dc, identity, -1, &nameRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     RECT settingsBtn = SettingsButtonRect(s);
     RECT powerBtn = PowerButtonRect(s);
@@ -2143,6 +2304,8 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (s->hwndEdit) {
             s->editProc = (WNDPROC)SetWindowLongPtr(s->hwndEdit, GWLP_WNDPROC, (LONG_PTR)EditProc);
             SendMessage(s->hwndEdit, WM_SETFONT, (WPARAM)s->fontBody, TRUE);
+            // v0.7.1: Chinese search cue, same wording as Win11 zh-CN
+            SendMessage(s->hwndEdit, EM_SETCUEBANNER, TRUE, (LPARAM)TEXT("搜索应用、设置和文档"));
         }
         return 0;
     }

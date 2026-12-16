@@ -515,11 +515,11 @@ pub fn conn_name(adapter: &str) -> &'static str {
     if l.contains("wi-fi") || l.contains("wireless") || l.contains("wlan") || l.contains("802.11") {
         "Wi-Fi"
     } else if l.contains("bluetooth") {
-        "Bluetooth"
+        t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙")
     } else if l.contains("vmware") || l.contains("virtual") || l.contains("hyper-v") || l.contains("vethernet") || l.contains("vpn") || l.contains("tap-") {
         t!("Виртуальный адаптер", "Virtual adapter", ja: "仮想アダプター", pt: "Adaptador virtual", zh: "虚拟适配器")
     } else {
-        "Ethernet"
+        t!("Ethernet", "Ethernet", ja: "イーサネット", pt: "Ethernet", zh: "以太网")
     }
 }
 
