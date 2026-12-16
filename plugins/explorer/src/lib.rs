@@ -31,7 +31,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
-use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
+use windows_sys::Win32::UI::Controls::{EM_GETMARGINS, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 // ---------------------------------------------------------------------------
@@ -796,6 +796,10 @@ unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
 }
 
 fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
+    sig_same(a, b) >= 240
+}
+
+fn sig_same(a: &[u32; 256], b: &[u32; 256]) -> usize {
     let mut same = 0;
     for i in 0..256 {
         let (x, y) = (a[i], b[i]);
@@ -804,7 +808,28 @@ fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
             same += 1;
         }
     }
-    same >= 240
+    same
+}
+
+/// Generic-placeholder test: over the pixels where either icon
+/// actually draws (non-background), at least 85% must agree. This
+/// survives rescaling anti-aliasing while real icons (a picture
+/// glyph, a blue text page) disagree on their glyph area.
+fn sig_generic_match(a: &[u32; 256], b: &[u32; 256]) -> (bool, usize, usize) {
+    let mut union = 0;
+    let mut agree = 0;
+    for i in 0..256 {
+        let (x, y) = (a[i], b[i]);
+        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
+            continue;
+        }
+        union += 1;
+        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
+        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
+            agree += 1;
+        }
+    }
+    (union > 20 && agree * 100 >= union * 85, agree, union)
 }
 
 /// Signatures of the system's generic document / generic app icons.
@@ -842,7 +867,11 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
         None => true,
         Some(sig) => {
             let (doc, app) = generic_signatures();
-            doc.is_some_and(|d| sig_match(&sig, &d)) || app.is_some_and(|a| sig_match(&sig, &a))
+            let (doc_m, doc_agree, doc_union) = doc.map(|d| sig_generic_match(&sig, &d)).unwrap_or((false, 0, 0));
+            let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
+            let verdict = doc_m || app_m;
+            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={}", doc.is_some(), app.is_some()));
+            verdict
         }
     };
     if !icon.is_null() {
@@ -1584,11 +1613,8 @@ fn create_controls(s: &mut State) {
             WS_CHILD | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_ADDR_EDIT as HMENU, inst, null_mut());
         s.h_search_edit = CreateWindowExW(0, wide("EDIT").as_ptr(), wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | (ES_AUTOHSCROLL as u32), 0, 0, 0, 0, s.hwnd, IDC_SEARCH as HMENU, inst, null_mut());
-        // v0.7.1: preset the search cue so the first frame already
-        // shows it (update_title refreshes it per folder afterwards)
-        if !s.h_search_edit.is_null() {
-            SendMessageW(s.h_search_edit, EM_SETCUEBANNER, 1, wide("搜索 文件资源管理器").as_ptr() as LPARAM);
-        }
+        // v0.7.1: the search cue (搜索 {folder}) is self-drawn in
+        // edit_proc from the first frame on (no v6 manifest here)
         s.h_status = CreateWindowExW(0, wide("STATIC").as_ptr(), wide("").as_ptr(),
             WS_CHILD | WS_VISIBLE | SS_LEFT | SS_CENTERIMAGE, 0, 0, 0, 0, s.hwnd, IDC_STATUS as HMENU, inst, null_mut());
         s.h_tip = CreateWindowExW(WS_EX_TOPMOST, wide("tooltips_class32").as_ptr(), null_mut(),
@@ -1634,6 +1660,37 @@ unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             if msg == WM_KILLFOCUS && hwnd == s.h_addr_edit && s.addr_editing {
                 commands::end_address_edit(s, false);
+            }
+            if msg == WM_PAINT && hwnd == s.h_search_edit {
+                // v0.7.1: draw the search cue ourselves — this exe has
+                // no Common Controls v6 manifest, so EM_SETCUEBANNER
+                // would never render. Paint normally first, then the
+                // cue over the empty field.
+                let old = EDIT_OLD_PROC.load(std::sync::atomic::Ordering::Relaxed);
+                let r = if old != 0 {
+                    CallWindowProcW(std::mem::transmute(old), hwnd, msg, wp, lp)
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
+                };
+                if GetWindowTextLengthW(hwnd) == 0 {
+                    let dc = GetDC(hwnd);
+                    if !dc.is_null() {
+                        let mut rc: RECT = std::mem::zeroed();
+                        GetClientRect(hwnd, &mut rc);
+                        let margins = SendMessageW(hwnd, EM_GETMARGINS, 0, 0);
+                        rc.left += (margins & 0xFFFF) as i32 + 1;
+                        let of = SelectObject(dc, s.font as _);
+                        SetBkMode(dc, TRANSPARENT as i32);
+                        SetTextColor(dc, s.theme.text2);
+                        let cue = wide(&format!("搜索 {}", s.title));
+                        DrawTextW(dc, cue.as_ptr(), -1, &mut rc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                        if !of.is_null() {
+                            SelectObject(dc, of);
+                        }
+                        ReleaseDC(hwnd, dc);
+                    }
+                }
+                return r;
             }
         }
         let old = EDIT_OLD_PROC.load(std::sync::atomic::Ordering::Relaxed);

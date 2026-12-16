@@ -20,7 +20,8 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows_sys::Win32::System::Ole::CF_HDROP;
-use windows_sys::Win32::UI::Controls::{EM_SETCUEBANNER, EM_SETSEL, LVM_GETITEMSTATE, LVIS_SELECTED};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVIS_SELECTED};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -571,8 +572,10 @@ pub fn update_title(s: &mut State) {
         }
     }
     unsafe {
+        // v0.7.1: the search cue is self-drawn in edit_proc (no v6
+        // manifest here); repaint it for the new folder name
         if !s.h_search_edit.is_null() {
-            SendMessageW(s.h_search_edit, EM_SETCUEBANNER, 1, wide(&format!("搜索 {}", s.title)).as_ptr() as LPARAM);
+            InvalidateRect(s.h_search_edit, null_mut(), 1);
         }
     }
 }

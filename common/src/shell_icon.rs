@@ -230,15 +230,21 @@ unsafe fn pixel_signature(icon: isize) -> Option<[u32; 256]> {
 }
 
 fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
-    let mut same = 0;
+    // over the pixels where either icon draws, >=85% must agree
+    let mut union = 0;
+    let mut agree = 0;
     for i in 0..256 {
         let (x, y) = (a[i], b[i]);
+        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
+            continue;
+        }
+        union += 1;
         let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
         if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
-            same += 1;
+            agree += 1;
         }
     }
-    same >= 240
+    union > 20 && agree * 100 >= union * 85
 }
 
 /// Signatures of the system's generic document / generic app icons

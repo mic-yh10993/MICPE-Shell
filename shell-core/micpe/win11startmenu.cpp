@@ -404,8 +404,12 @@ bool IconPixelSignature16(HICON icon, DWORD sig[256])
 
 bool IconSigMatch(const DWORD a[256], const DWORD b[256])
 {
-    int same = 0;
+    // over the pixels where either icon draws, >=85% must agree
+    int unionPx = 0, agree = 0;
     for (int i = 0; i < 256; ++i) {
+        if (a[i] == 0xFFFF00FF && b[i] == 0xFFFF00FF)
+            continue;
+        ++unionPx;
         int dr = (int)((a[i] >> 16) & 0xFF) - (int)((b[i] >> 16) & 0xFF);
         int dg = (int)((a[i] >> 8) & 0xFF) - (int)((b[i] >> 8) & 0xFF);
         int db = (int)(a[i] & 0xFF) - (int)(b[i] & 0xFF);
@@ -413,9 +417,9 @@ bool IconSigMatch(const DWORD a[256], const DWORD b[256])
         if (dg < 0) dg = -dg;
         if (db < 0) db = -db;
         if (dr <= 24 && dg <= 24 && db <= 24)
-            ++same;
+            ++agree;
     }
-    return same >= 240;
+    return unionPx > 20 && agree * 100 >= unionPx * 85;
 }
 
 bool IconIsGenericPlaceholder(HICON icon)
