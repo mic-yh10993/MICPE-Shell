@@ -796,96 +796,50 @@ unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 1024]> {
     if changed < 12 { None } else { Some(sig) }
 }
 
-/// Generic-placeholder test for DefView's own image list. DefView
-/// builds a per-folder image list (its iImage values are local, not
-/// system indexes), so the generic reference icons must come from an
-/// image list too: ImageList_GetIcon on the system list. Rendering
-/// both sides from image lists keeps the pixel comparison honest
-/// (image-list icons and SHGetFileInfo resource icons render with
-/// different backgrounds and never match).
-fn generic_signatures() -> (Option<[u32; 1024]>, Option<[u32; 1024]>) {
-    static SIGS: std::sync::OnceLock<(Option<[u32; 1024]>, Option<[u32; 1024]>)> = std::sync::OnceLock::new();
-    *SIGS.get_or_init(|| unsafe {
-        let (doc_idx, app_idx) = generic_indexes();
-        let mut ppv: *mut std::ffi::c_void = null_mut();
-        // SHIL_SMALL = 1; IID_IImageList
-        let iid = windows_sys::core::GUID::from_u128(0x46EB5926_582E_4017_9FDF_E8998DAA0950);
-        if SHGetImageList(1, &iid, &mut ppv) != 0 || ppv.is_null() {
-            return (None, None);
-        }
-        let himl = ppv as isize;
-        let sig_of = |idx: i32| -> Option<[u32; 1024]> {
-            if idx < 0 {
-                return None;
-            }
-            // ImageList_DrawEx returns blank on the system list in
-            // this environment; draw at native 16px and expand to
-            // the 32px signature by replication (DrawEx's 16->32
-            // scale is nearest-neighbour, so they line up).
-            let dc = CreateCompatibleDC(null_mut());
-            if dc.is_null() {
-                return None;
-            }
-            let mut bmi: BITMAPINFO = std::mem::zeroed();
-            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = 16;
-            bmi.bmiHeader.biHeight = -16;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            let mut bits: *mut std::ffi::c_void = null_mut();
-            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bmp.is_null() || bits.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            let old = SelectObject(dc, bmp as _);
-            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, 256);
-            pixels.fill(0xFFFF_00FF);
-            ImageList_Draw(himl as *mut std::ffi::c_void, idx, dc, 0, 0, 0x0001);
-            let mut sig = [0u32; 1024];
-            let mut changed = 0;
-            for y in 0..16 {
-                for x in 0..16 {
-                    let p = pixels[y * 16 + x];
-                    if p != 0xFFFF_00FF {
-                        changed += 1;
+/// True when the shell resolves this item's icon to the generic
+/// document/application artwork. Decided on the shell side: the
+/// system icon index SHGetFileInfo returns for the item's path is
+/// compared with the generic indexes from the same call on probe
+/// names (apples to apples). Pixel comparison against DefView's
+/// local list proved unreliable (the local and system lists render
+/// alpha differently), and the listview's iImage values are local
+/// indexes that cannot be compared with system indexes.
+fn item_is_generic(s: &State, item: i32) -> bool {
+    let (doc_idx, app_idx) = generic_indexes();
+    if doc_idx < 0 && app_idx < 0 {
+        return false;
+    }
+    let mut path = String::new();
+    if let Some(fv) = commands::folder_view2(s) {
+        unsafe {
+            if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
+                if let Ok(it) = items.GetItemAt(item as u32) {
+                    if let Ok(p) = it.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) {
+                        path = p.to_string().unwrap_or_default();
+                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
                     }
-                    sig[(y * 2) * 32 + x * 2] = p;
-                    sig[(y * 2) * 32 + x * 2 + 1] = p;
-                    sig[(y * 2 + 1) * 32 + x * 2] = p;
-                    sig[(y * 2 + 1) * 32 + x * 2 + 1] = p;
                 }
             }
-            SelectObject(dc, old);
-            DeleteObject(bmp as _);
-            DeleteDC(dc);
-            if changed < 3 { None } else { Some(sig) }
-        };
-        (sig_of(doc_idx), sig_of(app_idx))
-    })
-}
-
-/// Over the pixels where either icon draws, at least 85% must agree.
-fn sig_generic_match(a: &[u32; 1024], b: &[u32; 1024]) -> (bool, usize, usize) {
-    let mut union = 0;
-    let mut agree = 0;
-    for i in 0..1024 {
-        let (x, y) = (a[i], b[i]);
-        if x == 0xFFFF_00FF && y == 0xFFFF_00FF {
-            continue;
-        }
-        union += 1;
-        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
-        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
-            agree += 1;
         }
     }
-    (union > 80 && agree * 100 >= union * 85, agree, union)
+    if path.is_empty() {
+        return false;
+    }
+    unsafe {
+        let mut fi: SHFILEINFOW = std::mem::zeroed();
+        let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
+        if SHGetFileInfoW(wide(&path).as_ptr(), 0, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
+            return false;
+        }
+        let generic = fi.iIcon == doc_idx || fi.iIcon == app_idx;
+        log(&format!("icon-verdict item={item} sys_index={} doc={doc_idx} app={app_idx} generic={generic}", fi.iIcon));
+        generic
+    }
 }
 
 /// System image-list indexes of the generic document / generic app
-/// icons (used to fetch the reference icons from the system list).
+/// icons, from SHGetFileInfo on probe names (same call item_is_generic
+/// makes on real paths, so the indexes are directly comparable).
 fn generic_indexes() -> (i32, i32) {
     static IDX: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
     *IDX.get_or_init(|| unsafe {
@@ -901,8 +855,10 @@ fn generic_indexes() -> (i32, i32) {
     })
 }
 
-/// True when image-list entry `i` is blank or the generic placeholder.
-unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
+/// True when this item's list icon is blank or the shell resolves
+/// the item to generic artwork; verdicts cached per (image list,
+/// index) since items sharing an index share a type.
+unsafe fn list_icon_bad(s: &State, himl: isize, i: i32, item: i32) -> bool {
     if icon_force_fallback() {
         return true;
     }
@@ -913,25 +869,7 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
     if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
         return v;
     }
-    let bad = match list_icon_signature(himl, i) {
-        None => true,
-        Some(sig) => {
-            let (doc, app) = generic_signatures();
-            let (doc_m, doc_agree, doc_union) = doc.map(|d| sig_generic_match(&sig, &d)).unwrap_or((false, 0, 0));
-            let (app_m, app_agree, app_union) = app.map(|a| sig_generic_match(&sig, &a)).unwrap_or((false, 0, 0));
-            let verdict = doc_m || app_m;
-            let (mut icx, mut icy) = (0, 0);
-            ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut icx, &mut icy);
-            log(&format!("icon-verdict i={i} bad={verdict} doc={doc_agree}/{doc_union} app={app_agree}/{app_union} doc_probe={} app_probe={} list_icon={icx}x{icy}", doc.is_some(), app.is_some()));
-            if !verdict {
-                let sample = |s: &[u32; 1024]| -> String {
-                    s.iter().enumerate().filter(|&(_, p)| *p != 0xFFFF_00FF).take(6).map(|(k, p)| format!("{k}:{p:08X}")).collect::<Vec<_>>().join(" ")
-                };
-                log(&format!("icon-sig i={i} cand[{}] doc[{}]", sample(&sig), doc.map(|d| sample(&d)).unwrap_or_default()));
-            }
-            verdict
-        }
-    };
+    let bad = item_is_generic(s, item) || list_icon_signature(himl, i).is_none();
     VERDICTS.with_borrow_mut(|c| {
         c.insert((himl, i), bad);
     });
@@ -1053,7 +991,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             lvi.pszText = text.as_mut_ptr();
                             lvi.cchTextMax = 260;
                             SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
-                            let bad = himl != 0 && lvi.iImage >= 0 && list_icon_bad(himl, lvi.iImage);
+                            let bad = himl != 0 && lvi.iImage >= 0 && list_icon_bad(s, himl, lvi.iImage, item);
                             if bad {
                                 fallback_items += 1;
                             }
@@ -1146,7 +1084,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut cx, &mut cy);
                             // v0.7.1: blank/generic system icons fall
                             // back to the built-in icon for the type
-                            if list_icon_bad(himl, lvi.iImage) {
+                            if list_icon_bad(s, himl, lvi.iImage, item) {
                                 static SUBITEM_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
                                 if !SUBITEM_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                                     log(&format!("icon-fallback items=1 subitem forced={}", icon_force_fallback()));
