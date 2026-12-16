@@ -486,15 +486,25 @@ static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
 {
     TCHAR keyPath[MAX_PATH];
     StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), classesKey);
-    HKEY key = NULL;
-    if (RegCreateKeyEx(HKEY_CURRENT_USER, keyPath, 0, NULL, 0, KEY_WRITE,
-                       NULL, &key, NULL) != ERROR_SUCCESS)
-        return;
     TCHAR value[MAX_PATH + 16];
     StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
-    RegSetValueEx(key, valueName, 0, REG_SZ, (const BYTE *)value,
-                  (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
-    RegCloseKey(key);
+    // HKCU is the primary seed target. HKLM is written best-effort as
+    // well: namespace CLSID icons (Recycle Bin, This PC) are resolved
+    // by shell32 in ways that do not always honor the HKCU side of
+    // the merged HKCR view (observed on the CI runner: file-class
+    // icons took the HKCU override, desktop namespace icons did
+    // not). In PE the shell runs as SYSTEM and HKLM is writable; on
+    // a full Windows the HKLM write simply fails and HKCU stands.
+    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    for (int i = 0; i < 2; ++i) {
+        HKEY key = NULL;
+        if (RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
+                           NULL, &key, NULL) != ERROR_SUCCESS)
+            continue;
+        RegSetValueEx(key, valueName, 0, REG_SZ, (const BYTE *)value,
+                      (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
+        RegCloseKey(key);
+    }
 }
 
 static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId)

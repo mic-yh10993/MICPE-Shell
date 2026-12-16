@@ -282,11 +282,13 @@ try {
   $greenPx = 0
   for ($y = 8; $y -lt 72; $y++) { for ($x = 8; $x -lt 72; $x++) {
     $c = $dbmp.GetPixel($x, $y)
-    if ($c.G -gt 110 -and $c.G -gt $c.R + 30 -and $c.G -gt $c.B + 20) { $greenPx++ }
+    # our Fluent bin is saturated green; the system bin's blue
+    # recycle symbol and the blue wallpaper must not count
+    if ($c.G -gt 140 -and $c.G -gt $c.R + 50 -and $c.G -gt $c.B + 40) { $greenPx++ }
   } }
   $dbmp.Dispose()
   Log "desktop recycle-bin green pixels: $greenPx"
-  Assert ($greenPx -gt 40) 'desktop Recycle Bin shows built-in Fluent icon'
+  Assert ($greenPx -gt 100) 'desktop Recycle Bin shows built-in Fluent icon'
   CaptureWindow $tray 'taskbar.png'
 
   # ---- desktop icon grid (v0.5.1: spacing pinned + arranged) ----
