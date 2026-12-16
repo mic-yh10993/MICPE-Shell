@@ -442,8 +442,19 @@ public static class IconLoc {
   $btnRect = New-Object U32+RECT
   [U32]::GetWindowRect($startBtn, [ref]$btnRect) | Out-Null
   Log "win11 start button rect=$($btnRect.Left),$($btnRect.Top)-$($btnRect.Right),$($btnRect.Bottom)"
-  [U32]::ClickAt([int](($btnRect.Left + $btnRect.Right) / 2), [int](($btnRect.Top + $btnRect.Bottom) / 2))
-  $startMenu = WaitWindow 'start menu visible (MicpeStartMenu)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  $startMenu = [IntPtr]::Zero
+  foreach ($try in 1..3) {
+    [U32]::ClickAt([int](($btnRect.Left + $btnRect.Right) / 2), [int](($btnRect.Top + $btnRect.Bottom) / 2))
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+      $startMenu = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+      if ($startMenu -ne [IntPtr]::Zero) { break }
+      Start-Sleep -Milliseconds 400
+    }
+    if ($startMenu -ne [IntPtr]::Zero) { break }
+    Log "start menu not visible after click try $try, retrying"
+    Start-Sleep -Milliseconds 800
+  }
   Assert ($startMenu -ne [IntPtr]::Zero) 'start menu opens (visible)'
   Start-Sleep -Milliseconds 600
   CaptureScreen 'start.png'
