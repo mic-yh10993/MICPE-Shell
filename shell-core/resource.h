@@ -238,6 +238,12 @@
 #define ID_VIEW_SDI                     40020
 #define ID_TOOLS_OPTIONS                40021
 #define ID_SHOW_ICON_BUTTON             40023
+// MICPE-Shell v0.7.0: Win11 taskbar visual layer (taskbar/taskbar.cpp)
+#define ID_TB_PIN                       40030
+#define ID_TB_UNPIN                     40031
+#define ID_TB_CLOSE                     40032
+#define ID_TB_CLOSEALL                  40033
+#define ID_TB_TASKMGR                   40034
 #define ID_SWITCH_DESKTOP_1             50000
 #define ID_WINDOW_NEW                   0xE130
 #define ID_WINDOW_ARRANGE               0xE131

@@ -34,6 +34,7 @@
 #include "../resource.h"
 
 #include "traynotify.h"
+#include "desktopbar.h"
 #include "../micpe/micpe_components.h"
 
 #ifdef USE_NOTIFYHOOK
@@ -177,6 +178,11 @@ NotifyInfo::NotifyInfo()
     _dwState = 0;
     _uCallbackMessage = 0;
     _version = 0;
+    memset(&_guid, 0, sizeof(_guid));
+    _hasGuid = false;
+    _rectScreen.left = _rectScreen.top = _rectScreen.right = _rectScreen.bottom = 0;
+    _hasRect = false;
+    _inOverflow = false;
 
     _mode = NIM_SHOW;
     _lastChange = GetTickCount();
@@ -222,12 +228,28 @@ bool NotifyInfo::_modify(NID_T *pnid)
     if (pnid->uFlags & NIF_ICON) {
         // Some applications destroy the icon immediatelly after completing the
         // NIM_ADD/MODIFY message, so we have to make a copy of it.
-        if (_hIcon)
-            DestroyIcon(_hIcon);
+        // Defect #5: check the copy result first; a failed copy keeps
+        // the previous icon instead of blanking the tray entry.
+        HICON copy = (HICON) CopyImage((HICON)pnid->hIcon, IMAGE_ICON, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0);
+        if (copy) {
+            if (_hIcon)
+                DestroyIcon(_hIcon);
+            _hIcon = copy;
+            changes = true; ///@todo compare icon
+        }
+    }
 
-        _hIcon = (HICON) CopyImage((HICON)pnid->hIcon, IMAGE_ICON, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0);
-
-        changes = true; ///@todo compare icon
+    // GUID identity is present in V2+ NOTIFYICONDATA layouts only.
+    {
+        DWORD sz = pnid->cbSize;
+        bool v1 = sz == (DWORD)PF_NOTIFYICONDATAA_V1_SIZE ||
+                  sz == (DWORD)PF_NOTIFYICONDATAW_V1_SIZE ||
+                  sz == (DWORD)(PF_NOTIFYICONDATAA_V1_SIZE + 16) ||
+                  sz == (DWORD)(PF_NOTIFYICONDATAW_V1_SIZE + 16);
+        if (!v1) {
+            _guid = pnid->guidItem;
+            _hasGuid = true;
+        }
     }
 
 #ifdef NIF_STATE    // as of 21.08.2003 missing in MinGW headers
@@ -293,6 +315,14 @@ NotifyArea::NotifyArea(HWND hwnd)
     _show_hidden = false;
     _hide_inactive = true;
     _show_button = true;
+    _win11 = false;
+    _maxVisible = 8;
+    _chevronRect.left = _chevronRect.top = _chevronRect.right = _chevronRect.bottom = 0;
+    _hasChevron = false;
+    _hoverCell = -1;
+    _tracking = false;
+    _hwndOverflow = 0;
+    _clockWidthWin11 = 0;
 }
 
 NotifyArea::~NotifyArea()
@@ -364,6 +394,8 @@ LRESULT NotifyArea::Init(LPCREATESTRUCT pcs)
 
     SetTimer(_hwnd, 0, 1000, NULL);
 
+    ApplyWin11Config();
+
     return 0;
 }
 
@@ -428,11 +460,8 @@ LRESULT NotifyArea::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 
     case WM_TIMER: {
         Refresh();
-
-        ClockWindow *clock_window = GET_WINDOW(ClockWindow, _hwndClock);
-
-        if (clock_window)
-            clock_window->TimerTick();
+        // Defect #3: the clock runs its own timer on its own window
+        // (ClockWindow ctor); NotifyArea no longer ticks it.
         break;
     }
 
@@ -443,10 +472,14 @@ LRESULT NotifyArea::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     case WM_SIZE: {
         int cx = LOWORD(lparam);
         SetWindowPos(_hwndClock, 0, cx - _clock_width, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (_win11)
+            Win11Layout();
         break;
     }
 
     case PM_GET_WIDTH: {
+        if (_win11)
+            return Win11Width();
         size_t w = _sorted_icons.size() * NOTIFYICON_DIST + NOTIFYAREA_SPACE + _clock_width;
         if (_show_button)
             w += NOTIFYICON_DIST;
@@ -455,6 +488,17 @@ LRESULT NotifyArea::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 
     case PM_REFRESH_CONFIG:
         read_config();
+        ApplyWin11Config();
+        break;
+
+    case WM_MOUSELEAVE:
+        if (_win11) {
+            _tracking = false;
+            if (_hoverCell != -1) {
+                _hoverCell = -1;
+                InvalidateRect(_hwnd, NULL, FALSE);
+            }
+        }
         break;
 
     case WM_CONTEXTMENU: {
@@ -464,7 +508,14 @@ LRESULT NotifyArea::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         p.y = (SHORT) pt.y;
         ScreenToClient(_hwnd, &pt);
 
-        if (IconHitTest(pt) == _sorted_icons.end()) { // display menu only when no icon clicked
+        bool noIcon;
+        if (_win11) {
+            bool chev = false;
+            noIcon = Win11HitTest(pt, &chev) < 0 && !chev;
+        } else {
+            noIcon = IconHitTest(pt) == _sorted_icons.end();
+        }
+        if (noIcon) { // display menu only when no icon clicked
             PopupMenu menu(IDM_NOTIFYAREA);
             SetMenuDefaultItem(menu, 0, MF_BYPOSITION);
             if (GetKeyState(VK_SHIFT) < 0) {
@@ -500,6 +551,53 @@ LRESULT NotifyArea::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
                )
 
                 CancelModes();
+
+            if (_win11) {
+                Point pt(lparam);
+                POINT p = {pt.x, pt.y};
+
+                if (nmsg == WM_MOUSEMOVE) {
+                    bool chev = false;
+                    int hit = Win11HitTest(p, &chev);
+                    int cell = chev ? -2 : hit;
+                    if (cell != _hoverCell) {
+                        _hoverCell = cell;
+                        InvalidateRect(_hwnd, NULL, FALSE);
+                    }
+                    if (cell != -1 && !_tracking) {
+                        TRACKMOUSEEVENT tme;
+                        tme.cbSize = sizeof(tme);
+                        tme.dwFlags = TME_LEAVE;
+                        tme.hwndTrack = _hwnd;
+                        tme.dwHoverTime = 0;
+                        if (TrackMouseEvent(&tme))
+                            _tracking = true;
+                    }
+                    return 0;
+                }
+
+                bool chev = false;
+                int hit = Win11HitTest(p, &chev);
+                if (chev) {
+                    if (nmsg == WM_LBUTTONUP)
+                        ToggleOverflow();
+                    return 0;
+                }
+                if (hit >= 0 && hit < (int)_visibleKeys.size()) {
+                    NotifyInfo *entry = FindInfo(_visibleKeys[hit]);
+                    if (entry &&
+                        (nmsg == WM_LBUTTONDOWN || nmsg == WM_LBUTTONUP || nmsg == WM_LBUTTONDBLCLK ||
+                         nmsg == WM_MBUTTONDOWN || nmsg == WM_MBUTTONUP || nmsg == WM_MBUTTONDBLCLK ||
+#ifdef WM_XBUTTONDOWN
+                         nmsg == WM_XBUTTONDOWN || nmsg == WM_XBUTTONUP || nmsg == WM_XBUTTONDBLCLK ||
+#endif
+                         nmsg == WM_RBUTTONDOWN || nmsg == WM_RBUTTONUP || nmsg == WM_RBUTTONDBLCLK)) {
+                        ForwardTrayMouse(*entry, nmsg, p);
+                    }
+                    return 0;
+                }
+                return super::WndProc(nmsg, wparam, lparam);
+            }
 
             Point pt(lparam);
             NotifyIconSet::const_iterator found = IconHitTest(pt);
@@ -593,6 +691,27 @@ int NotifyArea::Command(int id, int code)
 
 int NotifyArea::Notify(int id, NMHDR *pnmh)
 {
+    if (_win11 && pnmh->code == TTN_GETDISPINFO) {
+        LPNMTTDISPINFO pdi = (LPNMTTDISPINFO)pnmh;
+        Point pt(GetMessagePos());
+        ScreenToClient(_hwnd, &pt);
+        POINT p = {pt.x, pt.y};
+        bool chev = false;
+        int hit = Win11HitTest(p, &chev);
+        if (chev) {
+            static ResString sShowIcons(IDS_SHOW_HIDDEN_ICONS);
+            static ResString sHideIcons(IDS_HIDE_ICONS);
+            pdi->lpszText = (_hwndOverflow ? sHideIcons : sShowIcons).str();
+        } else if (hit >= 0 && hit < (int)_visibleKeys.size()) {
+            NotifyInfo *entry = FindInfo(_visibleKeys[hit]);
+            if (entry) {
+                SendMessage(pnmh->hwndFrom, TTM_SETMAXTIPWIDTH, 0, 400);
+                pdi->lpszText = entry->_tipText.str();
+            }
+        }
+        return 0;
+    }
+
     if (pnmh->code == TTN_GETDISPINFO) {
         LPNMTTDISPINFO pdi = (LPNMTTDISPINFO)pnmh;
 
@@ -715,7 +834,7 @@ void NotifyArea::UpdateIcons()
     size_t current_icon_count = _sorted_icons.size();
     if (_show_button) current_icon_count++;
 
-    if (current_icon_count != _last_icon_count) {
+    if (!_win11 && current_icon_count != _last_icon_count) {
         RECT rect = {NOTIFYICON_X, NOTIFYICON_Y, NOTIFYICON_X + NOTIFYICON_DIST - 1, NOTIFYICON_Y + NOTIFY_HINT_Y - 1};
 
         UINT tt_idx = 0;
@@ -740,6 +859,9 @@ void NotifyArea::UpdateIcons()
         _last_icon_count = current_icon_count;
     }
 
+    if (_win11)
+        Win11Layout();
+
     SendMessage(GetParent(_hwnd), PM_RESIZE_CHILDREN, 0, 0);
 
     InvalidateRect(_hwnd, NULL, FALSE); // refresh icon display
@@ -754,6 +876,11 @@ void NotifyArea::UpdateIcons()
 
 void NotifyArea::Paint()
 {
+    if (_win11) {
+        PaintWin11();
+        return;
+    }
+
     BufferedPaintCanvas canvas(_hwnd);
 
     // first fill with the background color
@@ -775,6 +902,13 @@ void NotifyArea::Paint()
             }
         }
         DrawIconEx(canvas, x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2, y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2, _show_hidden ? rightArrowIcon : leftArrowIcon, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
+        // Record the show-hidden button rectangle for GetRect
+        // answers about hidden icons (classic style included).
+        POINT origin = {0, 0};
+        ClientToScreen(_hwnd, &origin);
+        SetRect(&_chevronRect, origin.x + x, origin.y + y,
+                origin.x + x + NOTIFYICON_DIST, origin.y + y + NOTIFY_HINT_Y);
+        _hasChevron = true;
         x += NOTIFYICON_DIST;
     }
 
@@ -798,6 +932,23 @@ void NotifyArea::Paint()
             int left = x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2;
             int top = y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2;
             DrawIconEx(canvas, left, top, it->_hIcon, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
+        }
+        // Record the real screen rectangle for GetRect (v0.7.0;
+        // classic style answers from the same records).
+        {
+            POINT origin = {0, 0};
+            ClientToScreen(_hwnd, &origin);
+            RECT r;
+            SetRect(&r, origin.x + x, origin.y + y,
+                    origin.x + x + NOTIFYICON_DIST, origin.y + y + NOTIFY_HINT_Y);
+            for (NotifyIconMap::iterator mit = _icon_map.begin(); mit != _icon_map.end(); ++mit) {
+                if (mit->first._hWnd == it->_hWnd && mit->first._uID == it->_uID) {
+                    _iconRects[mit->first] = r;
+                    mit->second._rectScreen = r;
+                    mit->second._hasRect = true;
+                    break;
+                }
+            }
         }
         x += NOTIFYICON_DIST;
     }
@@ -1330,9 +1481,20 @@ ClockWindow::ClockWindow(HWND hwnd)
        _tooltip(hwnd)
 {
     *_time = TEXT('\0');
+    _hover = false;
+    _tracking = false;
     FormatTime();
 
     _tooltip.add(_hwnd, _hwnd);
+
+    // Defect #3: the clock timer lives on the clock window itself,
+    // not on the parent NotifyArea.
+    SetTimer(_hwnd, 1, 1000, NULL);
+}
+
+ClockWindow::~ClockWindow()
+{
+    KillTimer(_hwnd, 1);
 }
 
 HWND ClockWindow::Create(HWND hwndParent)
@@ -1369,6 +1531,32 @@ LRESULT ClockWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     switch (nmsg) {
     case WM_PAINT:
         Paint();
+        break;
+
+    case WM_TIMER:
+        TimerTick();
+        break;
+
+    case WM_MOUSEMOVE:
+        if (!_hover) {
+            _hover = true;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        if (!_tracking) {
+            TRACKMOUSEEVENT tme;
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = _hwnd;
+            tme.dwHoverTime = 0;
+            if (TrackMouseEvent(&tme))
+                _tracking = true;
+        }
+        break;
+
+    case WM_MOUSELEAVE:
+        _tracking = false;
+        _hover = false;
+        InvalidateRect(_hwnd, NULL, FALSE);
         break;
 
     case WM_LBUTTONUP:
@@ -1443,6 +1631,15 @@ void ClockWindow::Paint()
 
     FillRect(canvas, &canvas.rcPaint, TASKBAR_BRUSH());
 
+    if (_hover && MicpeTaskbarWin11()) {
+        ClientRect crc(_hwnd);
+        RECT face = crc;
+        InflateRect(&face, -DPI_SX(2), -DPI_SY(4));
+        int radius = DPI_SX(THEME_RADIUS());
+        if (radius < 2) radius = 2;
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarHoverColor(), radius);
+    }
+
     BkMode bkmode(canvas, TRANSPARENT);
     FontSelection font(canvas, GetStockFont(DEFAULT_GUI_FONT));
     SetTextColor(canvas, CLOCK_TEXT_COLOR());
@@ -1457,4 +1654,685 @@ void ClockWindow::Paint()
     }
 
     DrawText(canvas, _time, -1, &rc, DT_CENTER | DT_NOPREFIX);
+}
+
+// ===========================================================================
+// MICPE-Shell v0.7.0: Win11 tray visual layer.
+//
+// The tray protocol stays in NotifyArea::ProcessTrayNotification
+// (core SHELLTRAYDATA handling, defect #1); this layer only splits
+// icons into visible/overflow, paints them, forwards clicks through
+// the same TrayNotifyMessage path and records each icon's real
+// screen rectangle for GetRect. Tray width is computed from real
+// icon counts (defect #2).
+// ===========================================================================
+
+#define MICPE_TRAY_CELL DPI_SX(32)
+#define MICPE_TRAY_ICON DPI_SX(20)
+#define MICPE_TRAY_PAD  DPI_SX(4)
+
+NotifyInfo *NotifyArea::FindInfo(const NotifyIconIndex &key)
+{
+    NotifyIconMap::iterator it = _icon_map.find(key);
+    if (it == _icon_map.end())
+        return NULL;
+    return &it->second;
+}
+
+void NotifyArea::ApplyWin11Config()
+{
+    _win11 = MicpeTaskbarWin11();
+    int maxVisible = JCFG2_DEF("JS_TASKBAR", "tray_max_visible", 8).ToInt();
+    if (maxVisible < 1)
+        maxVisible = 1;
+    if (maxVisible > 32)
+        maxVisible = 32;
+    _maxVisible = maxVisible;
+    _clockWidthWin11 = _clock_width;
+
+    if (!_win11) {
+        CloseOverflow();
+        // Classic paint re-records rectangles below; drop stale
+        // Win11 rectangles so GetRect never answers with old geometry.
+        _iconRects.clear();
+        _hasChevron = false;
+        for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
+            it->second._hasRect = false;
+            it->second._inOverflow = false;
+        }
+    }
+
+    UpdateIcons();
+    InvalidateRect(_hwnd, NULL, TRUE);
+}
+
+void NotifyArea::Win11Layout()
+{
+    _visibleKeys.clear();
+    _overflowKeys.clear();
+    _iconRects.clear();
+    _hasChevron = false;
+    _chevronRect.left = _chevronRect.top = _chevronRect.right = _chevronRect.bottom = 0;
+
+    // Display order follows the core insertion index (_idx).
+    vector<pair<NotifyIconIndex, NotifyInfo *> > all;
+    for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it)
+        all.push_back(make_pair(it->first, &it->second));
+    for (size_t i = 1; i < all.size(); ++i) {
+        pair<NotifyIconIndex, NotifyInfo *> tmp = all[i];
+        size_t j = i;
+        while (j > 0 && all[j - 1].second->_idx > tmp.second->_idx) {
+            all[j] = all[j - 1];
+            --j;
+        }
+        all[j] = tmp;
+    }
+
+    int vis = 0;
+    for (size_t i = 0; i < all.size(); ++i) {
+        NotifyInfo *e = all[i].second;
+        bool hidden = (e->_dwState & NIS_HIDDEN) != 0;
+        if (!hidden && vis < _maxVisible) {
+            _visibleKeys.push_back(all[i].first);
+            e->_inOverflow = false;
+            ++vis;
+        } else {
+            _overflowKeys.push_back(all[i].first);
+            e->_inOverflow = true;
+        }
+    }
+    _hasChevron = !_overflowKeys.empty();
+
+    ClientRect rc(_hwnd);
+    POINT origin = {0, 0};
+    ClientToScreen(_hwnd, &origin);
+
+    int cell = MICPE_TRAY_CELL;
+    int cellH = rc.bottom - DPI_SY(8);
+    if (cellH < 8)
+        cellH = rc.bottom;
+    int y = (rc.bottom - cellH) / 2;
+    int x = MICPE_TRAY_PAD;
+
+    if (_hasChevron) {
+        SetRect(&_chevronRect, origin.x + x, origin.y + y,
+                origin.x + x + cell, origin.y + y + cellH);
+        x += cell;
+    }
+    for (size_t i = 0; i < _visibleKeys.size(); ++i) {
+        RECT r;
+        SetRect(&r, origin.x + x, origin.y + y,
+                origin.x + x + cell, origin.y + y + cellH);
+        _iconRects[_visibleKeys[i]] = r;
+        NotifyInfo *e = FindInfo(_visibleKeys[i]);
+        if (e) {
+            e->_rectScreen = r;
+            e->_hasRect = true;
+        }
+        x += cell;
+    }
+
+    // Tooltip areas follow the Win11 cells (id 0 = chevron).
+    for (UINT id = 0; id < 64; ++id)
+        _tooltip.remove(_hwnd, id);
+    UINT tipId = 0;
+    if (_hasChevron) {
+        RECT cr = _chevronRect;
+        OffsetRect(&cr, -origin.x, -origin.y);
+        _tooltip.add(_hwnd, tipId++, cr);
+    }
+    for (size_t i = 0; i < _visibleKeys.size() && tipId < 64; ++i) {
+        RECT cr = _iconRects[_visibleKeys[i]];
+        OffsetRect(&cr, -origin.x, -origin.y);
+        _tooltip.add(_hwnd, tipId++, cr);
+    }
+
+    if (_hoverCell >= (int)_visibleKeys.size())
+        _hoverCell = -1;
+}
+
+int NotifyArea::Win11Width()
+{
+    int vis = 0;
+    int over = 0;
+    vector<pair<int, bool> > ordered;
+    for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it)
+        ordered.push_back(make_pair(it->second._idx, (it->second._dwState & NIS_HIDDEN) != 0));
+    for (size_t i = 1; i < ordered.size(); ++i) {
+        pair<int, bool> tmp = ordered[i];
+        size_t j = i;
+        while (j > 0 && ordered[j - 1].first > tmp.first) {
+            ordered[j] = ordered[j - 1];
+            --j;
+        }
+        ordered[j] = tmp;
+    }
+    for (size_t i = 0; i < ordered.size(); ++i) {
+        if (!ordered[i].second && vis < _maxVisible)
+            ++vis;
+        else
+            ++over;
+    }
+
+    int w = MICPE_TRAY_PAD + vis * MICPE_TRAY_CELL + DPI_SX(4) + _clock_width;
+    if (over > 0)
+        w += MICPE_TRAY_CELL;
+    return w;
+}
+
+int NotifyArea::Win11HitTest(const POINT &pt, bool *isChevron)
+{
+    if (isChevron)
+        *isChevron = false;
+    POINT origin = {0, 0};
+    ClientToScreen(_hwnd, &origin);
+
+    if (_hasChevron) {
+        RECT cr = _chevronRect;
+        OffsetRect(&cr, -origin.x, -origin.y);
+        if (PtInRect(&cr, pt)) {
+            if (isChevron)
+                *isChevron = true;
+            return -2;
+        }
+    }
+    for (size_t i = 0; i < _visibleKeys.size(); ++i) {
+        map<NotifyIconIndex, RECT>::iterator it = _iconRects.find(_visibleKeys[i]);
+        if (it == _iconRects.end())
+            continue;
+        RECT cr = it->second;
+        OffsetRect(&cr, -origin.x, -origin.y);
+        if (PtInRect(&cr, pt))
+            return (int)i;
+    }
+    return -1;
+}
+
+void NotifyArea::PaintWin11()
+{
+    BufferedPaintCanvas canvas(_hwnd);
+    ClientRect rc(_hwnd);
+    FillRect(canvas, &rc, TASKBAR_BRUSH());
+
+    POINT origin = {0, 0};
+    ClientToScreen(_hwnd, &origin);
+
+    int radius = DPI_SX(THEME_RADIUS());
+    if (radius < 2) radius = 2;
+    if (radius > DPI_SX(12)) radius = DPI_SX(12);
+    int iconSz = MICPE_TRAY_ICON;
+
+    if (_hasChevron) {
+        RECT cr = _chevronRect;
+        OffsetRect(&cr, -origin.x, -origin.y);
+        if (_hwndOverflow)
+            MicpeDrawRoundFill(canvas, cr, MicpeTaskbarPressedColor(), radius);
+        else if (_hoverCell == -2)
+            MicpeDrawRoundFill(canvas, cr, MicpeTaskbarHoverColor(), radius);
+
+        int cx = (cr.left + cr.right) / 2;
+        int cy = (cr.top + cr.bottom) / 2;
+        int hw = DPI_SX(5);
+        int hh = DPI_SY(3);
+        int penW = DPI_SX(2);
+        if (penW < 1) penW = 1;
+        HPEN pen = CreatePen(PS_SOLID, penW, TASKBAR_TEXTCOLOR());
+        HGDIOBJ op = SelectObject(canvas, pen);
+        if (_hwndOverflow) {
+            MoveToEx(canvas, cx - hw, cy - hh, NULL);
+            LineTo(canvas, cx, cy + hh);
+            LineTo(canvas, cx + hw, cy - hh);
+        } else {
+            MoveToEx(canvas, cx - hw, cy + hh, NULL);
+            LineTo(canvas, cx, cy - hh);
+            LineTo(canvas, cx + hw, cy + hh);
+        }
+        SelectObject(canvas, op);
+        DeleteObject(pen);
+    }
+
+    for (size_t i = 0; i < _visibleKeys.size(); ++i) {
+        NotifyInfo *e = FindInfo(_visibleKeys[i]);
+        map<NotifyIconIndex, RECT>::iterator rit = _iconRects.find(_visibleKeys[i]);
+        if (!e || rit == _iconRects.end())
+            continue;
+        RECT cr = rit->second;
+        OffsetRect(&cr, -origin.x, -origin.y);
+        if (_hoverCell == (int)i)
+            MicpeDrawRoundFill(canvas, cr, MicpeTaskbarHoverColor(), radius);
+        int ix = cr.left + (cr.right - cr.left - iconSz) / 2;
+        int iy = cr.top + (cr.bottom - cr.top - iconSz) / 2;
+        if (e->_hIcon)
+            DrawIconEx(canvas, ix, iy, e->_hIcon, iconSz, iconSz, 0, NULL, DI_NORMAL);
+    }
+}
+
+void NotifyArea::ForwardTrayMouse(const NotifyInfo &entry, UINT nmsg, POINT clientPt)
+{
+    if (!IsWindow(entry._hWnd)) {
+        if (_icon_map.erase(entry))
+            UpdateIcons();
+        return;
+    }
+
+    DWORD pid;
+    if (GetWindowThreadProcessId(entry._hWnd, &pid)) {
+        static DynamicFct<BOOL (WINAPI *)(DWORD)> AllowSetForegroundWindow(TEXT("USER32"), "AllowSetForegroundWindow");
+        if (AllowSetForegroundWindow)
+            (*AllowSetForegroundWindow)(pid);
+    }
+
+    if (nmsg == WM_LBUTTONDOWN || nmsg == WM_MBUTTONDOWN ||
+#ifdef WM_XBUTTONDOWN
+        nmsg == WM_XBUTTONDOWN ||
+#endif
+        nmsg == WM_RBUTTONDOWN) {
+        _icon_map[entry]._lastChange = GetTickCount();
+    }
+
+    if (nmsg == WM_LBUTTONUP) {
+        TrayNotifyMessage(_hwnd, entry, NIN_SELECT, clientPt);
+        TrayNotifyMessage(_hwnd, entry, WM_LBUTTONUP, clientPt);
+    } else if (nmsg == WM_RBUTTONUP) {
+        TrayNotifyMessage(_hwnd, entry, WM_RBUTTONUP, clientPt);
+        TrayNotifyMessage(_hwnd, entry, WM_CONTEXTMENU, clientPt);
+    } else {
+        TrayNotifyMessage(_hwnd, entry, nmsg, clientPt);
+    }
+}
+
+void NotifyArea::ToggleOverflow()
+{
+    if (_hwndOverflow) {
+        CloseOverflow();
+        return;
+    }
+    if (_overflowKeys.empty())
+        return;
+    _hwndOverflow = TrayOverflowWindow::Create(this, _overflowKeys, _chevronRect);
+    InvalidateRect(_hwnd, NULL, FALSE);
+}
+
+void NotifyArea::CloseOverflow()
+{
+    if (_hwndOverflow && IsWindow(_hwndOverflow))
+        DestroyWindow(_hwndOverflow);
+    _hwndOverflow = 0;
+    _overflowRects.clear();
+    InvalidateRect(_hwnd, NULL, FALSE);
+}
+
+void NotifyArea::OnOverflowClosed()
+{
+    _hwndOverflow = 0;
+    _overflowRects.clear();
+    InvalidateRect(_hwnd, NULL, FALSE);
+}
+
+void NotifyArea::SetOverflowIconRect(const NotifyIconIndex &key, const RECT &screenRect)
+{
+    _overflowRects[key] = screenRect;
+    NotifyInfo *e = FindInfo(key);
+    if (e) {
+        e->_rectScreen = screenRect;
+        e->_hasRect = true;
+    }
+}
+
+bool NotifyArea::GetTrayIconRect(HWND hWnd, UINT uID, const GUID *guid, bool hasGuid, RECT *outRect)
+{
+    if (!outRect)
+        return false;
+
+    NotifyInfo *found = NULL;
+    if (hasGuid && guid) {
+        for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
+            if (it->second._hasGuid && IsEqualGUID(it->second._guid, *guid)) {
+                found = &it->second;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
+            if (it->first._hWnd == hWnd && it->first._uID == uID) {
+                found = &it->second;
+                break;
+            }
+        }
+    }
+    if (!found)
+        return false;
+
+    if (found->_inOverflow) {
+        // Overflow icons report their flyout rectangle while the
+        // flyout is open, otherwise the chevron that reveals them.
+        if (_hwndOverflow && found->_hasRect) {
+            *outRect = found->_rectScreen;
+            return true;
+        }
+        if (_hasChevron) {
+            *outRect = _chevronRect;
+            return true;
+        }
+        return false;
+    }
+
+    if (found->_hasRect) {
+        *outRect = found->_rectScreen;
+        return true;
+    }
+    if (_hasChevron) {
+        // Hidden icon with no painted rectangle (classic style):
+        // answer with the button that reveals it.
+        *outRect = _chevronRect;
+        return true;
+    }
+    return false;
+}
+
+struct MicpeTrayIdentCDS {
+    DWORD cookie;
+    DWORD notify_code;
+    NOTIFYICONDATA nicon_data;
+};
+
+static bool MicpeNidGuid(NOTIFYICONDATA *pnid, GUID *guid)
+{
+    DWORD size = pnid->cbSize;
+    if (IS_NID_ANSI_SIZE_X86(size)) {
+        if (size == (DWORD)PF_NOTIFYICONDATAA_V1_SIZE)
+            return false;
+        *guid = ((X86_NOTIFYICONDATAA *)pnid)->guidItem;
+    } else if (IS_NID_UNICODE_SIZE_X86(size)) {
+        if (size == (DWORD)PF_NOTIFYICONDATAW_V1_SIZE)
+            return false;
+        *guid = ((X86_NOTIFYICONDATAW *)pnid)->guidItem;
+    } else if (IS_NID_ANSI_SIZE_X64(size)) {
+        if (size == (DWORD)(PF_NOTIFYICONDATAA_V1_SIZE + 16))
+            return false;
+        *guid = ((X64_NOTIFYICONDATAA *)pnid)->guidItem;
+    } else if (IS_NID_UNICODE_SIZE_X64(size)) {
+        if (size == (DWORD)(PF_NOTIFYICONDATAW_V1_SIZE + 16))
+            return false;
+        *guid = ((X64_NOTIFYICONDATAW *)pnid)->guidItem;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+LRESULT NotifyArea::HandleIconIdent(COPYDATASTRUCT *pcds)
+{
+    // SH_TRAY_ICON_IDENT_DATA protocol (Shell_NotifyIconGetRect):
+    // notify_code 2 asks for the icon size, other codes ask for the
+    // icon origin. Both answers now come from the recorded real
+    // rectangle; the old cursor+16x16 approximation is only the
+    // not-found fallback.
+    if (!pcds || !pcds->lpData || pcds->cbData < sizeof(DWORD) * 3)
+        return 0;
+
+    MicpeTrayIdentCDS *ptr = (MicpeTrayIdentCDS *)pcds->lpData;
+    NOTIFYICONDATA *pnid = &ptr->nicon_data;
+
+    RECT rect;
+    bool haveRect = false;
+    if (IS_NID_UNICODE_SIZE(pnid->cbSize) || IS_NID_ANSI_SIZE(pnid->cbSize)) {
+        NotifyIconIndex idx(pnid);
+        GUID guid;
+        bool hasGuid = MicpeNidGuid(pnid, &guid);
+        haveRect = GetTrayIconRect(idx._hWnd, idx._uID, hasGuid ? &guid : NULL, hasGuid, &rect);
+    }
+
+    if (ptr->notify_code == 2) {
+        if (haveRect)
+            return MAKELONG(rect.right - rect.left, rect.bottom - rect.top);
+        return MAKELONG(16, 16);
+    }
+
+    if (haveRect)
+        return MAKELONG(rect.left, rect.top);
+
+    POINT cursorPos;
+    GetCursorPos(&cursorPos);
+    return MAKELONG(cursorPos.x, cursorPos.y);
+}
+
+// ---------------------------------------------------------------------------
+// TrayOverflowWindow: grid flyout for overflow/hidden tray icons.
+// ---------------------------------------------------------------------------
+
+TrayOverflowWindow::TrayOverflowWindow(HWND hwnd, NotifyArea *owner, const vector<NotifyIconIndex> &keys)
+    :  super(hwnd), _owner(owner), _keys(keys), _hover(-1), _tracking(false)
+{
+}
+
+TrayOverflowWindow::~TrayOverflowWindow()
+{
+    KillTimer(_hwnd, 1);
+    if (_owner)
+        _owner->OnOverflowClosed();
+}
+
+int TrayOverflowWindow::Cols() const
+{
+    int n = (int)_keys.size();
+    return n < 4 ? (n > 0 ? n : 1) : 4;
+}
+
+RECT TrayOverflowWindow::CellRect(int idx) const
+{
+    int pad = DPI_SX(8);
+    int cell = DPI_SX(40);
+    int cols = Cols();
+    int col = idx % cols;
+    int row = idx / cols;
+    RECT r;
+    SetRect(&r, pad + col * cell, pad + row * cell,
+            pad + (col + 1) * cell, pad + (row + 1) * cell);
+    return r;
+}
+
+int TrayOverflowWindow::HitKey(const POINT &pt) const
+{
+    for (size_t i = 0; i < _keys.size(); ++i) {
+        RECT r = CellRect((int)i);
+        if (PtInRect(&r, pt))
+            return (int)i;
+    }
+    return -1;
+}
+
+void TrayOverflowWindow::LayoutRects()
+{
+    if (!_owner)
+        return;
+    POINT origin = {0, 0};
+    ClientToScreen(_hwnd, &origin);
+    for (size_t i = 0; i < _keys.size(); ++i) {
+        RECT r = CellRect((int)i);
+        OffsetRect(&r, origin.x, origin.y);
+        _owner->SetOverflowIconRect(_keys[i], r);
+    }
+}
+
+HWND TrayOverflowWindow::Create(NotifyArea *owner, const vector<NotifyIconIndex> &keys, const RECT &anchorScreen)
+{
+    static WindowClass wcOverflow(TEXT("MicpeTrayOverflow"));
+    wcOverflow.hbrBackground = TASKBAR_BRUSH();
+
+    int cols = (int)keys.size() < 4 ? (int)keys.size() : 4;
+    if (cols < 1)
+        cols = 1;
+    int rows = ((int)keys.size() + cols - 1) / cols;
+    int pad = DPI_SX(8);
+    int cell = DPI_SX(40);
+    int w = pad * 2 + cols * cell;
+    int h = pad * 2 + rows * cell;
+
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int x = anchorScreen.right - w;
+    if (x < 4) x = 4;
+    if (x + w > sw - 4) x = sw - 4 - w;
+    int y = anchorScreen.top - h - DPI_SY(6);
+    if (y < 0)
+        y = anchorScreen.bottom + DPI_SY(6);
+
+    DWORD exStyle = WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+    if (THEME_TRANSPARENCY())
+        exStyle |= WS_EX_LAYERED;
+
+    struct CreateInfo {
+        NotifyArea *owner;
+        const vector<NotifyIconIndex> *keys;
+    };
+    CreateInfo info;
+    info.owner = owner;
+    info.keys = &keys;
+
+    struct Adapter {
+        static Window *create(HWND hwnd, const void *p)
+        {
+            const CreateInfo *ci = (const CreateInfo *)p;
+            return new TrayOverflowWindow(hwnd, ci->owner, *ci->keys);
+        }
+    };
+
+    HWND hwnd = Window::Create((Window::CREATORFUNC_INFO)Adapter::create, &info,
+                               exStyle, wcOverflow, TEXT(""),
+                               WS_POPUP | WS_CLIPCHILDREN,
+                               x, y, w, h, 0);
+    if (!hwnd)
+        return 0;
+
+    int radius = DPI_SX(THEME_RADIUS());
+    if (radius < 2) radius = 2;
+    HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, radius * 2, radius * 2);
+    if (rgn)
+        SetWindowRgn(hwnd, rgn, TRUE);
+    if (THEME_TRANSPARENCY())
+        SetLayeredWindowAttributes(hwnd, 0, 242, LWA_ALPHA);
+
+    SetTimer(hwnd, 1, 5000, NULL);
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+    InvalidateRect(hwnd, NULL, TRUE);
+    UpdateWindow(hwnd);   // first paint records overflow rectangles
+    return hwnd;
+}
+
+void TrayOverflowWindow::Paint()
+{
+    BufferedPaintCanvas canvas(_hwnd);
+    ClientRect rc(_hwnd);
+
+    COLORREF bg = MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 4);
+    HBRUSH bb = CreateSolidBrush(bg);
+    FillRect(canvas, &rc, bb);
+    DeleteObject(bb);
+
+    int radius = DPI_SX(THEME_RADIUS());
+    if (radius < 2) radius = 2;
+    HPEN pen = CreatePen(PS_SOLID, 1, MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 18));
+    HGDIOBJ op = SelectObject(canvas, pen);
+    HGDIOBJ ob = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+    RoundRect(canvas, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
+    SelectObject(canvas, ob);
+    SelectObject(canvas, op);
+    DeleteObject(pen);
+
+    int iconSz = MICPE_TRAY_ICON;
+    for (size_t i = 0; i < _keys.size(); ++i) {
+        RECT r = CellRect((int)i);
+        if (_hover == (int)i)
+            MicpeDrawRoundFill(canvas, r, MicpeTaskbarHoverColor(), radius);
+        NotifyInfo *e = _owner ? _owner->FindInfo(_keys[i]) : NULL;
+        if (e && e->_hIcon) {
+            int ix = r.left + (r.right - r.left - iconSz) / 2;
+            int iy = r.top + (r.bottom - r.top - iconSz) / 2;
+            DrawIconEx(canvas, ix, iy, e->_hIcon, iconSz, iconSz, 0, NULL, DI_NORMAL);
+        }
+    }
+
+    LayoutRects();
+}
+
+LRESULT TrayOverflowWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
+{
+    switch (nmsg) {
+    case WM_PAINT:
+        Paint();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_TIMER:
+        DestroyWindow(_hwnd);
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        int hit = HitKey(pt);
+        if (hit != _hover) {
+            _hover = hit;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        SetTimer(_hwnd, 1, 5000, NULL);   // 5s idle auto-hide
+        if (!_tracking) {
+            TRACKMOUSEEVENT tme;
+            tme.cbSize = sizeof(tme);
+            tme.dwFlags = TME_LEAVE;
+            tme.hwndTrack = _hwnd;
+            tme.dwHoverTime = 0;
+            if (TrackMouseEvent(&tme))
+                _tracking = true;
+        }
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        _tracking = false;
+        _hover = -1;
+        InvalidateRect(_hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_LBUTTONUP:
+    case WM_RBUTTONUP: {
+        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        int hit = HitKey(pt);
+        NotifyArea *owner = _owner;
+        NotifyInfo *entry = (owner && hit >= 0) ? owner->FindInfo(_keys[hit]) : NULL;
+        POINT clientPt = pt;
+        if (owner) {
+            ClientToScreen(_hwnd, &clientPt);
+            ScreenToClient((HWND)*owner, &clientPt);
+        }
+        if (nmsg == WM_RBUTTONUP) {
+            // Close first so the app's context menu is not covered.
+            DestroyWindow(_hwnd);
+            if (owner && entry)
+                owner->ForwardTrayMouse(*entry, nmsg, clientPt);
+        } else {
+            if (owner && entry)
+                owner->ForwardTrayMouse(*entry, nmsg, clientPt);
+            DestroyWindow(_hwnd);
+        }
+        return 0;
+    }
+
+    case WM_KEYDOWN:
+        if (wparam == VK_ESCAPE)
+            DestroyWindow(_hwnd);
+        return 0;
+
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE)
+            DestroyWindow(_hwnd);
+        return 0;
+
+    default:
+        return super::WndProc(nmsg, wparam, lparam);
+    }
 }

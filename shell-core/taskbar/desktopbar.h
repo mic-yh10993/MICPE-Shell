@@ -57,7 +57,24 @@
 #define IDC_TERMINATE           0x1018
 #define IDC_RESTART             0x1019
 
+#define IDC_WIN11_SEARCH        0x1020
+#define IDC_WIN11_SHOWDESKTOP   0x1021
+
 #define IDC_FIRST_MENU          0x3000
+
+// MICPE-Shell v0.7.0: Win11 taskbar visual layer shared helpers.
+// Style/alignment come from JS_TASKBAR in MICPEShellthemes.mic; every
+// surface color is derived from JS_THEME/JS_TASKBAR tokens (no
+// hard-coded dark/light RGB values in the visual layer).
+bool MicpeTaskbarWin11();          // JS_TASKBAR.style == "win11"
+bool MicpeTaskbarCenter();         // JS_TASKBAR.alignment == "center"
+COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB);
+COLORREF MicpeTaskbarHoverColor();
+COLORREF MicpeTaskbarPressedColor();
+void MicpeTaskbarLog(LPCTSTR fmt, ...);   // OutputDebugString + %TEMP%\micpe-open.log
+int MicpeTaskbarBtnSize();         // 40 at 96 dpi, DPI scaled
+int MicpeTaskbarBtnGap();          // 4 at 96 dpi, DPI scaled
+void MicpeDrawRoundFill(HDC hdc, const RECT &rc, COLORREF color, int radius);
 
 // hotkeys
 #define IDHK_EXPLORER 0
@@ -93,6 +110,14 @@ struct DesktopBar : public
     // class that used the old brush and refresh the rebar background.
     void RefreshTheme(HBRUSH oldBrush);
 
+    // v0.7.0 Win11 visual layer: re-read style/alignment, toggle the
+    // classic and Win11 child windows and relayout. Called from Init
+    // and from RefreshTheme (MICPE_ShellReloadConfig path).
+    void ApplyTaskbarStyle();
+    bool IsWin11Style() const { return _win11; }
+    bool IsStartMenuOpen() const;
+    void SetStartButtonMenuOpen(bool open);
+
 protected:
     RECT    _work_area_org;
     RECT    _work_area;
@@ -104,6 +129,7 @@ protected:
     int     Command(int id, int code);
 
     void    Resize(int cx, int cy);
+    void    LayoutWin11(int cx, int cy);
     void    ControlResize(WPARAM wparam, LPARAM lparam);
     void    RegisterHotkeys(BOOL unreg = FALSE);
     void    ProcessHotKey(int id_hotkey);
@@ -116,6 +142,13 @@ protected:
     WindowHandle _hwndrebar;
     /* Needed to make the StartButton pushed, if it's called by windowskey: SC_TASKLIST command */
     WindowHandle _hwndStartButton;
+
+    // v0.7.0 Win11 visual layer children (visible only in win11 style;
+    // the classic StartButton/QuickLaunch/Rebar stay for the fallback).
+    bool    _win11;
+    WindowHandle _hwndStartWin11;
+    WindowHandle _hwndSearchWin11;
+    WindowHandle _hwndShowDesktop;
 
     struct StartMenuRoot *_startMenuRoot;
 
@@ -131,6 +164,34 @@ protected:
 #endif
 };
 
+
+/// v0.7.0 Win11 taskbar glyph button (start / search / show-desktop).
+/// Self-drawn with GDI from the unified theme tokens; clicks are
+/// reported to DesktopBar as WM_COMMAND (IDC_START / IDC_WIN11_SEARCH /
+/// IDC_WIN11_SHOWDESKTOP) so hotkeys stay core-owned (no extra
+/// RegisterHotKey surface).
+struct Win11BarButton : public Window {
+    typedef Window super;
+
+    enum Kind { KIND_START = 0, KIND_SEARCH = 1, KIND_SHOWDESKTOP = 2 };
+
+    Win11BarButton(HWND hwnd, int kind);
+    static HWND Create(HWND hwndParent, int kind);
+
+    void SetMenuOpen(bool open);
+
+protected:
+    int  _kind;
+    bool _hover;
+    bool _pressed;
+    bool _menuOpen;
+    bool _tracking;
+
+    LRESULT WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam);
+    void Paint();
+    void TrackHover();
+    void FireClick();
+};
 
 /// special "Start" button with one click activation
 struct StartButton : public PictureButton {

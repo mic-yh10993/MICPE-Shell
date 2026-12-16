@@ -101,6 +101,9 @@ enum Op {
     Accent,    // the shell accent colour (JS_TASKBAR/bkcolor2)
     WallStyle, // the wallpaper fit (JS_DESKTOP/wallpaperstyle)
     BarHeight, // the taskbar height (JS_TASKBAR/height)
+    BarAlign,  // taskbar alignment (JS_TASKBAR/alignment: center/left)
+    BarStyle,  // taskbar style (JS_TASKBAR/style: win11/classic)
+    StartStyle, // start menu style (JS_STARTMENU/style: win11/classic)
     SmallIcon, // small taskbar icons (JS_TASKBAR/smallicon)
     IconSize,  // the desktop icon size (JS_DESKTOP/iconsize)
     DeskView,  // the desktop view mode (JS_DESKTOP/viewmode)
@@ -303,7 +306,7 @@ fn orient_names() -> [&'static str; 4] {
 
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
-    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Theme | Op::Accent | Op::WallStyle | Op::BarHeight | Op::IconSize | Op::DeskView)
+    matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Theme | Op::Accent | Op::WallStyle | Op::BarHeight | Op::BarAlign | Op::BarStyle | Op::StartStyle | Op::IconSize | Op::DeskView)
         || (matches!(op, Op::Topology) && display::connected() > 1)
 }
 
@@ -340,6 +343,9 @@ fn choices(op: Op) -> Option<(Vec<String>, Option<usize>)> {
         Op::Accent => (ACCENT_NAMES.iter().map(|n| n.to_string()).collect(), ACCENTS.iter().position(|&c| c == accent_color())),
         Op::WallStyle => (vec![t!("Растянуть", "Stretch", ja: "引き伸ばす", pt: "Esticar", zh: "拉伸").to_string(), t!("Замостить", "Tile", ja: "並べて表示", pt: "Lado a lado", zh: "平铺").to_string(), t!("По центру", "Center", ja: "中央", pt: "Centralizar", zh: "居中").to_string()], Some(wall_style())),
         Op::BarHeight => (BAR_HEIGHTS.iter().map(|h| format!("{h} px")).collect(), Some(bar_height_idx())),
+        Op::BarAlign => (vec![t!("По центру", "Center", ja: "中央", pt: "Centralizado", zh: "居中").to_string(), t!("Слева", "Left", ja: "左", pt: "À esquerda", zh: "左侧").to_string()], Some(bar_align_idx())),
+        Op::BarStyle => (vec!["Win11".to_string(), t!("Классическая", "Classic", ja: "クラシック", pt: "Clássico", zh: "经典").to_string()], Some(bar_style_idx())),
+        Op::StartStyle => (vec!["Win11".to_string(), t!("Классическое", "Classic", ja: "クラシック", pt: "Clássico", zh: "经典").to_string()], Some(start_style_idx())),
         Op::IconSize => (ICON_SIZES.iter().map(|s| format!("{s} px")).collect(), Some(icon_size_idx())),
         Op::DeskView => (vec![t!("Значки", "Icons", ja: "アイコン", pt: "Ícones", zh: "图标").to_string(), t!("Мелкие значки", "Small icons", ja: "小アイコン", pt: "Ícones pequenos", zh: "小图标").to_string(), t!("Список", "List", ja: "一覧", pt: "Lista", zh: "列表").to_string(), t!("Таблица", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息").to_string(), t!("Плитка", "Tiles", ja: "並べて表示", pt: "Blocos", zh: "平铺").to_string()], Some(desk_view_idx())),
         Op::Plan => power::plans(),
@@ -437,6 +443,9 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         }
         (Op::WallStyle, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "wallpaperstyle", i as i64)),
         (Op::BarHeight, _) => jcfg_apply(|j| j.set_i64("JS_TASKBAR", "height", BAR_HEIGHTS.get(i).copied().unwrap_or(40))),
+        (Op::BarAlign, _) => jcfg_apply(|j| j.set_str("JS_TASKBAR", "alignment", if i == 1 { "left" } else { "center" })),
+        (Op::BarStyle, _) => jcfg_apply(|j| j.set_str("JS_TASKBAR", "style", if i == 1 { "classic" } else { "win11" })),
+        (Op::StartStyle, _) => jcfg_apply(|j| j.set_str("JS_STARTMENU", "style", if i == 1 { "classic" } else { "win11" })),
         (Op::IconSize, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "iconsize", ICON_SIZES.get(i).copied().unwrap_or(32))),
         (Op::DeskView, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "viewmode", DESK_VIEWS.get(i).copied().unwrap_or(1))),
         (Op::Night, _) => ext::set_night(ext::NIGHT_STEPS.get(i).copied().unwrap_or(0)),
@@ -805,6 +814,26 @@ fn bar_height_text() -> String {
     format!("{} px", jcfg::read().get_i64("JS_TASKBAR", "height").unwrap_or(40))
 }
 
+fn bar_align_idx() -> usize {
+    usize::from(jcfg::read().get_str("JS_TASKBAR", "alignment") == Some("left"))
+}
+
+fn bar_align_text() -> String {
+    [t!("По центру", "Center", ja: "中央", pt: "Centralizado", zh: "居中"), t!("Слева", "Left", ja: "左", pt: "À esquerda", zh: "左侧")][bar_align_idx()].into()
+}
+
+fn bar_style_idx() -> usize {
+    usize::from(jcfg::read().get_str("JS_TASKBAR", "style") == Some("classic"))
+}
+
+fn start_style_idx() -> usize {
+    usize::from(jcfg::read().get_str("JS_STARTMENU", "style") == Some("classic"))
+}
+
+fn shell_style_text(classic: bool) -> String {
+    if classic { t!("Классическая", "Classic", ja: "クラシック", pt: "Clássico", zh: "经典").into() } else { "Win11".into() }
+}
+
 fn small_icon() -> bool {
     jcfg::read().get_bool("JS_TASKBAR", "smallicon").unwrap_or(false)
 }
@@ -867,8 +896,11 @@ fn taskbar_rows() -> Vec<Row> {
     vec![
         head(t!("Панель задач", "Taskbar", ja: "タスク バー", pt: "Barra de tarefas", zh: "任务栏")),
         Row::Cycle(t!("Высота панели задач", "Taskbar height", ja: "タスク バーの高さ", pt: "Altura da barra de tarefas", zh: "任务栏高度").into(), bar_height_text, Op::BarHeight),
+        Row::Cycle(t!("Выравнивание панели задач", "Taskbar alignment", ja: "タスク バーの配置", pt: "Alinhamento da barra de tarefas", zh: "任务栏对齐方式").into(), bar_align_text, Op::BarAlign),
+        Row::Cycle(t!("Стиль панели задач", "Taskbar style", ja: "タスク バーのスタイル", pt: "Estilo da barra de tarefas", zh: "任务栏样式").into(), || shell_style_text(bar_style_idx() == 1), Op::BarStyle),
         Row::Switch(t!("Мелкие значки", "Small icons", ja: "小さいアイコン", pt: "Ícones pequenos", zh: "小图标").into(), || Some(small_icon()), Op::SmallIcon),
         head(t!("Меню «Пуск»", "Start menu", ja: "スタート メニュー", pt: "Menu Iniciar", zh: "开始菜单")),
+        Row::Cycle(t!("Стиль меню «Пуск»", "Start menu style", ja: "スタート メニューのスタイル", pt: "Estilo do menu Iniciar", zh: "开始菜单样式").into(), || shell_style_text(start_style_idx() == 1), Op::StartStyle),
         Row::Info(t!("Программы в меню «Пуск»", "Start menu programs", ja: "スタート メニューのプログラム", pt: "Programas do menu Iniciar", zh: "开始菜单程序").into(), t!("из папки «Программы»", "from the Programs folder", ja: "プログラム フォルダーから", pt: "da pasta Programas", zh: "来自 Programs 文件夹").into()),
     ]
 }

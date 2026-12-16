@@ -35,6 +35,7 @@
 
 #include "desktopbar.h"
 #include "../micpe/micpe_components.h"
+#include "../micpe/win11startmenu.h"
 #include "taskbar.h"
 #include "startmenu.h"
 #include "traynotify.h"
@@ -42,6 +43,107 @@
 
 #include "../dialogs/settings.h"
 
+
+// ---------------------------------------------------------------------------
+// MICPE-Shell v0.7.0: Win11 taskbar visual layer shared helpers.
+// The visual layer only re-skins DesktopBar/TaskBar/NotifyArea; the
+// tray protocol (SHELLTRAYDATA), AppBar work-area reservation, window
+// tracking and hotkeys stay with the core owners below. All colors
+// derive from JS_THEME/JS_TASKBAR tokens (defect #12: no hard-coded
+// dark RGB values); hotkeys stay core-registered (defect #14).
+// ---------------------------------------------------------------------------
+
+bool MicpeTaskbarWin11()
+{
+    return JCFG2_DEF("JS_TASKBAR", "style", TEXT("win11")).ToString().compare(TEXT("win11")) == 0;
+}
+
+bool MicpeTaskbarCenter()
+{
+    return JCFG2_DEF("JS_TASKBAR", "alignment", TEXT("center")).ToString().compare(TEXT("center")) == 0;
+}
+
+COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB)
+{
+    if (pctB < 0) pctB = 0;
+    if (pctB > 100) pctB = 100;
+    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pctB / 100;
+    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pctB / 100;
+    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pctB / 100;
+    return RGB(r, g, bl);
+}
+
+COLORREF MicpeTaskbarHoverColor()
+{
+    return MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 10);
+}
+
+COLORREF MicpeTaskbarPressedColor()
+{
+    return MicpeBlendColor(TASKBAR_BKCOLOR(), THEME_ACCENT(), 20);
+}
+
+int MicpeTaskbarBtnSize()
+{
+    return DPI_SX(40);
+}
+
+int MicpeTaskbarBtnGap()
+{
+    return DPI_SX(4);
+}
+
+void MicpeDrawRoundFill(HDC hdc, const RECT &rc, COLORREF color, int radius)
+{
+    if (rc.right <= rc.left || rc.bottom <= rc.top)
+        return;
+    HBRUSH br = CreateSolidBrush(color);
+    HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
+    HGDIOBJ ob = SelectObject(hdc, br);
+    int d = radius * 2;
+    if (d < 2) d = 2;
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, d, d);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(br);
+}
+
+// Append one line to %TEMP%\micpe-open.log (same file the open chain
+// uses; MicpeOpenLog itself is file-local to shell/fileexplorer.cpp,
+// so the taskbar side mirrors it here) and to the core debug log.
+void MicpeTaskbarLog(LPCTSTR fmt, ...)
+{
+    TCHAR buf[1024];
+    va_list args;
+    va_start(args, fmt);
+    _vsntprintf(buf, COUNTOF(buf), fmt, args);
+    va_end(args);
+    buf[COUNTOF(buf) - 1] = TEXT('\0');
+    LOG(buf);
+
+    TCHAR dir[MAX_PATH] = {0};
+    if (GetTempPath(MAX_PATH, dir) == 0)
+        return;
+    String path(dir);
+    path += TEXT("micpe-open.log");
+    HANDLE h = CreateFile(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                          NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    TCHAR line[1200];
+    _sntprintf(line, COUNTOF(line), TEXT("%02d:%02d:%02d.%03d [pid=%lu] taskbar: %s\r\n"),
+               st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
+               (unsigned long)GetCurrentProcessId(), buf);
+    char utf8[2400];
+    int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (len > 1) {
+        DWORD written = 0;
+        WriteFile(h, utf8, (DWORD)(len - 1), &written, NULL);
+    }
+    CloseHandle(h);
+}
 
 DesktopBar::DesktopBar(HWND hwnd)
     :  super(hwnd),
@@ -51,6 +153,7 @@ DesktopBar::DesktopBar(HWND hwnd)
        WM_TASKBARCREATED(RegisterWindowMessage(WINMSG_TASKBARCREATED))
 #endif
 {
+    _win11 = false;
     SetWindowIcon(hwnd, IDI_WINXSHELL);
 
     SystemParametersInfo(SPI_GETWORKAREA, 0, &_work_area_org, 0);
@@ -141,6 +244,56 @@ void DesktopBar::RefreshTheme(HBRUSH oldBrush)
         _hbmQuickLaunchBack = hbmp;
     }
     InvalidateRect(_hwnd, NULL, TRUE);
+    // v0.7.0: style/alignment live in the same config file, so a theme
+    // reload is also the style-switch point (no shell restart).
+    ApplyTaskbarStyle();
+}
+
+bool DesktopBar::IsStartMenuOpen() const
+{
+    return _startMenuRoot && _startMenuRoot->IsStartMenuVisible();
+}
+
+void DesktopBar::SetStartButtonMenuOpen(bool open)
+{
+    Win11BarButton *btn = GET_WINDOW(Win11BarButton, _hwndStartWin11);
+    if (btn)
+        btn->SetMenuOpen(open);
+}
+
+void DesktopBar::ApplyTaskbarStyle()
+{
+    bool win11 = MicpeTaskbarWin11();
+    _win11 = win11;
+
+    // Classic children stay alive for the fallback; only visibility
+    // flips. The Win11 layer never registers its own AppBar or tray
+    // host: DesktopBar remains the single Shell_TrayWnd owner.
+    ShowWindow(_hwndStartButton, win11 ? SW_HIDE : SW_SHOW);
+    ShowWindow(_hwndStartWin11, win11 ? SW_SHOW : SW_HIDE);
+    ShowWindow(_hwndSearchWin11, win11 ? SW_SHOW : SW_HIDE);
+    ShowWindow(_hwndShowDesktop, win11 ? SW_SHOW : SW_HIDE);
+    if (_hwndQuickLaunch)
+        ShowWindow(_hwndQuickLaunch, win11 ? SW_HIDE : SW_SHOW);
+    if (_hwndrebar)
+        ShowWindow(_hwndrebar, win11 ? SW_HIDE : SW_SHOW);
+
+    // Anchor the start menu at the visible start button.
+    if (_startMenuRoot)
+        _startMenuRoot->_hwndStartButton = win11 ? (HWND)_hwndStartWin11 : (HWND)_hwndStartButton;
+
+    if (_hwndTaskBar)
+        SendMessage(_hwndTaskBar, PM_REFRESH_CONFIG, 0, 0);
+    if (_hwndNotify)
+        SendMessage(_hwndNotify, PM_REFRESH_CONFIG, 0, 0);
+
+    ClientRect size(_hwnd);
+    Resize(size.right, size.bottom);
+    InvalidateRect(_hwnd, NULL, TRUE);
+    MicpeTaskbarLog(TEXT("style=%s alignment=%s height=%d"),
+                    win11 ? TEXT("win11") : TEXT("classic"),
+                    MicpeTaskbarCenter() ? TEXT("center") : TEXT("left"),
+                    (int)DESKTOPBARBAR_HEIGHT);
 }
 
 LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
@@ -188,6 +341,12 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
 
     // disable double clicks
     SetClassLongPtr(hwndStart, GCL_STYLE, GetClassLongPtr(hwndStart, GCL_STYLE) & ~CS_DBLCLKS);
+
+    // v0.7.0 Win11 visual layer buttons (created hidden; ApplyTaskbarStyle
+    // at the end of Init shows the set matching JS_TASKBAR.style).
+    _hwndStartWin11 = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_START);
+    _hwndSearchWin11 = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SEARCH);
+    _hwndShowDesktop = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SHOWDESKTOP);
 
     // create task bar
     _hwndTaskBar = TaskBar::Create(_hwnd);
@@ -263,6 +422,10 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
     _startMenuRoot = GET_WINDOW(StartMenuRoot, StartMenuRoot::Create(_hwndStartButton, STARTMENUROOT_ICON_SIZE));
     _startMenuRoot->_hwndStartButton = _hwndStartButton;
 
+    // v0.7.0: apply JS_TASKBAR.style/alignment now that every child
+    // exists (also re-anchors the start menu at the Win11 button).
+    ApplyTaskbarStyle();
+
     return 0;
 }
 
@@ -330,6 +493,203 @@ LRESULT StartButton::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     }
 
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Win11BarButton: self-drawn start / search / show-desktop buttons.
+// Glyphs are plain GDI shapes in theme colors (start = four panes,
+// search = magnifier), so the buttons render identically with or
+// without DWM and never depend on icon fonts or the system image list.
+// ---------------------------------------------------------------------------
+
+Win11BarButton::Win11BarButton(HWND hwnd, int kind)
+    :  super(hwnd), _kind(kind), _hover(false), _pressed(false), _menuOpen(false), _tracking(false)
+{
+}
+
+HWND Win11BarButton::Create(HWND hwndParent, int kind)
+{
+    static BtnWindowClass wcBarButton(TEXT("MicpeTaskbarButton"));
+    wcBarButton.hbrBackground = TASKBAR_BRUSH();
+    return Window::Create(WINDOW_CREATOR_INFO(Win11BarButton, int), &kind, 0,
+                          wcBarButton, TEXT(""),
+                          WS_CHILD | WS_CLIPSIBLINGS,
+                          0, 0, MicpeTaskbarBtnSize(), MicpeTaskbarBtnSize(), hwndParent);
+}
+
+void Win11BarButton::SetMenuOpen(bool open)
+{
+    if (_menuOpen != open) {
+        _menuOpen = open;
+        InvalidateRect(_hwnd, NULL, FALSE);
+    }
+}
+
+void Win11BarButton::TrackHover()
+{
+    if (_tracking)
+        return;
+    TRACKMOUSEEVENT tme;
+    tme.cbSize = sizeof(tme);
+    tme.dwFlags = TME_LEAVE;
+    tme.hwndTrack = _hwnd;
+    tme.dwHoverTime = 0;
+    if (TrackMouseEvent(&tme))
+        _tracking = true;
+}
+
+void Win11BarButton::FireClick()
+{
+    HWND parent = GetParent(_hwnd);
+    if (!parent)
+        return;
+    int id = IDC_START;
+    if (_kind == KIND_SEARCH)
+        id = IDC_WIN11_SEARCH;
+    else if (_kind == KIND_SHOWDESKTOP)
+        id = IDC_WIN11_SHOWDESKTOP;
+    SendMessage(parent, WM_COMMAND, MAKEWPARAM(id, 0), 0);
+}
+
+void Win11BarButton::Paint()
+{
+    BufferedPaintCanvas canvas(_hwnd);
+    ClientRect rc(_hwnd);
+    FillRect(canvas, &rc, TASKBAR_BRUSH());
+
+    int radius = DPI_SX(THEME_RADIUS());
+    if (radius < 2) radius = 2;
+    if (radius > DPI_SX(12)) radius = DPI_SX(12);
+
+    if (_kind == KIND_SHOWDESKTOP) {
+        // 8px strip at the far right: quiet divider line, hover fill.
+        if (_hover || _pressed) {
+            HBRUSH hb = CreateSolidBrush(_pressed ? MicpeTaskbarPressedColor() : MicpeTaskbarHoverColor());
+            FillRect(canvas, &rc, hb);
+            DeleteObject(hb);
+        }
+        RECT line = rc;
+        line.right = line.left + 1;
+        HBRUSH lb = CreateSolidBrush(MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), _hover ? 35 : 15));
+        FillRect(canvas, &line, lb);
+        DeleteObject(lb);
+        return;
+    }
+
+    RECT face = rc;
+    InflateRect(&face, -DPI_SX(2), -DPI_SY(2));
+    if (_pressed && _hover)
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarPressedColor(), radius);
+    else if (_menuOpen)
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarPressedColor(), radius);
+    else if (_hover)
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarHoverColor(), radius);
+
+    int cx = (rc.left + rc.right) / 2;
+    int cy = (rc.top + rc.bottom) / 2;
+
+    if (_kind == KIND_START) {
+        COLORREF color = (_menuOpen || _hover) ? THEME_ACCENT() : TASKBAR_TEXTCOLOR();
+        int g = DPI_SX(20);
+        int gap = DPI_SX(2);
+        int sq = (g - gap) / 2;
+        int x0 = cx - g / 2;
+        int y0 = cy - g / 2;
+        HBRUSH br = CreateSolidBrush(color);
+        RECT s;
+        SetRect(&s, x0, y0, x0 + sq, y0 + sq);
+        FillRect(canvas, &s, br);
+        SetRect(&s, x0 + sq + gap, y0, x0 + g, y0 + sq);
+        FillRect(canvas, &s, br);
+        SetRect(&s, x0, y0 + sq + gap, x0 + sq, y0 + g);
+        FillRect(canvas, &s, br);
+        SetRect(&s, x0 + sq + gap, y0 + sq + gap, x0 + g, y0 + g);
+        FillRect(canvas, &s, br);
+        DeleteObject(br);
+        if (_menuOpen) {
+            RECT under = face;
+            under.top = under.bottom - DPI_SY(3);
+            under.left += DPI_SX(8);
+            under.right -= DPI_SX(8);
+            HBRUSH ab = CreateSolidBrush(THEME_ACCENT());
+            FillRect(canvas, &under, ab);
+            DeleteObject(ab);
+        }
+    } else { // KIND_SEARCH: magnifier glyph
+        COLORREF color = _pressed ? THEME_ACCENT() : TASKBAR_TEXTCOLOR();
+        int r = DPI_SX(6);
+        int penW = DPI_SX(2);
+        if (penW < 1) penW = 1;
+        HPEN pen = CreatePen(PS_SOLID, penW, color);
+        HGDIOBJ op = SelectObject(canvas, pen);
+        HGDIOBJ ob = SelectObject(canvas, GetStockObject(NULL_BRUSH));
+        int ccx = cx - DPI_SX(2);
+        int ccy = cy - DPI_SY(2);
+        Ellipse(canvas, ccx - r, ccy - r, ccx + r, ccy + r);
+        MoveToEx(canvas, ccx + r - penW, ccy + r - penW, NULL);
+        LineTo(canvas, ccx + r + DPI_SX(4), ccy + r + DPI_SY(4));
+        SelectObject(canvas, ob);
+        SelectObject(canvas, op);
+        DeleteObject(pen);
+    }
+}
+
+LRESULT Win11BarButton::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
+{
+    switch (nmsg) {
+    case WM_PAINT:
+        Paint();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_MOUSEMOVE: {
+        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ClientRect rc(_hwnd);
+        bool inside = PtInRect(&rc, pt) != FALSE;
+        if (inside != _hover) {
+            _hover = inside;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        if (inside)
+            TrackHover();
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        _tracking = false;
+        if (_hover) {
+            _hover = false;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN:
+        _pressed = true;
+        SetCapture(_hwnd);
+        InvalidateRect(_hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_LBUTTONUP: {
+        bool fire = _pressed && _hover;
+        _pressed = false;
+        if (GetCapture() == _hwnd)
+            ReleaseCapture();
+        InvalidateRect(_hwnd, NULL, FALSE);
+        if (fire)
+            FireClick();
+        return 0;
+    }
+
+    case WM_CAPTURECHANGED:
+        _pressed = false;
+        InvalidateRect(_hwnd, NULL, FALSE);
+        return 0;
+
+    default:
+        return super::WndProc(nmsg, wparam, lparam);
+    }
 }
 
 #define AUTOREGISTERHOTKEY(unreg, hwnd, id,fsModifiers, vk)\
@@ -535,6 +895,7 @@ LRESULT DesktopBar::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 
     case PM_REFRESH_CONFIG:   ///@todo read desktop bar settings
         SendMessage(_hwndNotify, PM_REFRESH_CONFIG, 0, 0);
+        SendMessage(_hwndTaskBar, PM_REFRESH_CONFIG, 0, 0);
         break;
 
     case WM_TIMER:
@@ -606,8 +967,78 @@ static int CommandHook(HWND hwnd, const TCHAR *act)
     return 0;
 }
 
+// v0.7.0 Win11 layout (all sizes DPI-scaled from 96dpi constants;
+// CI coordinate formulas are listed in the stage-B receipt):
+//   button 40x40, gap 4, show-desktop strip 8 at the far right,
+//   system zone (NotifyArea) right-aligned before the strip,
+//   start+search+task group centered (alignment=center) or at the
+//   left margin (alignment=left). Bar height comes from
+//   JS_TASKBAR.height via DESKTOPBARBAR_HEIGHT.
+void DesktopBar::LayoutWin11(int cx, int cy)
+{
+    int btn = MicpeTaskbarBtnSize();
+    int gap = MicpeTaskbarBtnGap();
+    int btnH = btn;
+    if (btnH > cy - DPI_SY(4))
+        btnH = cy - DPI_SY(4);
+    if (btnH < 8)
+        btnH = cy;
+    int btnY = (cy - btnH) / 2;
+    int showW = DPI_SX(8);
+    int margin = DPI_SX(4);
+
+    int notifyW = _hwndNotify ? (int)SendMessage(_hwndNotify, PM_GET_WIDTH, 0, 0) : 0;
+    int systemW = notifyW + showW;
+
+    int availTasks = cx - systemW - margin * 2 - btn * 2 - gap * 2;
+    if (availTasks < 0)
+        availTasks = 0;
+    int taskW = _hwndTaskBar ? (int)SendMessage(_hwndTaskBar, PM_GET_WIDTH, (WPARAM)availTasks, 0) : 0;
+
+    int groupW = btn + gap + btn + gap + taskW;
+    int groupX;
+    if (MicpeTaskbarCenter()) {
+        groupX = (cx - groupW) / 2;
+        if (groupX < margin)
+            groupX = margin;
+        if (groupX + groupW > cx - systemW - margin)
+            groupX = cx - systemW - margin - groupW;
+        if (groupX < 0)
+            groupX = 0;
+    } else {
+        groupX = margin;
+    }
+
+    HDWP hdwp = BeginDeferWindowPos(5);
+    if (_hwndStartWin11)
+        DeferWindowPos(hdwp, _hwndStartWin11, 0, groupX, btnY, btn, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (_hwndSearchWin11)
+        DeferWindowPos(hdwp, _hwndSearchWin11, 0, groupX + btn + gap, btnY, btn, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (_hwndTaskBar)
+        DeferWindowPos(hdwp, _hwndTaskBar, 0, groupX + btn * 2 + gap * 2, 0, taskW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (_hwndNotify)
+        DeferWindowPos(hdwp, _hwndNotify, 0, cx - showW - notifyW, 0, notifyW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (_hwndShowDesktop)
+        DeferWindowPos(hdwp, _hwndShowDesktop, 0, cx - showW, 0, showW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    EndDeferWindowPos(hdwp);
+
+    WindowRect rect(_hwnd);
+    RECT work_area = {0, 0, GetSystemMetrics(SM_CXSCREEN), rect.top};
+    if (memcmp(&_work_area, &work_area, sizeof(RECT)) != 0) {
+        SystemParametersInfo(SPI_SETWORKAREA, 0, &work_area, 0);
+        PostMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        SendMessage(g_Globals._hwndShellView, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        _work_area = work_area;
+        CommandHook(g_Globals._hwndDesktop, TEXT("onDisplayChanged"));
+    }
+}
+
 void DesktopBar::Resize(int cx, int cy)
 {
+    if (_win11) {
+        LayoutWin11(cx, cy);
+        return;
+    }
     ///@todo general children resizing algorithm
     int quicklaunch_width = (int)SendMessage(_hwndQuickLaunch, PM_GET_WIDTH, 0, 0);
     int notifyarea_width = (int)SendMessage(_hwndNotify, PM_GET_WIDTH, 0, 0);
@@ -659,6 +1090,18 @@ int DesktopBar::Command(int id, int code)
         if (!isStartButtonHooked) ShowOrHideStartMenu();
         break;
     }
+    case IDC_WIN11_SEARCH:
+        // v0.7.0: Win11 search button opens the MICPE search panel.
+        MicpeLaunchPanels(_hwnd, TEXT("--search"));
+        break;
+
+    case IDC_WIN11_SHOWDESKTOP:
+        // Same semantics as the core Win+D hotkey (close the start
+        // menu first, otherwise toggle minimize-all). The hotkey
+        // itself stays core-registered; no new RegisterHotKey here.
+        ProcessHotKey(IDHK_DESKTOP);
+        break;
+
     case ID_ABOUT_EXPLORER:
         explorer_about(g_Globals._hwndDesktop);
         break;
@@ -707,12 +1150,45 @@ int DesktopBar::Command(int id, int code)
 }
 
 
+// MICPE-Shell v0.7.0: mirror the Win11 start menu's open state onto
+// the visible start button. The Win11 menu hides asynchronously (Esc /
+// outside click), unlike the modal classic menu, so it reports every
+// show/hide through here (declared in micpe/win11startmenu.h).
+void MicpeSyncStartButtonState(HWND bar, bool open)
+{
+    DesktopBar *self = GET_WINDOW(DesktopBar, bar);
+    if (!self)
+        return;
+    if (self->IsWin11Style()) {
+        self->SetStartButtonMenuOpen(open);
+    } else {
+        HWND btn = GetDlgItem(bar, IDC_START);
+        if (btn)
+            Button_SetState(btn, open ? TRUE : FALSE);
+    }
+}
+
 void DesktopBar::ShowOrHideStartMenu()
 {
+    // MICPE-Shell v0.7.0: JS_STARTMENU.style=win11 routes to the Win11
+    // start menu window; "classic" (or a window-creation failure inside
+    // the toggle, logged there) keeps the StartMenuRoot path below.
+    if (MicpeWin11StartMenuEnabled() && MicpeToggleWin11StartMenu(_hwnd)) {
+        MicpeSyncStartButtonState(_hwnd, MicpeWin11StartMenuVisible());
+        return;
+    }
+
     if (_startMenuRoot) {
-        // set the Button, if not set
-        if (!Button_GetState(_hwndStartButton))
-            Button_SetState(_hwndStartButton, TRUE);
+        if (_win11) {
+            // Win11 start button shows the pressed/accent state while
+            // the menu tracks (TrackStartmenu runs a nested loop, so
+            // the button still repaints).
+            SetStartButtonMenuOpen(true);
+        } else {
+            // set the Button, if not set
+            if (!Button_GetState(_hwndStartButton))
+                Button_SetState(_hwndStartButton, TRUE);
+        }
 
         if (_startMenuRoot->IsStartMenuVisible())
             _startMenuRoot->CloseStartMenu();
@@ -720,7 +1196,10 @@ void DesktopBar::ShowOrHideStartMenu()
             _startMenuRoot->TrackStartmenu();
 
         // StartMenu was closed, release button state
-        Button_SetState(_hwndStartButton, FALSE);
+        if (_win11)
+            SetStartButtonMenuOpen(false);
+        else
+            Button_SetState(_hwndStartButton, FALSE);
     }
 }
 
@@ -856,6 +1335,13 @@ LRESULT DesktopBar::ProcessCopyData(COPYDATASTRUCT *pcds)
         if (notify_area)
             return notify_area->ProcessTrayNotification(ptr->notify_code, &ptr->nicon_data);
     } else if (pcds->dwData == SH_TRAY_ICON_IDENT_DATA) {
+        // v0.7.0: GetRect answers come from the tray visual layer's
+        // recorded icon rectangles (NotifyArea::HandleIconIdent);
+        // the cursor-position approximation remains only as the
+        // no-NotifyArea fallback.
+        NotifyArea *notify_area = GET_WINDOW(NotifyArea, _hwndNotify);
+        if (notify_area)
+            return notify_area->HandleIconIdent(pcds);
         return IconIdentifierEvent(pcds);
     }
 

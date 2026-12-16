@@ -44,6 +44,7 @@
 
 
 #define PM_GET_LAST_ACTIVE  (WM_APP+0x1D)
+#define PM_GROUP_POPUP_CLOSED (WM_APP+0x27)
 
 
 /// internal task bar button management entry
@@ -57,6 +58,34 @@ struct TaskBarEntry {
     int     _btn_idx;
     String  _title;
     BYTE    _fsState;
+
+    // v0.7.0 Win11 visual layer: grouping identity + owned 24px icon
+    // copy (classic toolbar bitmap path above stays untouched).
+    String  _exePath;
+    String  _className;
+    DWORD   _pid;
+    HICON   _hIcon;      // owned copy, or shared fallback when !_iconOwned
+    bool    _iconOwned;
+};
+
+/// v0.7.0: one Win11 task button = one app group (same exe, else
+/// same window class+process). Pinned apps without a running window
+/// appear as groups with an empty window list.
+struct Win11TaskGroup {
+    String key;          // grouping key (lowercase exe path or class|pid)
+    String exePath;      // resolved exe path ("" when unknown)
+    String pinnedRaw;    // JS_TASKBAR.pinned entry backing this group
+    String title;        // representative window title / app name
+    vector<HWND> windows;
+    bool pinned;
+    bool active;
+    HICON hIcon;
+    bool iconOwned;
+    RECT rect;           // client rect inside the TaskBar window
+
+    Win11TaskGroup() : pinned(false), active(false), hIcon(0), iconOwned(false) {
+        rect.left = rect.top = rect.right = rect.bottom = 0;
+    }
 };
 
 /// map for managing the task bar buttons, mapped by application window handle
@@ -98,4 +127,73 @@ protected:
 
     void    Refresh();
     void    ResizeButtons();
+
+    // --- v0.7.0 Win11 visual layer (classic toolbar path above is
+    // --- kept as the style=classic fallback) ---
+    void    ApplyWin11Config();
+    void    Win11Refresh();
+    void    ActivateWindow(HWND hwnd);
+    bool    IsWin11() const { return _win11; }
+
+protected:
+    static BOOL CALLBACK Win11EnumProc(HWND hwnd, LPARAM lparam);
+
+    void    RebuildGroups();
+    void    LoadPinned();
+    void    SavePinned();
+    String  ResolvePinnedExe(const String &raw) const;
+    bool    IsPinnedExe(const String &exePath) const;
+    void    TogglePin(int groupIdx);
+    void    LaunchGroupApp(const Win11TaskGroup &group);
+    int     LayoutWin11(int availWidth);
+    void    PaintWin11();
+    int     HitGroup(const POINT &pt) const;
+    void    OnGroupClick(int groupIdx);
+    void    OnGroupRightClick(int groupIdx, POINT screenPt);
+    void    ShowGroupPopup(int groupIdx);
+    void    CloseGroupPopup();
+    void    SyncTooltips();
+
+    bool    _win11;
+    vector<Win11TaskGroup> _groups;
+    vector<String> _pinnedRaw;   // JS_TASKBAR.pinned entries as stored
+    vector<String> _pinnedExe;   // resolved exe paths (parallel)
+    int     _hoverGroup;
+    int     _pressGroup;
+    bool    _tracking;
+    int     _btnWidth;
+    bool    _showTitles;
+    HWND    _hwndGroupPopup;
+    ToolTip _tooltip;
+    String  _tipBuffer;
+};
+
+/// v0.7.0: window-picker popup for a multi-window task group.
+/// DWM-off safe: lists window titles with icons (no thumbnail APIs).
+struct Win11GroupPopup : public Window {
+    typedef Window super;
+
+    struct Item {
+        HWND hwnd;
+        String title;
+        HICON hIcon;    // owned copy or shared fallback
+        bool iconOwned;
+        Item() : hwnd(0), hIcon(0), iconOwned(false) {}
+    };
+
+    Win11GroupPopup(HWND hwnd, TaskBar *owner, const vector<Item> &items);
+    ~Win11GroupPopup();
+
+    static HWND Create(TaskBar *owner, const vector<Item> &items, const RECT &anchorScreen);
+
+protected:
+    TaskBar *_owner;
+    vector<Item> _items;
+    int _hover;
+    bool _tracking;
+
+    LRESULT WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam);
+    void Paint();
+    int HitItem(const POINT &pt) const;
+    RECT ItemRect(int idx) const;
 };

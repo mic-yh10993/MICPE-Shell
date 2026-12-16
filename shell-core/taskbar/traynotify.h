@@ -133,6 +133,14 @@ struct NotifyInfo : public NotifyIconIndex, public NotifyIconConfig {
     UINT    _uCallbackMessage;
     UINT    _version;
 
+    // v0.7.0: GUID identity (NOTIFYICONDATA guidItem, V2+) and the
+    // last painted screen rectangle for GetRect answers.
+    GUID    _guid;
+    bool    _hasGuid;
+    RECT    _rectScreen;
+    bool    _hasRect;
+    bool    _inOverflow;
+
     DWORD   _lastChange;    // timer tick value of the last change
 };
 
@@ -163,6 +171,16 @@ struct NotifyArea : public Window {
 
     LRESULT ProcessTrayNotification(int notify_code, NOTIFYICONDATA *pnid);
 
+    // v0.7.0: SH_TRAY_ICON_IDENT_DATA (GetRect) answered from the
+    // visual layer's recorded icon rectangles.
+    LRESULT HandleIconIdent(COPYDATASTRUCT *pcds);
+    bool    GetTrayIconRect(HWND hWnd, UINT uID, const GUID *guid, bool hasGuid, RECT *outRect);
+    void    ForwardTrayMouse(const NotifyInfo &entry, UINT nmsg, POINT clientPt);
+    void    OnOverflowClosed();
+    void    SetOverflowIconRect(const NotifyIconIndex &key, const RECT &screenRect);
+    NotifyInfo *FindInfo(const NotifyIconIndex &key);
+    bool    IsWin11() const { return _win11; }
+
 protected:
     WindowHandle _hwndClock;
     int     _clock_width;
@@ -187,6 +205,15 @@ protected:
     void    Refresh(bool do_refresh = false);
     void    CancelModes();
 
+    // --- v0.7.0 Win11 tray visual layer ---
+    void    ApplyWin11Config();
+    void    Win11Layout();
+    int     Win11Width();
+    void    PaintWin11();
+    void    ToggleOverflow();
+    void    CloseOverflow();
+    int     Win11HitTest(const POINT &pt, bool *isChevron);
+
     NotifyIconSet::iterator IconHitTest(const POINT &pos);
     bool    DetermineHideState(NotifyInfo &entry);
 
@@ -204,6 +231,46 @@ protected:
     NotifyIconSet _sorted_icons;
     int     _next_idx;
     size_t  _last_icon_count;
+
+    // v0.7.0 Win11 state: visible/overflow split, recorded screen
+    // rectangles and hover tracking. Width is always computed from
+    // the real icon counts (defect #2).
+    bool    _win11;
+    int     _maxVisible;
+    vector<NotifyIconIndex> _visibleKeys;
+    vector<NotifyIconIndex> _overflowKeys;
+    map<NotifyIconIndex, RECT> _iconRects;
+    map<NotifyIconIndex, RECT> _overflowRects;
+    RECT    _chevronRect;
+    bool    _hasChevron;
+    int     _hoverCell;      // -1 none, -2 chevron, >=0 visible index
+    bool    _tracking;
+    HWND    _hwndOverflow;
+    int     _clockWidthWin11;
+};
+
+/// v0.7.0: tray overflow flyout (icons beyond the visible cap plus
+/// hidden icons). Auto-hides after 5s without mouse activity.
+struct TrayOverflowWindow : public Window {
+    typedef Window super;
+
+    TrayOverflowWindow(HWND hwnd, NotifyArea *owner, const vector<NotifyIconIndex> &keys);
+    ~TrayOverflowWindow();
+
+    static HWND Create(NotifyArea *owner, const vector<NotifyIconIndex> &keys, const RECT &anchorScreen);
+
+protected:
+    NotifyArea *_owner;
+    vector<NotifyIconIndex> _keys;
+    int _hover;
+    bool _tracking;
+
+    LRESULT WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam);
+    void Paint();
+    void LayoutRects();
+    int HitKey(const POINT &pt) const;
+    RECT CellRect(int idx) const;
+    int Cols() const;
 };
 
 
@@ -264,6 +331,7 @@ struct ClockWindow : public Window {
     typedef Window super;
 
     ClockWindow(HWND hwnd);
+    ~ClockWindow();
 
     static HWND Create(HWND hwndParent);
 
@@ -278,4 +346,6 @@ protected:
 
     TCHAR   _time[32];
     ToolTip _tooltip;
+    bool    _hover;
+    bool    _tracking;
 };
