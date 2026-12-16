@@ -1136,12 +1136,22 @@ public static class U32D {
   Esc; Start-Sleep -Milliseconds 300; Esc
   Start-Sleep -Seconds 1
   # task button: first pinned (explorer) opens This PC, second click minimizes
+  # close any This PC windows left from earlier gates so the group has
+  # exactly the window this test opens
+  for ($i = 0; $i -lt 4; $i++) {
+    $old = [U32]::FindTitleContains('This PC', 0)
+    if ($old -eq [IntPtr]::Zero) { $old = [U32]::FindTitleContains('此电脑', 0) }
+    if ($old -eq [IntPtr]::Zero) { break }
+    [U32]::PostMessage($old, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 600
+  }
   $tf = GetTaskFirstCentre
   Log "taskbar task area left=$($tf.left) width=$($tf.width)"
   [U32]::ClickAt($tf.x, $tf.y)
   $pcWin = WaitWindow 'This PC from task button' 15 { [U32]::FindTitleContains('This PC', 0) }
   if ($pcWin -eq [IntPtr]::Zero) { $pcWin = WaitWindow 'This PC from task button (zh)' 5 { [U32]::FindTitleContains('此电脑', 0) } }
   Assert ($pcWin -ne [IntPtr]::Zero) 'task button click opens This PC'
+  Log "This PC hwnd from task button: 0x$($pcWin.ToString('X'))"
   Start-Sleep -Seconds 1
   CaptureWindow $tray 'taskbar-taskbutton.png'
   # minimize-on-click applies to the foreground window: establish that
