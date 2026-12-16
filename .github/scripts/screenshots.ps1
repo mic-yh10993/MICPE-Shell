@@ -225,6 +225,15 @@ try {
     $deadline = (Get-Date).AddSeconds(10)
     while ((Get-Date) -lt $deadline -and (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 400 }
   }
+  # v0.6.1: drop the runner's pre-existing shell icon cache (written
+  # by the runner's own explorer session before we kill it) so icon
+  # resolution matches a PE first boot, where no cache predates the
+  # shell's DefaultIcon seeds.
+  $iconCacheDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Explorer'
+  Get-ChildItem $iconCacheDir -Filter 'iconcache*' -ErrorAction SilentlyContinue | ForEach-Object {
+    Log "removing pre-existing icon cache: $($_.Name)"
+    Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
+  }
   $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
@@ -268,6 +277,11 @@ try {
   Assert ((DefaultIconVal 'CLSID\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' '(default)') -match ',-318$') 'seed: Desktop uses composite folder icon (-318)'
   Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'empty') -match ',-303$') 'seed: Recycle Bin empty icon (-303)'
   Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'full') -match ',-312$') 'seed: Recycle Bin full icon (-312)'
+  # diagnostic: HKLM side of the seed (namespace CLSID resolution)
+  try {
+    $hklmBin = Get-ItemProperty -Path 'HKLM:\Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon' -ErrorAction Stop
+    Log "HKLM recycle DefaultIcon empty=$($hklmBin.empty) full=$($hklmBin.full)"
+  } catch { Log "HKLM recycle DefaultIcon unreadable: $($_.Exception.Message)" }
   Start-Sleep -Seconds 3
   # keep runner terminal windows out of the screen captures
   [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
