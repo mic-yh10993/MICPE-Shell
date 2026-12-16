@@ -91,7 +91,6 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
-  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   public static string DumpChildren(IntPtr parent) {
     var sb = new System.Text.StringBuilder();
     EnumChildWindows(parent, (h, l) => {
