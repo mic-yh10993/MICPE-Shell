@@ -1275,8 +1275,14 @@ public static class U32D {
   $tf = GetTaskFirstCentre
   Log "taskbar task area left=$($tf.left) width=$($tf.width)"
   [U32]::ClickAt($tf.x, $tf.y)
-  $pcWin = WaitWindow 'This PC from task button' 15 { [U32]::FindTitleContains('This PC', 0) }
-  if ($pcWin -eq [IntPtr]::Zero) { $pcWin = WaitWindow 'This PC from task button (zh)' 5 { [U32]::FindTitleContains('此电脑', 0) } }
+  # v0.7.1: the This PC title is the own Chinese string on any image
+  # language; search both titles inside one wait (WaitWindow throws
+  # on timeout, so a sequential zh fallback would never run).
+  $pcWin = WaitWindow 'This PC from task button' 20 {
+    $h = [U32]::FindTitleContains('此电脑', 0)
+    if ($h -eq [IntPtr]::Zero) { $h = [U32]::FindTitleContains('This PC', 0) }
+    $h
+  }
   Assert ($pcWin -ne [IntPtr]::Zero) 'task button click opens This PC'
   Log "This PC hwnd from task button: 0x$($pcWin.ToString('X'))"
   Start-Sleep -Seconds 1
