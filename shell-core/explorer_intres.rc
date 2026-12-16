@@ -156,6 +156,7 @@ IDI_MICPE_FOLDER_PICTURES ICON                  "res/micpe-icons/folder-pictures
 IDI_MICPE_FOLDER_MUSIC  ICON                    "res/micpe-icons/folder-music.ico"
 IDI_MICPE_FOLDER_VIDEOS ICON                    "res/micpe-icons/folder-videos.ico"
 IDI_MICPE_FOLDER_DESKTOP ICON                   "res/micpe-icons/folder-desktop.ico"
+IDI_MICPE_TRANSPARENT   ICON                    "res/micpe-icons/transparent.ico"
 IDI_ARROW_SELECTED      ICON                    "res/arrowsel.ico"
 IDI_APPICON             ICON                    "res/appicon.ico"
 IDI_FLOATING            ICON                    "res/floating.ico"

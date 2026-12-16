@@ -133,6 +133,59 @@ public static class U32 {
     }, IntPtr.Zero);
     return any;
   }
+  // v0.7.2: cross-process ListView item text / icon rect (the listview
+  // lives in the core or MICPE-Explorer process, so the LVITEM/RECT
+  // buffers must be allocated in that process).
+  [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] private static extern IntPtr VirtualAllocEx(IntPtr proc, IntPtr addr, UIntPtr size, uint allocType, uint protect);
+  [DllImport("kernel32.dll")] private static extern bool VirtualFreeEx(IntPtr proc, IntPtr addr, UIntPtr size, uint freeType);
+  [DllImport("kernel32.dll")] private static extern bool WriteProcessMemory(IntPtr proc, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr written);
+  [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(IntPtr proc, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr read);
+  [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  public struct POINT { public int X; public int Y; }
+  private static IntPtr LvRemoteAlloc(IntPtr lv, out IntPtr proc) {
+    proc = OpenProcess(0x0438, false, PidOf(lv)); // VM_OPERATION|VM_READ|VM_WRITE|QUERY_INFORMATION
+    if (proc == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr mem = VirtualAllocEx(proc, IntPtr.Zero, (UIntPtr)4096, 0x3000, 0x04);
+    if (mem == IntPtr.Zero) { CloseHandle(proc); proc = IntPtr.Zero; }
+    return mem;
+  }
+  public static string LvItemText(IntPtr lv, int index) {
+    IntPtr proc; IntPtr mem = LvRemoteAlloc(lv, out proc);
+    if (mem == IntPtr.Zero) return null;
+    try {
+      byte[] item = new byte[256];
+      BitConverter.GetBytes(1).CopyTo(item, 0);      // mask = LVIF_TEXT
+      BitConverter.GetBytes(index).CopyTo(item, 4);  // iItem
+      BitConverter.GetBytes(0).CopyTo(item, 8);      // iSubItem
+      BitConverter.GetBytes(mem.ToInt64() + 512).CopyTo(item, 24); // pszText (x64 LVITEMW)
+      BitConverter.GetBytes(260).CopyTo(item, 32);   // cchTextMax
+      UIntPtr w; WriteProcessMemory(proc, mem, item, (UIntPtr)item.Length, out w);
+      SendMessageW(lv, 0x1073, (IntPtr)index, mem);  // LVM_GETITEMTEXTW
+      byte[] buf = new byte[520];
+      UIntPtr r; ReadProcessMemory(proc, mem + 512, buf, (UIntPtr)buf.Length, out r);
+      string s = Encoding.Unicode.GetString(buf);
+      int z = s.IndexOf('\0'); if (z >= 0) s = s.Substring(0, z);
+      return s;
+    } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+  }
+  public static int[] LvItemIconRect(IntPtr lv, int index) {
+    IntPtr proc; IntPtr mem = LvRemoteAlloc(lv, out proc);
+    if (mem == IntPtr.Zero) return null;
+    try {
+      byte[] rc = new byte[16];
+      BitConverter.GetBytes(1).CopyTo(rc, 0); // rect.left = LVIR_ICON
+      UIntPtr w; WriteProcessMemory(proc, mem, rc, (UIntPtr)16, out w);
+      SendMessageW(lv, 0x100E, (IntPtr)index, mem); // LVM_GETITEMRECT
+      byte[] buf = new byte[16];
+      UIntPtr r; ReadProcessMemory(proc, mem, buf, (UIntPtr)16, out r);
+      POINT p1 = new POINT { X = BitConverter.ToInt32(buf, 0), Y = BitConverter.ToInt32(buf, 4) };
+      POINT p2 = new POINT { X = BitConverter.ToInt32(buf, 8), Y = BitConverter.ToInt32(buf, 12) };
+      ClientToScreen(lv, ref p1); ClientToScreen(lv, ref p2);
+      return new int[] { p1.X, p1.Y, p2.X, p2.Y };
+    } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+  }
 }
 '@
 [U32]::SetProcessDPIAware() | Out-Null
@@ -203,6 +256,72 @@ function Esc() {
   [U32]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero)
   Start-Sleep -Milliseconds 400
 }
+# ---- v0.7.2: shortcut arrow overlay gates ----
+# A shortcut whose icon is a solid red square: the arrow overlay, if
+# drawn, covers the icon's bottom-left zone with a white badge, so
+# the zone's red dominance is a direct pixel proof of "no overlay".
+function Write-SolidIco($path) {
+  $sizes = @(16,32,48)
+  $entries = @()
+  foreach ($s in $sizes) {
+    $e = New-Object System.IO.MemoryStream
+    $ew = New-Object System.IO.BinaryWriter($e)
+    $ew.Write([uint32]40); $ew.Write([int32]$s); $ew.Write([int32]($s*2))
+    $ew.Write([uint16]1); $ew.Write([uint16]32); $ew.Write([uint32]0); $ew.Write([uint32]0)
+    $ew.Write([int32]0); $ew.Write([int32]0); $ew.Write([uint32]0); $ew.Write([uint32]0)
+    for ($i=0; $i -lt $s*$s; $i++) { $ew.Write([byte]0); $ew.Write([byte]0); $ew.Write([byte]255); $ew.Write([byte]255) }
+    $row = [int]((($s + 31) -shr 5) * 4)
+    for ($i=0; $i -lt $row*$s; $i++) { $ew.Write([byte]0) }
+    $ew.Flush(); $entries += ,$e.ToArray()
+  }
+  $ms = New-Object System.IO.MemoryStream
+  $bw = New-Object System.IO.BinaryWriter($ms)
+  $bw.Write([uint16]0); $bw.Write([uint16]1); $bw.Write([uint16]$sizes.Count)
+  $off = 6 + 16*$sizes.Count
+  for ($i=0; $i -lt $sizes.Count; $i++) {
+    $s = $sizes[$i]
+    $bw.Write([byte]$s); $bw.Write([byte]$s); $bw.Write([byte]0); $bw.Write([byte]0)
+    $bw.Write([uint16]1); $bw.Write([uint16]32); $bw.Write([uint32]$entries[$i].Length); $bw.Write([uint32]$off)
+    $off += $entries[$i].Length
+  }
+  foreach ($e in $entries) { $bw.Write($e) }
+  $bw.Flush()
+  [System.IO.File]::WriteAllBytes($path, $ms.ToArray())
+}
+function New-TestShortcut($lnkPath, $target, $icoPath) {
+  $ws = New-Object -ComObject WScript.Shell
+  $sc = $ws.CreateShortcut($lnkPath)
+  $sc.TargetPath = $target
+  $sc.IconLocation = "$icoPath,0"
+  $sc.Save()
+}
+function Find-LvItem($lv, $patterns) {
+  $n = [U32]::SendMessage($lv, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  for ($i=0; $i -lt $n; $i++) {
+    $t = [U32]::LvItemText($lv, $i)
+    foreach ($p in $patterns) { if ($t -like $p) { return $i } }
+  }
+  return -1
+}
+function OverlayZoneStats($bmp, $rect) {
+  $l=$rect[0]; $t=$rect[1]; $r=$rect[2]; $b=$rect[3]
+  $w=$r-$l; $h=$b-$t
+  $zx1 = $l + [int]($w*0.5); $zy0 = $t + [int]($h*0.5)
+  $red=0; $white=0; $total=0
+  for ($y=$zy0; $y -lt $b; $y++) { for ($x=$l; $x -lt $zx1; $x++) {
+    $c = $bmp.GetPixel($x,$y); $total++
+    if ($c.R -gt 180 -and $c.G -lt 90 -and $c.B -lt 90) { $red++ }
+    if ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) { $white++ }
+  } }
+  return @{ red=$red; white=$white; total=$total }
+}
+function Save-Crop($bmp, $rect, $name) {
+  $l=[Math]::Max(0,$rect[0]-6); $t=[Math]::Max(0,$rect[1]-6)
+  $w=($rect[2]-$rect[0])+12; $h=($rect[3]-$rect[1])+24
+  $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $l,$t,$w,$h), $bmp.PixelFormat)
+  $crop.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
+  $crop.Dispose()
+}
 
 # ---- stage install dir (same layout as the PE image) ----
 $install = Join-Path $env:SystemRoot 'System32\MICPE\MICPE-Shell'
@@ -255,6 +374,16 @@ try {
     Log "removing pre-existing icon cache: $($_.Name)"
     Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue
   }
+  # v0.7.2: reproduce the PE condition for the desktop This PC entry.
+  # With no Desktop\NameSpace registration for My Computer the core
+  # seeds a plain This PC shortcut (.lnk) on the desktop -- the item
+  # that carried a shortcut arrow in the PE frames.
+  $nsKey = 'Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+  foreach ($root in @('HKLM','HKCU')) {
+    $p = "${root}:\$nsKey"
+    if (Test-Path $p) { Remove-Item $p -Recurse -Force; Log "removed $p (PE condition for This PC shortcut)" }
+  }
+  Assert (-not (Test-Path "HKLM:\$nsKey") -and -not (Test-Path "HKCU:\$nsKey")) 'PE condition: My Computer NameSpace registration removed'
   $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
@@ -298,6 +427,14 @@ try {
   Assert ((DefaultIconVal 'CLSID\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' '(default)') -match ',-318$') 'seed: Desktop uses composite folder icon (-318)'
   Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'empty') -match ',-303$') 'seed: Recycle Bin empty icon (-303)'
   Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'full') -match ',-312$') 'seed: Recycle Bin full icon (-312)'
+  # v0.7.2: the shortcut overlay icon (Shell Icons 29) must be the
+  # built-in transparent icon in both hives the core seeds.
+  $si29 = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons' -Name '29' -ErrorAction SilentlyContinue).'29'
+  Log "Shell Icons 29 (HKCU): $si29"
+  Assert ($si29 -match 'MICPE-Shell\.exe,-319$') 'seed: shortcut overlay icon is built-in transparent (-319)'
+  $si29m = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons' -Name '29' -ErrorAction SilentlyContinue).'29'
+  Log "Shell Icons 29 (HKLM): $si29m"
+  Assert ($si29m -match 'MICPE-Shell\.exe,-319$') 'seed: HKLM shortcut overlay icon is built-in transparent (-319)'
   # diagnostic: HKLM side of the seed (namespace CLSID resolution)
   try {
     $hklmBin = Get-ItemProperty -Path 'HKLM:\Software\Classes\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon' -ErrorAction Stop
@@ -372,6 +509,43 @@ public static class IconLoc {
   Assert ($count1 -gt $count0) 'new desktop folder appears in the view'
   CaptureScreen 'desktop-newfolder.png'
   Remove-Item $gridDir -Force -Recurse
+  Start-Sleep -Seconds 1
+
+  # ---- v0.7.2: no shortcut arrow overlay on the desktop ----
+  $redIco = Join-Path $testDir 'arrow-red.ico'
+  Write-SolidIco $redIco
+  $deskDir = [Environment]::GetFolderPath('Desktop')
+  $arrowLnk = Join-Path $deskDir 'micpe-arrow-test.lnk'
+  New-TestShortcut $arrowLnk (Join-Path $testDir 'hello.txt') $redIco
+  $deadline = (Get-Date).AddSeconds(15); $arrowIdx = -1
+  while ((Get-Date) -lt $deadline -and $arrowIdx -lt 0) {
+    $arrowIdx = Find-LvItem $lv0 @('micpe-arrow-test*')
+    if ($arrowIdx -lt 0) { Start-Sleep -Milliseconds 500 }
+  }
+  Assert ($arrowIdx -ge 0) 'arrow-test shortcut appears on desktop'
+  $lvCount = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  for ($i=0; $i -lt $lvCount; $i++) { Log "desktop item[$i]: '$([U32]::LvItemText($lv0, $i))'" }
+  Start-Sleep -Seconds 1
+  CaptureScreen 'desktop-arrow.png'
+  $abmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'desktop-arrow.png'))
+  $aRect = [U32]::LvItemIconRect($lv0, $arrowIdx)
+  Log "arrow-test icon rect: $($aRect -join ',')"
+  $aStats = OverlayZoneStats $abmp $aRect
+  Log "arrow-test overlay zone: red=$($aStats.red)/$($aStats.total) white=$($aStats.white)"
+  Assert ($aStats.total -gt 0 -and ($aStats.red / $aStats.total) -gt 0.9) 'desktop shortcut icon has no arrow overlay (red zone stays red)'
+  Save-Crop $abmp $aRect 'desktop-arrow-red-crop.png'
+  $pcIdx = Find-LvItem $lv0 @('此电脑*','This PC*')
+  Assert ($pcIdx -ge 0) 'desktop This PC shortcut present (PE condition)'
+  $pcRect = [U32]::LvItemIconRect($lv0, $pcIdx)
+  $pcStats = OverlayZoneStats $abmp $pcRect
+  $binIdx = Find-LvItem $lv0 @('Recycle Bin*','回收站*')
+  $binWhite = 0
+  if ($binIdx -ge 0) { $binStats = OverlayZoneStats $abmp ([U32]::LvItemIconRect($lv0, $binIdx)); $binWhite = $binStats.white }
+  Log "This PC overlay zone: white=$($pcStats.white) (recycle-bin baseline white=$binWhite)"
+  Assert ($pcStats.white -lt 40 -and $pcStats.white -le ($binWhite + 10)) 'desktop This PC icon has no arrow overlay (no white arrow badge)'
+  Save-Crop $abmp $pcRect 'desktop-arrow-thispc-crop.png'
+  $abmp.Dispose()
+  Remove-Item $arrowLnk -Force
   Start-Sleep -Seconds 1
 
   # ---- desktop context menu (acceptance 1 entry point) ----
@@ -496,6 +670,9 @@ public static class IconLoc {
   Esc
 
   # ---- file window for a folder (acceptance 2, folder path) ----
+  # v0.7.2: red-icon shortcut inside the test folder for the
+  # file-view arrow-overlay pixel gate below.
+  New-TestShortcut (Join-Path $testDir 'micpe-arrow-test.lnk') (Join-Path $testDir 'hello.txt') $redIco
   Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
   Start-Sleep -Seconds 8
   Log '--- diagnostics: open log ---'
@@ -518,6 +695,20 @@ public static class IconLoc {
   Assert ($logText -match 'rust-explorer READY') 'open log: Rust window ready (primary route)'
   $fwProc = (Get-Process -Id ([U32]::PidOf($fw))).ProcessName
   Assert ($fwProc -eq 'MICPE-Explorer') 'file window is the Rust MICPE-Explorer process'
+  # ---- v0.7.2: no shortcut arrow overlay in the file view ----
+  $fwArrowIdx = Find-LvItem $fwLv @('micpe-arrow-test*')
+  Assert ($fwArrowIdx -ge 0) 'arrow-test shortcut appears in file view'
+  CaptureScreen 'explorer-arrow.png'
+  $ebmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-arrow.png'))
+  $eRect = [U32]::LvItemIconRect($fwLv, $fwArrowIdx)
+  Log "file-view arrow-test icon rect: $($eRect -join ',')"
+  $eStats = OverlayZoneStats $ebmp $eRect
+  Log "file-view overlay zone: red=$($eStats.red)/$($eStats.total) white=$($eStats.white)"
+  Assert ($eStats.total -gt 0 -and ($eStats.red / $eStats.total) -gt 0.85) 'file-view shortcut icon has no arrow overlay'
+  Save-Crop $ebmp $eRect 'explorer-arrow-crop.png'
+  $ebmp.Dispose()
+  Remove-Item (Join-Path $testDir 'micpe-arrow-test.lnk') -Force
+  Start-Sleep -Seconds 1
   CaptureWindow $fw 'explorer.png'
   # ---- v0.6.1: Fluent icon surfaces are not blank ----
   # Count pixels that differ from the local background in the nav-pane

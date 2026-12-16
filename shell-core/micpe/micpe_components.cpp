@@ -605,6 +605,45 @@ static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
     }
 }
 
+// Shortcut arrow overlay: DefView and every IShellView draw the
+// overlay icon named by Shell Icons value "29" on items with
+// SFGAO_LINK (all .lnk shortcuts, including the seeded This PC
+// fallback). The user directive (2026-12-16) is no arrows anywhere,
+// so seed "29" to the built-in fully transparent icon (-319). Route
+// notes: removing lnkfile's IsShortcut was rejected because it also
+// changes SFGAO_LINK semantics that verbs and the open chain rely
+// on; pointing "29" at a system blank icon (shell32.dll,50) was
+// rejected because icon indices are not stable across PE images and
+// the icon rules require built-in assets. The overlay icon is the
+// single source both the desktop view and file views read, and this
+// runs before the desktop view builds its image list.
+static void MicpeSeedNoShortcutArrow(LPCTSTR exePath)
+{
+    LPCTSTR keyPath = TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Icons");
+    TCHAR value[MAX_PATH + 16];
+    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-319"), exePath);
+    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    for (int i = 0; i < 2; ++i) {
+        HKEY key = NULL;
+        LONG rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
+                                 NULL, &key, NULL);
+        if (rc != ERROR_SUCCESS && i == 1) {
+            MicpeEnableBackupRestorePrivileges();
+            rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
+                                KEY_WRITE, NULL, &key, NULL);
+        }
+        TCHAR msg[384];
+        StringCchPrintf(msg, 384, TEXT("seed ShellIcons29 %s -> -319 rc=%ld"),
+                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), rc);
+        MicpeSeedLog(msg);
+        if (rc != ERROR_SUCCESS)
+            continue;
+        RegSetValueEx(key, TEXT("29"), 0, REG_SZ, (const BYTE *)value,
+                      (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
+        RegCloseKey(key);
+    }
+}
+
 void MicpeSeedBuiltinIcons()
 {
     TCHAR exePath[MAX_PATH];
@@ -658,6 +697,8 @@ void MicpeSeedBuiltinIcons()
                                 TEXT("full"), exePath, 312);
     MicpeWriteExplorerClsidIcon(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
                                 NULL, exePath, 302);
+    // No shortcut arrow overlay (Shell Icons 29 -> transparent -319).
+    MicpeSeedNoShortcutArrow(exePath);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     MicpeLog(TEXT("built-in icon overrides written"));
 }
