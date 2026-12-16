@@ -1166,6 +1166,14 @@ public static class U32D {
   Start-Sleep -Seconds 1
   $iconic = [U32D]::IsIconic($pcWin)
   Log "This PC iconic after second task-button click=$iconic"
+  if (-not $iconic) {
+    # discriminate: post SC_MINIMIZE directly; if that minimizes, the
+    # window honours the command and the core post path is at fault
+    [U32]::PostMessage($pcWin, 0x0112, [IntPtr]0xF020, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Seconds 1
+    Log "This PC iconic after direct SC_MINIMIZE=$([U32D]::IsIconic($pcWin))"
+    if (Test-Path $openLog) { Get-Content $openLog -Tail 15 | ForEach-Object { Log $_ } }
+  }
   Assert ($iconic) 'task button second click minimizes window'
   [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
