@@ -569,6 +569,42 @@ static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId
     MicpeWriteDefaultIconValue(classesKey, NULL, exePath, resId);
 }
 
+// Desktop namespace icons (Recycle Bin, This PC) are resolved by
+// shell32 from Explorer\CLSID\<clsid>\DefaultIcon, not from the
+// Classes\CLSID key (CI run 167: Classes HKCU+HKLM both seeded,
+// SHGetFileInfo still returned imageres.dll,-55). Seed that key
+// too, HKCU primary + HKLM best-effort with the same DACL bypass.
+static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
+                                        LPCTSTR exePath, int resId)
+{
+    TCHAR keyPath[MAX_PATH];
+    StringCchPrintf(keyPath, MAX_PATH,
+                    TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon"),
+                    clsid);
+    TCHAR value[MAX_PATH + 16];
+    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
+    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    for (int i = 0; i < 2; ++i) {
+        HKEY key = NULL;
+        LONG rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
+                                 NULL, &key, NULL);
+        if (rc != ERROR_SUCCESS && i == 1) {
+            MicpeEnableBackupRestorePrivileges();
+            rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
+                                KEY_WRITE, NULL, &key, NULL);
+        }
+        TCHAR msg[384];
+        StringCchPrintf(msg, 384, TEXT("seed ExplorerCLSID %s %s -> -%d rc=%ld"),
+                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), clsid, resId, rc);
+        MicpeSeedLog(msg);
+        if (rc != ERROR_SUCCESS)
+            continue;
+        RegSetValueEx(key, valueName, 0, REG_SZ, (const BYTE *)value,
+                      (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
+        RegCloseKey(key);
+    }
+}
+
 void MicpeSeedBuiltinIcons()
 {
     TCHAR exePath[MAX_PATH];
@@ -611,6 +647,17 @@ void MicpeSeedBuiltinIcons()
                                TEXT("empty"), exePath, 303);
     MicpeWriteDefaultIconValue(TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"),
                                TEXT("full"), exePath, 312);
+    // Desktop namespace icons resolve via Explorer\CLSID (see
+    // MicpeWriteExplorerClsidIcon): Recycle Bin empty/full and
+    // This PC must be seeded there as well.
+    MicpeWriteExplorerClsidIcon(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
+                                NULL, exePath, 303);
+    MicpeWriteExplorerClsidIcon(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
+                                TEXT("empty"), exePath, 303);
+    MicpeWriteExplorerClsidIcon(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
+                                TEXT("full"), exePath, 312);
+    MicpeWriteExplorerClsidIcon(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+                                NULL, exePath, 302);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     MicpeLog(TEXT("built-in icon overrides written"));
 }
