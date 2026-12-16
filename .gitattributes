@@ -1,2 +1,8 @@
 # The mod store signs the exact bytes GitHub serves: no line-ending conversion in mods/
 mods/** -text
+# v0.6.1: vendored Fluent SVGs are hash-pinned in PROVENANCE.json and
+# the mask blob / ICOs are binary assets: no line-ending conversion,
+# or the Windows checkout rewrites bytes and hashes stop matching.
+third_party/fluentui-system-icons/** -text
+common/src/fluent_data.bin -text
+shell-core/res/micpe-icons/*.ico -text
