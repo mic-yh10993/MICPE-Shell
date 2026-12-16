@@ -818,7 +818,49 @@ fn generic_signatures() -> (Option<[u32; 1024]>, Option<[u32; 1024]>) {
             if idx < 0 {
                 return None;
             }
-            list_icon_signature(himl, idx)
+            // ImageList_DrawEx returns blank on the system list in
+            // this environment; draw at native 16px and expand to
+            // the 32px signature by replication (DrawEx's 16->32
+            // scale is nearest-neighbour, so they line up).
+            let dc = CreateCompatibleDC(null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = 16;
+            bmi.bmiHeader.biHeight = -16;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut std::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old = SelectObject(dc, bmp as _);
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, 256);
+            pixels.fill(0xFFFF_00FF);
+            ImageList_Draw(himl as *mut std::ffi::c_void, idx, dc, 0, 0, 0x0001);
+            let mut sig = [0u32; 1024];
+            let mut changed = 0;
+            for y in 0..16 {
+                for x in 0..16 {
+                    let p = pixels[y * 16 + x];
+                    if p != 0xFFFF_00FF {
+                        changed += 1;
+                    }
+                    sig[(y * 2) * 32 + x * 2] = p;
+                    sig[(y * 2) * 32 + x * 2 + 1] = p;
+                    sig[(y * 2 + 1) * 32 + x * 2] = p;
+                    sig[(y * 2 + 1) * 32 + x * 2 + 1] = p;
+                }
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp as _);
+            DeleteDC(dc);
+            if changed < 3 { None } else { Some(sig) }
         };
         (sig_of(doc_idx), sig_of(app_idx))
     })
