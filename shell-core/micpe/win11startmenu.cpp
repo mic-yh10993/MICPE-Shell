@@ -1974,16 +1974,6 @@ void ShowMenu(SmState *s)
     if (s->hwndBar)
         MicpeSyncStartButtonState(s->hwndBar, true);
     InvalidateRect(s->hwnd, NULL, FALSE);
-    if (s->hwndEdit) {
-        // Read the cue back in-process for the CI gate: a cross-process
-        // EM_GETCUEBANNER from the test script proved unreliable on the
-        // runner (the read returned 0 with the menu handles already
-        // stale), while the rendered cue itself is correct.
-        TCHAR cue[128] = TEXT("");
-        LRESULT cueRet = SendMessage(s->hwndEdit, EM_GETCUEBANNER,
-                                     COUNTOF(cue), (LPARAM)cue);
-        SmLog(TEXT("search cue=%s ret=%d"), cue, (int)cueRet);
-    }
     SmLog(TEXT("shown entries=%d pinned=%d recents=%d"),
           (int)s->entries.size(), (int)s->pinned.size(), (int)s->recents.size());
 }
@@ -2269,8 +2259,15 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (s->hwndEdit) {
             s->editProc = (WNDPROC)SetWindowLongPtr(s->hwndEdit, GWLP_WNDPROC, (LONG_PTR)EditProc);
             SendMessage(s->hwndEdit, WM_SETFONT, (WPARAM)s->fontBody, TRUE);
-            // v0.7.1: Chinese search cue, same wording as Win11 zh-CN
-            SendMessage(s->hwndEdit, EM_SETCUEBANNER, TRUE, (LPARAM)TEXT("搜索应用、设置和文档"));
+            // v0.7.1: Chinese search cue, same wording as Win11 zh-CN.
+            // Log the set result for the CI gate: EM_GETCUEBANNER
+            // readbacks (cross-process and in-process alike) proved
+            // unreliable on the runner, so the gate uses this log line
+            // plus screenshot pixels of the rendered cue.
+            LRESULT cueRet = SendMessage(s->hwndEdit, EM_SETCUEBANNER, TRUE,
+                                         (LPARAM)TEXT("搜索应用、设置和文档"));
+            SmLog(TEXT("search cue=%s ret=%d"),
+                  TEXT("搜索应用、设置和文档"), (int)cueRet);
         }
         return 0;
     }

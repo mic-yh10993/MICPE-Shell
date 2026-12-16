@@ -1203,12 +1203,13 @@ public static class U32D {
   $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
   # v0.7.1: the search cue is the Chinese Win11 wording (own string).
-  # Gate it two ways that do not depend on a cross-process
-  # EM_GETCUEBANNER (unreliable here: the read came back 0 with the
-  # menu handles already stale while the screenshot showed the cue
-  # rendered correctly): the core reads the cue back in-process and
-  # logs it on every menu show, and the screenshot must show cue text
-  # pixels inside the search box.
+  # Gate it two ways that do not depend on EM_GETCUEBANNER readbacks
+  # (unreliable here: cross-process reads came back 0 with the menu
+  # handles already stale, and an in-process readback hung the menu
+  # paint, while the screenshot showed the cue rendered correctly):
+  # the core logs the cue it set (with the EM_SETCUEBANNER result) at
+  # window creation, and the screenshot must show cue text pixels
+  # inside the search box.
   $cueLogged = $false
   $cueDeadline = (Get-Date).AddSeconds(6)
   while ((Get-Date) -lt $cueDeadline) {
