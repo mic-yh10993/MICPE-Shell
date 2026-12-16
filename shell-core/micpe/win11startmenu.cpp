@@ -1708,8 +1708,8 @@ void ShowEntryMenu(SmState *s, int entryIdx, POINT screenPt)
         if (IsWindowVisible(s->hwnd))
             SetForegroundWindow(s->hwnd);
     } else if (id >= SM_ID_SHELL_FIRST && id <= SM_ID_SHELL_LAST) {
-        CMINVOKECOMMANDINFO cmi = {0};
-        cmi.cbSize = sizeof(CMINVOKECOMMANDINFO);
+        CMINVOKECOMMANDINFOEX cmi = {0};
+        cmi.cbSize = sizeof(CMINVOKECOMMANDINFOEX);
         cmi.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
         if (GetKeyState(VK_CONTROL) < 0) cmi.fMask |= CMIC_MASK_CONTROL_DOWN;
         if (GetKeyState(VK_SHIFT) < 0) cmi.fMask |= CMIC_MASK_SHIFT_DOWN;
@@ -1718,7 +1718,7 @@ void ShowEntryMenu(SmState *s, int entryIdx, POINT screenPt)
         cmi.ptInvoke = screenPt;
         cmi.nShow = SW_SHOWNORMAL;
         HideMenu(s, false);
-        hr = pcm->InvokeCommand(&cmi);
+        hr = pcm->InvokeCommand((LPCMINVOKECOMMANDINFO)&cmi);
         if (FAILED(hr))
             SmLog(TEXT("context menu: InvokeCommand failed name=%s id=%u hr=0x%08lx"),
                   entry.name.c_str(), id, (long)hr);

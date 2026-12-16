@@ -132,8 +132,10 @@ protected:
     // --- kept as the style=classic fallback) ---
     void    ApplyWin11Config();
     void    Win11Refresh();
-    void    ActivateWindow(HWND hwnd);
     bool    IsWin11() const { return _win11; }
+
+public:
+    void    ActivateWindow(HWND hwnd);  // group popup activates through the owner
 
 protected:
     static BOOL CALLBACK Win11EnumProc(HWND hwnd, LPARAM lparam);
