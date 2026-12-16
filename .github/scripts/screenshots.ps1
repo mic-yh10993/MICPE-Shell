@@ -91,6 +91,16 @@ public static class U32 {
     }, IntPtr.Zero);
     return found;
   }
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  public static string DumpChildren(IntPtr parent) {
+    var sb = new System.Text.StringBuilder();
+    EnumChildWindows(parent, (h, l) => {
+      RECT r; GetWindowRect(h, out r);
+      sb.Append(ClassOf(h)).Append(" vis=").Append(IsWindowVisible(h)).Append(" rect=").Append(r.Left).Append(",").Append(r.Top).Append("-").Append(r.Right).Append(",").Append(r.Bottom).Append("; ");
+      return true;
+    }, IntPtr.Zero);
+    return sb.ToString();
+  }
   public static IntPtr FindVisibleChildByClass(IntPtr parent, string cls) {
     IntPtr found = IntPtr.Zero;
     EnumChildWindows(parent, (h, l) => {
@@ -1192,7 +1202,7 @@ public static class U32D {
   [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
   $editRect = New-Object U32+RECT
   [U32]::GetWindowRect($smEdit, [ref]$editRect) | Out-Null
-  Log "start menu search cue=$cueText ret=$cueRet editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom)"
+  Log "start menu search cue=$cueText ret=$cueRet editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom) isWindow=$([U32]::IsWindow($smEdit)) children=$([U32]::DumpChildren($sm))"
   Assert ($cueText -eq '搜索应用、设置和文档') 'start menu search cue is Chinese'
   # The runner codepage is en-US: an ANSI edit cannot receive CJK via
   # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
