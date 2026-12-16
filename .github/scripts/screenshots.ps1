@@ -303,17 +303,44 @@ function Find-LvItem($lv, $patterns) {
   }
   return -1
 }
-function OverlayZoneStats($bmp, $rect) {
-  $l=$rect[0]; $t=$rect[1]; $r=$rect[2]; $b=$rect[3]
-  $w=$r-$l; $h=$b-$t
-  $zx1 = $l + [int]($w*0.5); $zy0 = $t + [int]($h*0.5)
+function RedIconOverlayStats($bmp, $rect) {
+  # LVIR_ICON rects carry cell padding, so locate the red icon's own
+  # bounding box inside the rect first, then judge its bottom-left
+  # quadrant (where the arrow badge would be drawn).
+  $l=[Math]::Max(0,$rect[0]-4); $t=[Math]::Max(0,$rect[1]-4)
+  $r=[Math]::Min($bmp.Width,$rect[2]+4); $b=[Math]::Min($bmp.Height,$rect[3]+4)
+  $bx0=$r; $by0=$b; $bx1=$l; $by1=$t
+  for ($y=$t; $y -lt $b; $y++) { for ($x=$l; $x -lt $r; $x++) {
+    $c = $bmp.GetPixel($x,$y)
+    if ($c.R -gt 180 -and $c.G -lt 90 -and $c.B -lt 90) {
+      if ($x -lt $bx0) { $bx0=$x }; if ($x -gt $bx1) { $bx1=$x }
+      if ($y -lt $by0) { $by0=$y }; if ($y -gt $by1) { $by1=$y }
+    }
+  } }
+  if ($bx1 -lt $bx0 -or $by1 -lt $by0) { return @{ red=0; white=0; total=0 } }
+  $zx1 = $bx0 + [int](($bx1-$bx0+1)*0.5); $zy0 = $by0 + [int](($by1-$by0+1)*0.5)
   $red=0; $white=0; $total=0
-  for ($y=$zy0; $y -lt $b; $y++) { for ($x=$l; $x -lt $zx1; $x++) {
+  for ($y=$zy0; $y -le $by1; $y++) { for ($x=$bx0; $x -lt $zx1; $x++) {
     $c = $bmp.GetPixel($x,$y); $total++
     if ($c.R -gt 180 -and $c.G -lt 90 -and $c.B -lt 90) { $red++ }
     if ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) { $white++ }
   } }
   return @{ red=$red; white=$white; total=$total }
+}
+function WhiteBadgeStats($bmp, $rect) {
+  # Bottom-left quadrant of the square icon area centered in the
+  # LVIR_ICON rect; counts near-white pixels (the arrow badge's
+  # white square signature).
+  $l=$rect[0]; $t=$rect[1]; $r=$rect[2]; $b=$rect[3]
+  $side = [Math]::Min($r-$l, $b-$t)
+  $sx0 = $l + [int](($r-$l-$side)/2); $sy0 = $t + [int](($b-$t-$side)/2)
+  $zx1 = $sx0 + [int]($side*0.5); $zy0 = $sy0 + [int]($side*0.5)
+  $white=0; $total=0
+  for ($y=$zy0; $y -lt ($sy0+$side); $y++) { for ($x=$sx0; $x -lt $zx1; $x++) {
+    $c = $bmp.GetPixel($x,$y); $total++
+    if ($c.R -gt 240 -and $c.G -gt 240 -and $c.B -gt 240) { $white++ }
+  } }
+  return @{ white=$white; total=$total }
 }
 function Save-Crop($bmp, $rect, $name) {
   $l=[Math]::Max(0,$rect[0]-6); $t=[Math]::Max(0,$rect[1]-6)
@@ -530,17 +557,17 @@ public static class IconLoc {
   $abmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'desktop-arrow.png'))
   $aRect = [U32]::LvItemIconRect($lv0, $arrowIdx)
   Log "arrow-test icon rect: $($aRect -join ',')"
-  $aStats = OverlayZoneStats $abmp $aRect
+  $aStats = RedIconOverlayStats $abmp $aRect
   Log "arrow-test overlay zone: red=$($aStats.red)/$($aStats.total) white=$($aStats.white)"
-  Assert ($aStats.total -gt 0 -and ($aStats.red / $aStats.total) -gt 0.9) 'desktop shortcut icon has no arrow overlay (red zone stays red)'
+  Assert ($aStats.total -gt 0 -and ($aStats.red / $aStats.total) -gt 0.9 -and $aStats.white -lt 10) 'desktop shortcut icon has no arrow overlay (red zone stays red)'
   Save-Crop $abmp $aRect 'desktop-arrow-red-crop.png'
   $pcIdx = Find-LvItem $lv0 @('此电脑*','This PC*')
   Assert ($pcIdx -ge 0) 'desktop This PC shortcut present (PE condition)'
   $pcRect = [U32]::LvItemIconRect($lv0, $pcIdx)
-  $pcStats = OverlayZoneStats $abmp $pcRect
+  $pcStats = WhiteBadgeStats $abmp $pcRect
   $binIdx = Find-LvItem $lv0 @('Recycle Bin*','回收站*')
   $binWhite = 0
-  if ($binIdx -ge 0) { $binStats = OverlayZoneStats $abmp ([U32]::LvItemIconRect($lv0, $binIdx)); $binWhite = $binStats.white }
+  if ($binIdx -ge 0) { $binStats = WhiteBadgeStats $abmp ([U32]::LvItemIconRect($lv0, $binIdx)); $binWhite = $binStats.white }
   Log "This PC overlay zone: white=$($pcStats.white) (recycle-bin baseline white=$binWhite)"
   Assert ($pcStats.white -lt 40 -and $pcStats.white -le ($binWhite + 10)) 'desktop This PC icon has no arrow overlay (no white arrow badge)'
   Save-Crop $abmp $pcRect 'desktop-arrow-thispc-crop.png'
@@ -702,9 +729,9 @@ public static class IconLoc {
   $ebmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-arrow.png'))
   $eRect = [U32]::LvItemIconRect($fwLv, $fwArrowIdx)
   Log "file-view arrow-test icon rect: $($eRect -join ',')"
-  $eStats = OverlayZoneStats $ebmp $eRect
+  $eStats = RedIconOverlayStats $ebmp $eRect
   Log "file-view overlay zone: red=$($eStats.red)/$($eStats.total) white=$($eStats.white)"
-  Assert ($eStats.total -gt 0 -and ($eStats.red / $eStats.total) -gt 0.85) 'file-view shortcut icon has no arrow overlay'
+  Assert ($eStats.total -gt 0 -and ($eStats.red / $eStats.total) -gt 0.85 -and $eStats.white -lt 10) 'file-view shortcut icon has no arrow overlay'
   Save-Crop $ebmp $eRect 'explorer-arrow-crop.png'
   $ebmp.Dispose()
   Remove-Item (Join-Path $testDir 'micpe-arrow-test.lnk') -Force
