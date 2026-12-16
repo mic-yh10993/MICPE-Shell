@@ -23,6 +23,7 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   public struct RECT { public int Left, Top, Right, Bottom; }
@@ -1172,7 +1173,10 @@ public static class U32D {
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
   # v0.7.1: the search cue is the Chinese Win11 wording (own string)
   $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(256)
-  [U32]::SendMessage($smEdit, 0x1502, [IntPtr]128, $cueBuf) | Out-Null  # EM_GETCUEBANNER
+  [Runtime.InteropServices.Marshal]::WriteInt16($cueBuf, 0)
+  # EM_GETCUEBANNER is Unicode-only: SendMessageA would convert the
+  # cue through CP1252 on the en-US runner and destroy the Chinese
+  [U32]::SendMessageW($smEdit, 0x1502, [IntPtr]128, $cueBuf) | Out-Null  # EM_GETCUEBANNER
   $cueText = [Runtime.InteropServices.Marshal]::PtrToStringUni($cueBuf)
   [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
   Log "start menu search cue=$cueText"
