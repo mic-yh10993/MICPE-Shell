@@ -9,12 +9,12 @@ transparent under both interpretations: every BGRA pixel has alpha 0
 and every AND-mask bit is 1.
 
 Usage: python3 tools/gen-transparent-icon.py
-Writes shell-core/res/micpe-icons/transparent.ico (16/24/32/48 px).
+Writes shell-core/res/micpe-icons/transparent.ico (16/24/32/48/64 px).
 """
 import struct
 from pathlib import Path
 
-SIZES = (16, 24, 32, 48)
+SIZES = (16, 24, 32, 48, 64)
 
 
 def bmp_entry(size: int) -> bytes:
