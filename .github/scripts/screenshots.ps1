@@ -1055,6 +1055,7 @@ public static class U32C {
   Start-Sleep -Seconds 1
 
   # ---- v0.7.0: Win11 taskbar + start menu (stage B) ----
+  if (-not ('U32B' -as [type])) {
   Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices;
 public static class U32B {
@@ -1067,6 +1068,7 @@ public static class U32B {
   [StructLayout(LayoutKind.Sequential)] public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
 }
 "@
+  }
   $trayRect = New-Object U32+RECT
   [U32]::GetWindowRect($tray, [ref]$trayRect) | Out-Null
   $scrW = $trayRect.Right - $trayRect.Left
