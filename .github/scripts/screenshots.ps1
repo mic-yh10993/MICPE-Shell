@@ -1203,46 +1203,36 @@ public static class U32D {
   $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
   # v0.7.1: the search cue is the Chinese Win11 wording (own string).
-  # The menu window can be recreated under us (taskbar reload), so
-  # re-find the menu/edit and reopen if the handles went stale.
-  $cueText = ''
-  foreach ($try in 1..5) {
-    if (-not [U32]::IsWindow($smEdit)) {
-      $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
-      if ($sm -eq [IntPtr]::Zero) {
-        # taskbar may have been recreated by a style reload; re-find it
-        $freshTray = [U32]::FindByClassPid('Shell_TrayWnd', $corePid)
-        if ($freshTray -ne [IntPtr]::Zero) { $tray = $freshTray }
-        $sc = GetStartCentre
-        [U32]::ClickAt($sc.x, $sc.y)
-        $deadline = (Get-Date).AddSeconds(5)
-        while ((Get-Date) -lt $deadline) {
-          $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
-          if ($sm -ne [IntPtr]::Zero) { break }
-          Start-Sleep -Milliseconds 400
-        }
-      }
-      if ($sm -ne [IntPtr]::Zero) { $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit') }
+  # Gate it two ways that do not depend on a cross-process
+  # EM_GETCUEBANNER (unreliable here: the read came back 0 with the
+  # menu handles already stale while the screenshot showed the cue
+  # rendered correctly): the core reads the cue back in-process and
+  # logs it on every menu show, and the screenshot must show cue text
+  # pixels inside the search box.
+  $cueLogged = $false
+  $cueDeadline = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $cueDeadline) {
+    if (Test-Path $openLog) {
+      $cueLogText = Get-Content $openLog -Raw -Encoding UTF8
+      if ($cueLogText -match 'startmenu: search cue=搜索应用、设置和文档 ret=1') { $cueLogged = $true; break }
     }
-    if ($smEdit -eq [IntPtr]::Zero -or -not [U32]::IsWindow($smEdit)) {
-      Log "cue read try ${try}: no live edit, retrying"
-      Start-Sleep -Milliseconds 600
-      continue
-    }
-    $cueBuf = [Runtime.InteropServices.Marshal]::AllocHGlobal(1024)
-    [Runtime.InteropServices.Marshal]::WriteInt16($cueBuf, 0)
-    # EM_GETCUEBANNER is Unicode-only: SendMessageA would convert the
-    # cue through CP1252 on the en-US runner and destroy the Chinese
-    $cueRet = [U32]::SendMessageW($smEdit, 0x1502, [IntPtr]512, $cueBuf)  # EM_GETCUEBANNER
-    $cueText = [Runtime.InteropServices.Marshal]::PtrToStringUni($cueBuf)
-    [Runtime.InteropServices.Marshal]::FreeHGlobal($cueBuf)
-    $editRect = New-Object U32+RECT
-    [U32]::GetWindowRect($smEdit, [ref]$editRect) | Out-Null
-    Log "start menu search cue=$cueText ret=$cueRet editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom) isWindow=$([U32]::IsWindow($smEdit)) children=$([U32]::DumpChildren($sm))"
-    if ($cueText -eq '搜索应用、设置和文档') { break }
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 400
   }
-  Assert ($cueText -eq '搜索应用、设置和文档') 'start menu search cue is Chinese'
+  Log "start menu search cue logged by core: $cueLogged"
+  Assert ($cueLogged) 'start menu search cue is Chinese (core readback log)'
+  $editRect = New-Object U32+RECT
+  [U32]::GetWindowRect($smEdit, [ref]$editRect) | Out-Null
+  $cuePx = NonBgPixels (Join-Path $shots 'startmenu-win11.png') ($editRect.Left + 3) ($editRect.Top + 3) ($editRect.Left + [int](190 * $scale)) ($editRect.Bottom - 3)
+  Log "start menu search cue pixels=$cuePx editRect=$($editRect.Left),$($editRect.Top)-$($editRect.Right),$($editRect.Bottom)"
+  Assert ($cuePx -gt 80) 'start menu search cue renders (screenshot pixels)'
+  # Refresh handles for the search-typing gate below in case the menu
+  # window was recreated while the screenshot/log gates ran.
+  $smNow = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+  if ($smNow -ne [IntPtr]::Zero) {
+    $sm = $smNow
+    $smEdit = [U32]::FindVisibleChildByClass($sm, 'Edit')
+    [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+  }
   # The runner codepage is en-US: an ANSI edit cannot receive CJK via
   # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
   # Search an ASCII-named seeded app instead: Windows PowerShell.
