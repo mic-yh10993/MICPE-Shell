@@ -1172,7 +1172,10 @@ public static class U32D {
     [U32]::PostMessage($pcWin, 0x0112, [IntPtr]0xF020, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Seconds 1
     Log "This PC iconic after direct SC_MINIMIZE=$([U32D]::IsIconic($pcWin))"
-    if (Test-Path $openLog) { Get-Content $openLog -Tail 15 | ForEach-Object { Log $_ } }
+    $sr = [U32]::SendMessage($pcWin, 0x0112, [IntPtr]0xF020, [IntPtr]::Zero)
+    Start-Sleep -Seconds 1
+    Log "This PC iconic after SendMessage SC_MINIMIZE=$([U32D]::IsIconic($pcWin)) ret=$sr"
+    if (Test-Path $openLog) { Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }
   }
   Assert ($iconic) 'task button second click minimizes window'
   [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
