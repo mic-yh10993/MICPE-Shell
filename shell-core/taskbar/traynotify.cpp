@@ -2104,13 +2104,12 @@ LRESULT NotifyArea::HandleIconIdent(COPYDATASTRUCT *pcds)
         GUID guid;
         bool hasGuid = false;
         if (identSize == 32 && pcds->cbData >= 8 + 32) {
-            // packed layout: cbSize, hWnd(DWORD), uID, guid, pad
-            // (CI run 188: 8-byte read gave 0008038E00000000)
-            DWORD w32 = 0;
-            memcpy(&w32, ident + 4, sizeof(DWORD));
-            idWnd = (HWND)(UINT_PTR)w32;
-            memcpy(&idUid, ident + 8, sizeof(UINT));
-            memcpy(&guid, ident + 12, sizeof(GUID));
+            // layout: cbSize, pad, hWnd(8) @+8, uID @+16, guid @+20
+            // (CI runs 188/189 byte-probed: +4 read gave
+            // 0008038E00000000, +8-as-uID gave the HWND value)
+            memcpy(&idWnd, ident + 8, sizeof(HWND));
+            memcpy(&idUid, ident + 16, sizeof(UINT));
+            memcpy(&guid, ident + 20, sizeof(GUID));
             hasGuid = true;
         } else if (identSize == 40 && pcds->cbData >= 8 + 40) {
             memcpy(&idWnd, ident + 8, sizeof(HWND));
