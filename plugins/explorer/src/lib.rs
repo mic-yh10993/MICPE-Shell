@@ -1283,6 +1283,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if wp == 77 { on_timer77(s, hwnd); }
                 0
             }
+            WM_SYSCOMMAND => {
+                // Taskbar minimize/restore posts SC_MINIMIZE/SC_RESTORE;
+                // handle explicitly so custom-NC windows always obey
+                // (DefWindowProc minimize is unreliable with our
+                // WM_NCCALCSIZE=>0 chrome on some hosts).
+                match (wp & 0xFFF0) as u32 {
+                    SC_MINIMIZE => { log("SC_MINIMIZE"); ShowWindow(hwnd, SW_MINIMIZE); 0 }
+                    SC_RESTORE => { log("SC_RESTORE"); ShowWindow(hwnd, SW_RESTORE); 0 }
+                    _ => DefWindowProcW(hwnd, msg, wp, lp),
+                }
+            }
             WM_CLOSE => {
                 log("WM_CLOSE received");
                 let r = DestroyWindow(hwnd);
