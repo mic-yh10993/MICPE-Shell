@@ -277,10 +277,69 @@ fn taskmgr_native() -> Option<String> {
     (native_len != ours_len).then_some(native)
 }
 
+/// Fluent mask + tint for a `known`/`glyph_icon` name, when the 58-icon
+/// mask set has an equivalent (MIT artwork, provenance in
+/// `third_party/fluentui-system-icons/PROVENANCE.json`). `known` returns
+/// a bare HICON with no theme context, so tints are neutral: folder
+/// shapes in folder yellow, shortcuts in accent blue (the mask shares
+/// the file shape; colour is the distinction, no arrow overlay), the
+/// rest in a mid grey readable on light and dark surfaces alike. Names
+/// with no mask equivalent (`network`, `language`, `regedit`) return
+/// None and keep the system-resource / self-drawn chain below.
+fn fluent_known(name: &str) -> Option<(u16, u32)> {
+    use crate::fluent_index::*;
+    let grey = crate::style::rgb(0x5A, 0x5A, 0x5A);
+    let folder_yellow = crate::style::rgb(0xE8, 0xA3, 0x3D);
+    let accent_blue = crate::style::rgb(0, 0x67, 0xC0);
+    Some(match name {
+        "folder" | "explorer" => (ICON_FOLDER, folder_yellow),
+        "home" => (ICON_HOME, grey),
+        "desktop" => (ICON_DESKTOP, grey),
+        "downloads" => (ICON_DOWNLOADS, grey),
+        "documents" => (ICON_DOCUMENTS, grey),
+        "pictures" => (ICON_PICTURES, grey),
+        "music" => (ICON_MUSIC, grey),
+        "videos" => (ICON_VIDEOS, grey),
+        "taskbar" => (ICON_VIEW, grey), // no taskbar glyph in set: content view is closest
+        "thispc" => (ICON_THISPC, grey),
+        "display" => (ICON_DISPLAY, grey),
+        "recycle" => (ICON_RECYCLE, grey),
+        "recycle_full" => (ICON_RECYCLE_FULL, grey),
+        "settings" => (ICON_SETTINGS, grey),
+        "taskmgr" => (ICON_TASKMGR, grey),
+        "drive" => (ICON_DRIVE, grey),
+        "cmd" => (ICON_OPEN_CMD, grey),
+        "photo" | "personalization" | "theme" => (ICON_PHOTO, grey),
+        "wallpaper" => (ICON_PICTURES, grey),
+        "sound" => (ICON_SOUND, grey),
+        "bluetooth" => (ICON_BLUETOOTH, grey),
+        "about" => (ICON_INFO, grey),
+        "accent" => (ICON_STAR, accent_blue), // no palette glyph in set: star in accent blue
+        "accent_custom" => (ICON_RENAME, grey), // pencil = pick a custom colour
+        "app" => (ICON_APP, grey),
+        "file" => (ICON_FILE, grey),
+        "shortcut" => (ICON_SHORTCUT, accent_blue),
+        "text" => (ICON_TEXT, grey),
+        "image" => (ICON_IMAGE, grey),
+        "archive" => (ICON_ARCHIVE, grey),
+        _ => return None,
+    })
+}
+
 /// A named Windows icon for our own components and settings categories, aligned with the originals.
 /// Own-component icons come from imageres/shell32 resources, never from explorer.exe/taskmgr.exe:
 /// in PE those names are PECMD links to our own exes and would yield generic icons.
+/// Built-in Fluent masks come first (pixel-checked at build time inside
+/// `fluent::icon`); a name without a mask, or a mask that fails the
+/// pixel check, falls through to the system chain and finally to the
+/// self-drawn glyph, so no surface ever ends up blank.
 pub unsafe fn known(name: &str, px: i32) -> isize {
+    if let Some((id, color)) = fluent_known(name) {
+        let ic = crate::fluent::icon(id, true, px, color);
+        if ic != 0 {
+            return ic;
+        }
+    }
     unsafe {
         let imageres = sys32("imageres.dll");
         let shell32 = sys32("shell32.dll");
@@ -357,6 +416,14 @@ unsafe fn shell_folder(name: &str, px: i32) -> isize {
 /// no usable imageres/shell32 resources and no stock icons. Nothing is bundled; the shapes are
 /// simple enough to stay recognisable at 16-48 px.
 pub unsafe fn glyph_icon(name: &str, px: i32) -> isize {
+    // Fluent mask first (already pixel-checked); the GDI shapes below
+    // stay as the last resort for names without a mask equivalent.
+    if let Some((id, color)) = fluent_known(name) {
+        let ic = crate::fluent::icon(id, true, px, color);
+        if ic != 0 {
+            return ic;
+        }
+    }
     cached(format!("glyph:{name}:{px}"), || glyph_uncached(name, px))
 }
 
@@ -527,16 +594,26 @@ pub unsafe fn draw_named(dc: isize, name: &str, x: i32, y: i32, px: i32) -> bool
     unsafe { draw(dc, known(name, px), x, y, px) }
 }
 
-/// Self-drawn stand-in for a Fluent/MDL2 private-use glyph, for images without the icon font
+/// Stand-in for a Fluent/MDL2 private-use glyph, for images without the icon font
 /// (a slim PE has no SegoeIcons.ttf / segmdl2.ttf, so every \u{E...} glyph would render as
-/// nothing). Draws a recognisable GDI shape for the code points our components use, in `color`
-/// (COLORREF), inside the square at (x, y) of side `px`. Unknown code points get a visible
-/// framed dot rather than blank space.
+/// nothing). Draws the built-in Fluent mask for the code point when the
+/// mask set has one (`fluent::cp_icon`), else a recognisable self-drawn
+/// GDI shape, in `color` (COLORREF), inside the square at (x, y) of
+/// side `px`. Unknown code points get a visible framed dot rather than
+/// blank space.
 pub unsafe fn draw_fluent_fallback(dc: isize, cp: u32, x: i32, y: i32, px: i32, color: u32) {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{Arc, GetStockObject, NULL_BRUSH};
     if dc == 0 || px <= 0 {
         return;
+    }
+    // Real Fluent mask first (regular variant, caller's colour); the
+    // self-drawn shapes below remain for codepoints with no mask
+    // equivalent and for any mask draw failure.
+    if let Some(id) = crate::fluent::cp_icon(cp) {
+        if crate::fluent::draw(dc, id, false, x, y, px, color) {
+            return;
+        }
     }
     let dc = dc as windows_sys::Win32::Graphics::Gdi::HDC;
     let u = |v: i32| x + v * px / 32;

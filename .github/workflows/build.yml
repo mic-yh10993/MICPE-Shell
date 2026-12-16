@@ -102,6 +102,44 @@ jobs:
           if ($img.Width -ne 1920 -or $img.Height -ne 1080) { throw "wallpaper must be 1920x1080" }
           $img.Dispose()
 
+      - name: Fluent icon provenance gate
+        shell: pwsh
+        run: |
+          # v0.6.1: every vendored Fluent SVG must be recorded in
+          # PROVENANCE.json with a recomputable SHA256, and the MIT
+          # license text must be present. Icon artwork is MIT
+          # (Copyright (c) 2020 Microsoft Corporation); attribution
+          # lives in LICENSE/README and third_party/, never in UI.
+          $tp = 'third_party/fluentui-system-icons'
+          if (-not (Test-Path "$tp/LICENSE")) { throw "fluent LICENSE missing" }
+          $lic = Get-Content "$tp/LICENSE" -Raw
+          if ($lic -notmatch 'Copyright \(c\) 2020 Microsoft Corporation') { throw "fluent LICENSE copyright line missing" }
+          $prov = Get-Content "$tp/PROVENANCE.json" -Raw | ConvertFrom-Json
+          $entries = @($prov.files)
+          if ($entries.Count -eq 0) { $entries = @($prov) }
+          $svgs = Get-ChildItem "$tp/assets" -Recurse -Filter *.svg
+          Write-Host "provenance entries: $($entries.Count), svg files: $($svgs.Count)"
+          if ($entries.Count -ne $svgs.Count) { throw "PROVENANCE entry count != SVG file count" }
+          $byPath = @{}
+          foreach ($e in $entries) { $byPath[$e.source_path] = $e }
+          foreach ($f in $svgs) {
+            $rel = $f.FullName.Substring((Resolve-Path $tp).Path.Length + 1) -replace '\\','/'
+            $e = $byPath[$rel]
+            if (-not $e) { throw "SVG not in PROVENANCE: $rel" }
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
+            if ($h -ne $e.source_sha256.ToLower()) { throw "SHA256 mismatch: $rel" }
+          }
+          Write-Host "provenance gate: $($entries.Count) entries verified"
+          # every ICO resource referenced by the core must exist and parse
+          $icos = Get-ChildItem shell-core/res/micpe-icons -Filter *.ico
+          if ($icos.Count -lt 19) { throw "expected at least 19 micpe ICOs, got $($icos.Count)" }
+          foreach ($ico in $icos) {
+            $b = [System.IO.File]::ReadAllBytes($ico.FullName)
+            $count = [BitConverter]::ToUInt16($b, 4)
+            if ($b[0] -ne 0 -or $b[1] -ne 0 -or $count -lt 5) { throw "bad ICO: $($ico.Name)" }
+          }
+          Write-Host "ico gate: $($icos.Count) ICOs parse with >=5 sizes"
+
       - name: Screenshots
         shell: pwsh
         run: .github/scripts/screenshots.ps1
@@ -128,11 +166,15 @@ jobs:
             @{ src = "LICENSE";                       dst = "LICENSE" },
             @{ src = "LICENSE-MIT";                   dst = "LICENSE-MIT" },
             @{ src = "LICENSE-APACHE";                dst = "LICENSE-APACHE" },
+            @{ src = "third_party/fluentui-system-icons/LICENSE"; dst = "LICENSES/Fluent-Icons-MIT.txt" },
             @{ src = "README.md";                     dst = "README.md" }
           )
           foreach ($f in $files) {
             if (-not (Test-Path $f.src)) { throw "missing $($f.src)" }
-            Copy-Item $f.src (Join-Path $dist $f.dst) -Force
+            $dstPath = Join-Path $dist $f.dst
+            $dstDir = Split-Path $dstPath -Parent
+            if (-not (Test-Path $dstDir)) { New-Item -ItemType Directory -Force $dstDir | Out-Null }
+            Copy-Item $f.src $dstPath -Force
             Write-Host "$($f.dst)`t$((Get-Item $f.src).Length) bytes"
           }
           $zip = "dist/MICPE-Shell.zip"

@@ -105,6 +105,13 @@
 #define IDI_MICPE_VIDEO                 309
 #define IDI_MICPE_SHORTCUT              310
 #define IDI_MICPE_APP                   311
+#define IDI_MICPE_RECYCLE_FULL          312
+#define IDI_MICPE_FOLDER_DOCUMENTS      313
+#define IDI_MICPE_FOLDER_DOWNLOADS      314
+#define IDI_MICPE_FOLDER_PICTURES       315
+#define IDI_MICPE_FOLDER_MUSIC          316
+#define IDI_MICPE_FOLDER_VIDEOS         317
+#define IDI_MICPE_FOLDER_DESKTOP        318
 #define IDI_NETWORK                     148
 #define IDI_WINXSHELL                    149
 #define IDM_DESKTOPBAR                  150

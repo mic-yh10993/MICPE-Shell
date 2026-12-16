@@ -541,8 +541,69 @@ fn draw_text(hdc: HDC, text: &str, rc: &RECT, flags: u32) {
     }
 }
 
-/// GDI-stroke glyph in a 20-unit box scaled into `rc`.
+/// Fluent mask id for a `G_*` glyph (MIT artwork, provenance in
+/// `third_party/fluentui-system-icons/PROVENANCE.json`). Every G_* id
+/// 1-35 has an equivalent in the mask set.
+fn glyph_fluent(glyph: i32) -> Option<u16> {
+    use winrust_common::fluent_index::*;
+    Some(match glyph {
+        G_BACK => ICON_BACK,
+        G_FORWARD => ICON_FORWARD,
+        G_UP => ICON_UP,
+        G_REFRESH => ICON_REFRESH,
+        G_SEARCH => ICON_SEARCH,
+        G_NEW => ICON_ADD,
+        G_CUT => ICON_CUT,
+        G_COPY => ICON_COPY,
+        G_PASTE => ICON_PASTE,
+        G_RENAME => ICON_RENAME,
+        G_DELETE => ICON_DELETE,
+        G_SORT => ICON_SORT,
+        G_VIEW => ICON_VIEW,
+        G_MORE => ICON_MORE,
+        G_PROPS => ICON_PROPS,
+        G_FOLDER => ICON_FOLDER,
+        G_DRIVE => ICON_DRIVE,
+        G_RECYCLE => ICON_RECYCLE,
+        G_HOME => ICON_HOME,
+        G_DESKTOP => ICON_DESKTOP,
+        G_DOC => ICON_DOCUMENTS,
+        G_DOWNLOAD => ICON_DOWNLOADS,
+        G_PICTURE => ICON_PICTURES,
+        G_MUSIC => ICON_MUSIC,
+        G_VIDEO => ICON_VIDEOS,
+        G_CHEVRON_R => ICON_CHEVRON_RIGHT,
+        G_CHEVRON_D => ICON_CHEVRON_DOWN,
+        G_CHEVRON_L => ICON_CHEVRON_LEFT,
+        G_CHECK => ICON_CHECKMARK,
+        G_FILE => ICON_FILE,
+        G_SHORTCUT => ICON_SHORTCUT,
+        G_MIN => ICON_MINIMIZE,
+        G_MAX => ICON_MAXIMIZE,
+        G_RESTORE => ICON_RESTORE,
+        G_CLOSE => ICON_CLOSE,
+        _ => return None,
+    })
+}
+
+/// Glyph in `rc`: the built-in Fluent mask first (regular variant, the
+/// caller's colour — navigation selection passes the accent colour and
+/// keeps it), the GDI-stroke shapes below as the fallback when a mask
+/// cannot be drawn. `G_SHORTCUT` shares the file mask shape, so it is
+/// always tinted accent blue to stay distinct from `G_FILE` (no arrow
+/// overlay).
 pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
+    if let Some(id) = glyph_fluent(glyph) {
+        let px = (rc.right - rc.left).min(rc.bottom - rc.top);
+        if px > 0 {
+            let tint = if glyph == G_SHORTCUT { winrust_common::style::rgb(0, 103, 192) } else { color };
+            let x = rc.left + ((rc.right - rc.left) - px) / 2;
+            let y = rc.top + ((rc.bottom - rc.top) - px) / 2;
+            if winrust_common::fluent::draw(hdc as isize, id, false, x, y, px, tint) {
+                return;
+            }
+        }
+    }
     unsafe {
         let u = (rc.right - rc.left) as f32 / 20.0;
         let (ox, oy) = (rc.left as f32, rc.top as f32);

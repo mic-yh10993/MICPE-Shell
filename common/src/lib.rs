@@ -14,6 +14,8 @@ pub mod desktop;
 pub mod dynapi;
 pub mod eco;
 pub mod fg;
+pub mod fluent;
+pub mod fluent_index;
 pub mod host;
 pub mod launch;
 pub mod mem;

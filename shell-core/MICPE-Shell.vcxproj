@@ -366,6 +366,13 @@
     <Image Include="res\micpe-icons\video.ico" />
     <Image Include="res\micpe-icons\shortcut.ico" />
     <Image Include="res\micpe-icons\app.ico" />
+    <Image Include="res\micpe-icons\recycle-full.ico" />
+    <Image Include="res\micpe-icons\folder-documents.ico" />
+    <Image Include="res\micpe-icons\folder-downloads.ico" />
+    <Image Include="res\micpe-icons\folder-pictures.ico" />
+    <Image Include="res\micpe-icons\folder-music.ico" />
+    <Image Include="res\micpe-icons\folder-videos.ico" />
+    <Image Include="res\micpe-icons\folder-desktop.ico" />
     <Image Include="res\arrow_dwn.ico" />
     <Image Include="res\arrow_up.ico" />
     <Image Include="res\arrowsel.ico" />

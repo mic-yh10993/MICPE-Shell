@@ -244,6 +244,30 @@ try {
   $tray = WaitWindow 'Shell_TrayWnd (core)' 40 { [U32]::FindByClassPid('Shell_TrayWnd', $corePid) }
   Assert ($progman -ne [IntPtr]::Zero) 'desktop Progman window exists'
   Assert ($tray -ne [IntPtr]::Zero) 'taskbar Shell_TrayWnd window exists'
+  # ---- v0.6.1: built-in Fluent DefaultIcon seeds (HKCU) ----
+  # lnkfile must point at the no-arrow shortcut icon (-310), known
+  # folders at their composite icons, recycle bin at empty/full pair.
+  function DefaultIconVal($key, $name) {
+    try {
+      $p = Get-ItemProperty -Path "HKCU:\Software\Classes\$key\DefaultIcon" -Name $name -ErrorAction Stop
+      return $p.$name
+    } catch { return '' }
+  }
+  $seedDeadline = (Get-Date).AddSeconds(15)
+  $lnkIcon = ''
+  while ((Get-Date) -lt $seedDeadline) {
+    $lnkIcon = DefaultIconVal 'lnkfile' '(default)'
+    if ($lnkIcon -match ',-310$') { break }
+    Start-Sleep -Milliseconds 500
+  }
+  Log "lnkfile DefaultIcon: $lnkIcon"
+  Assert ($lnkIcon -match 'MICPE-Shell\.exe,-310$') 'seed: lnkfile uses no-arrow shortcut icon (-310)'
+  Assert ((DefaultIconVal 'Unknown' '(default)') -match ',-307$') 'seed: Unknown uses generic file icon (-307)'
+  Assert ((DefaultIconVal 'CLSID\{FDD39AD0-238F-46AF-9275-6C95439B08C1}' '(default)') -match ',-313$') 'seed: Documents uses composite folder icon (-313)'
+  Assert ((DefaultIconVal 'CLSID\{374DE290-123F-4565-9164-39C4925E467B}' '(default)') -match ',-314$') 'seed: Downloads uses composite folder icon (-314)'
+  Assert ((DefaultIconVal 'CLSID\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' '(default)') -match ',-318$') 'seed: Desktop uses composite folder icon (-318)'
+  Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'empty') -match ',-303$') 'seed: Recycle Bin empty icon (-303)'
+  Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'full') -match ',-312$') 'seed: Recycle Bin full icon (-312)'
   Start-Sleep -Seconds 3
   # keep runner terminal windows out of the screen captures
   [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
@@ -400,6 +424,30 @@ try {
   $fwProc = (Get-Process -Id ([U32]::PidOf($fw))).ProcessName
   Assert ($fwProc -eq 'MICPE-Explorer') 'file window is the Rust MICPE-Explorer process'
   CaptureWindow $fw 'explorer.png'
+  # ---- v0.6.1: Fluent icon surfaces are not blank ----
+  # Count pixels that differ from the local background in the nav-pane
+  # icon column and the command-bar strip of explorer.png. Blank or
+  # placeholder glyphs (the PE failure mode) leave these regions flat.
+  Add-Type -AssemblyName System.Drawing
+  function NonBgPixels($path, $x0, $y0, $x1, $y1) {
+    $bmp = [System.Drawing.Bitmap]::FromFile($path)
+    $bg = $bmp.GetPixel($x0, $y0)
+    $bgLum = 0.299 * $bg.R + 0.587 * $bg.G + 0.114 * $bg.B
+    $n = 0
+    for ($y = $y0; $y -le $y1; $y += 1) { for ($x = $x0; $x -le $x1; $x += 1) {
+      $c = $bmp.GetPixel($x, $y)
+      $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+      if ([Math]::Abs($lum - $bgLum) -gt 28) { $n++ }
+    } }
+    $bmp.Dispose()
+    return $n
+  }
+  $navIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 14 150 40 420
+  Log "nav icon column non-bg pixels: $navIconPx"
+  Assert ($navIconPx -gt 250) 'Fluent nav icons render (non-blank icon column)'
+  $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 84 560 112
+  Log "command bar strip non-bg pixels: $cmdIconPx"
+  Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
   Start-Sleep -Milliseconds 1200
   if (Test-Path $openLog) { Log '--- open log after explorer capture ---'; Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

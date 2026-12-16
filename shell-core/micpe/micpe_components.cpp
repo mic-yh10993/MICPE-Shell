@@ -477,7 +477,12 @@ static void MicpeSeedArchiveVerbs()
 // folders, drives, known folders and common file types even when
 // the system icon chain returns blanks. Per-file icons from real
 // applications (exe resources) are untouched.
-static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId)
+// Built-in icon resources (300-318) are generated from the Fluent UI
+// System Icons set (MIT; see third_party/fluentui-system-icons/
+// PROVENANCE.json). They are seeded as HKCU DefaultIcon overrides so
+// file icons keep working in PE without a system icon chain.
+static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
+                                       LPCTSTR exePath, int resId)
 {
     TCHAR keyPath[MAX_PATH];
     StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), classesKey);
@@ -487,9 +492,14 @@ static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId
         return;
     TCHAR value[MAX_PATH + 16];
     StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
-    RegSetValueEx(key, NULL, 0, REG_SZ, (const BYTE *)value,
+    RegSetValueEx(key, valueName, 0, REG_SZ, (const BYTE *)value,
                   (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
     RegCloseKey(key);
+}
+
+static void MicpeWriteDefaultIcon(LPCTSTR classesKey, LPCTSTR exePath, int resId)
+{
+    MicpeWriteDefaultIconValue(classesKey, NULL, exePath, resId);
 }
 
 static void MicpeSeedBuiltinIcons()
@@ -504,12 +514,12 @@ static void MicpeSeedBuiltinIcons()
         { TEXT("Drive"), 301 },
         { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), 302 }, // This PC
         { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), 303 }, // Recycle Bin
-        { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), 302 }, // Desktop
-        { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), 300 }, // Documents
-        { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), 300 }, // Downloads
-        { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), 305 }, // Pictures
-        { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), 308 }, // Music
-        { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), 309 }, // Videos
+        { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), 318 }, // Desktop (folder-desktop)
+        { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), 313 }, // Documents (folder-documents)
+        { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), 314 }, // Downloads (folder-downloads)
+        { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), 315 }, // Pictures (folder-pictures)
+        { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), 316 }, // Music (folder-music)
+        { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), 317 }, // Videos (folder-videos)
         { TEXT("txtfile"), 304 },
         { TEXT(".txt"), 304 }, { TEXT(".log"), 304 }, { TEXT(".md"), 304 },
         { TEXT(".ini"), 304 }, { TEXT(".cfg"), 304 },
@@ -521,11 +531,19 @@ static void MicpeSeedBuiltinIcons()
         { TEXT(".mp4"), 309 }, { TEXT(".mkv"), 309 }, { TEXT(".avi"), 309 },
         { TEXT(".mov"), 309 }, { TEXT(".webm"), 309 },
         { TEXT(".bat"), 311 }, { TEXT(".cmd"), 311 }, { TEXT(".msi"), 311 },
-        { TEXT("lnkfile"), 307 },
+        // Shortcut uses the plain Fluent document body (310) with no
+        // arrow overlay, per the user directive of 2026-12-16.
+        { TEXT("lnkfile"), 310 },
         { TEXT("Unknown"), 307 },
     };
     for (size_t i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i)
         MicpeWriteDefaultIcon(maps[i].key, exePath, maps[i].resId);
+    // Recycle Bin dual state: the shell picks the "empty"/"full" named
+    // values under DefaultIcon; the unnamed default stays 303 above.
+    MicpeWriteDefaultIconValue(TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"),
+                               TEXT("empty"), exePath, 303);
+    MicpeWriteDefaultIconValue(TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"),
+                               TEXT("full"), exePath, 312);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     MicpeLog(TEXT("built-in icon overrides written"));
 }

@@ -36,4 +36,5 @@ GitHub Actions（windows-latest）构建：外壳核心用 MSBuild 编译 shell-
 - **外壳核心（shell-core/）**：源自 ReactOS Explorer / WinXShell（PExplorer），Copyright Martin Fuchs 等，原始许可为 LGPL-2.1-or-later（各文件保留原有版权头与声明，未删除或改写版权行）。按 LGPL 第 3 条与“or later”条款，该部分在本项目中以 GPL-3.0-or-later 分发。核心内含的 SuperEasyJSON（vendor/）为 MIT 许可，声明见 `shell-core/vendor/LICENSE`。
 - **Rust 组件（plugins/、common/ 等）**：源自 WinRust（Lemxy），原始许可为 MIT OR Apache-2.0 双许可，声明文件 `LICENSE-MIT`、`LICENSE-APACHE` 保留在仓库根目录，WinRust 来源文件的署名与声明予以保留；该部分代码随本项目整体以 GPL-3.0-or-later 分发（MIT 与 Apache-2.0 均允许并入 GPL-3.0 作品）。
 - **本项目新写代码**：GPL-3.0-or-later，文件头标注 `SPDX-License-Identifier: GPL-3.0-or-later`。
+- **图标（Fluent UI System Icons）**：本软件的界面字形图标与文件图标来自 Microsoft Fluent UI System Icons（MIT 许可，Copyright (c) 2020 Microsoft Corporation），经改色、光栅化与徽标合成后使用；MIT 许可全文随包见 `LICENSES/Fluent-Icons-MIT.txt`，逐文件出处与修改记录见仓库 `third_party/fluentui-system-icons/PROVENANCE.json`。该部分按 MIT 分发，不改标为 GPL。
 - **历史版本**：v0.4.0 及更早版本对已有接收者仍按 MIT OR Apache-2.0 双许可（已发出的许可不可追溯撤销）；自 v0.5.0 起的新版本走 GPL-3.0-or-later。
