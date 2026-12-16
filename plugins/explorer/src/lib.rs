@@ -737,7 +737,6 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 unsafe extern "system" {
     fn ImageList_GetIconSize(himl: *mut std::ffi::c_void, cx: *mut i32, cy: *mut i32) -> i32;
     fn ImageList_Draw(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, style: u32) -> i32;
-    fn ImageList_GetIcon(himl: *mut std::ffi::c_void, i: i32, flags: u32) -> HICON;
 }
 
 // ---------------------------------------------------------------------------
@@ -755,15 +754,13 @@ fn icon_force_fallback() -> bool {
     *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
 }
 
-/// 16x16 pixel signature of an icon (magenta background); None when
-/// blank. Comparing at 16px with a per-channel tolerance recognises
-/// the same artwork across icon sizes (a 16px list icon upscaled to
-/// 32 does not hash-equal the native 32px icon, but both signatures
-/// at 16px agree).
-unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
-    if icon.is_null() {
-        return None;
-    }
+/// 16x16 pixel signature of image-list entry `i`, drawn with
+/// ImageList_Draw (the same path the listview itself uses, so the
+/// list's own alpha convention is honoured); None when blank.
+/// Comparing signatures rendered any other way (DrawIconEx on a
+/// GetIcon copy) is unreliable: the local DefView list and the
+/// system list store alpha differently and the renders diverge.
+unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 256]> {
     let px = 16;
     let dc = CreateCompatibleDC(null_mut());
     if dc.is_null() {
@@ -785,7 +782,7 @@ unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
     let old = SelectObject(dc, bmp as _);
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
     pixels.fill(0xFFFF_00FF);
-    DrawIconEx(dc, 0, 0, icon, px, px, 0, null_mut(), DI_NORMAL);
+    ImageList_Draw(himl as *mut std::ffi::c_void, i, dc, 0, 0, 0x0001);
     let mut sig = [0u32; 256];
     sig.copy_from_slice(pixels);
     let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
@@ -817,12 +814,7 @@ fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
             if idx < 0 {
                 return None;
             }
-            let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, idx, 0);
-            let s = icon_signature(icon);
-            if !icon.is_null() {
-                DestroyIcon(icon);
-            }
-            s
+            list_icon_signature(himl, idx)
         };
         (sig_of(doc_idx), sig_of(app_idx))
     })
@@ -875,8 +867,7 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
     if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
         return v;
     }
-    let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
-    let bad = match icon_signature(icon) {
+    let bad = match list_icon_signature(himl, i) {
         None => true,
         Some(sig) => {
             let (doc, app) = generic_signatures();
@@ -893,9 +884,6 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
             verdict
         }
     };
-    if !icon.is_null() {
-        DestroyIcon(icon);
-    }
     VERDICTS.with_borrow_mut(|c| {
         c.insert((himl, i), bad);
     });
