@@ -1144,6 +1144,10 @@ public static class U32D {
   Assert ($pcWin -ne [IntPtr]::Zero) 'task button click opens This PC'
   Start-Sleep -Seconds 1
   CaptureWindow $tray 'taskbar-taskbutton.png'
+  # minimize-on-click applies to the foreground window: establish that
+  # precondition deterministically before the second click
+  [U32]::SetForegroundWindow($pcWin) | Out-Null
+  Start-Sleep -Milliseconds 600
   # the group recentres with the new window group: recompute before re-clicking
   $tf2 = GetTaskFirstCentre
   [U32]::ClickAt($tf2.x, $tf2.y)
