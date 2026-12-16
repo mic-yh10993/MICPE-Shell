@@ -357,14 +357,20 @@ bool IconForceFallback()
     return force != 0;
 }
 
-unsigned long long IconPixelHash32(HICON icon)
+// 16x16 pixel signature (magenta background); returns false when the
+// icon draws nothing. Comparing at 16px with a per-channel tolerance
+// recognises the same artwork across icon sizes (exact hashes do not
+// survive rescaling between 16/24/32px sources).
+bool IconPixelSignature16(HICON icon, DWORD sig[256])
 {
     if (!icon)
-        return 0;
-    const int px = 32;
+        return false;
+    for (int i = 0; i < 256; ++i)
+        sig[i] = 0xFFFF00FF;
+    const int px = 16;
     HDC dc = CreateCompatibleDC(NULL);
     if (!dc)
-        return 1;
+        return true; // cannot test: treat as a real icon
     BITMAPINFO bi = {0};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bi.bmiHeader.biWidth = px;
@@ -377,53 +383,65 @@ unsigned long long IconPixelHash32(HICON icon)
     if (!bmp || !bits) {
         if (bmp) DeleteObject(bmp);
         DeleteDC(dc);
-        return 1;
+        return true;
     }
     HGDIOBJ ob = SelectObject(dc, bmp);
     DWORD *pixels = (DWORD *)bits;
     for (int i = 0; i < px * px; ++i)
         pixels[i] = 0xFFFF00FF;
     DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
-    unsigned long long hash = 0xcbf29ce484222325ULL;
     int changed = 0;
     for (int i = 0; i < px * px; ++i) {
-        if (pixels[i] != 0xFFFF00FF) {
+        sig[i] = pixels[i];
+        if (pixels[i] != 0xFFFF00FF)
             ++changed;
-            unsigned int v = (unsigned int)i;
-            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
-            v = pixels[i];
-            for (int k = 0; k < 4; ++k) { hash ^= (v >> (k * 8)) & 0xFF; hash *= 0x100000001b3ULL; }
-        }
     }
     SelectObject(dc, ob);
     DeleteObject(bmp);
     DeleteDC(dc);
-    return changed < 3 ? 0 : hash;
+    return changed >= 3;
+}
+
+bool IconSigMatch(const DWORD a[256], const DWORD b[256])
+{
+    int same = 0;
+    for (int i = 0; i < 256; ++i) {
+        int dr = (int)((a[i] >> 16) & 0xFF) - (int)((b[i] >> 16) & 0xFF);
+        int dg = (int)((a[i] >> 8) & 0xFF) - (int)((b[i] >> 8) & 0xFF);
+        int db = (int)(a[i] & 0xFF) - (int)(b[i] & 0xFF);
+        if (dr < 0) dr = -dr;
+        if (dg < 0) dg = -dg;
+        if (db < 0) db = -db;
+        if (dr <= 24 && dg <= 24 && db <= 24)
+            ++same;
+    }
+    return same >= 240;
 }
 
 bool IconIsGenericPlaceholder(HICON icon)
 {
-    static unsigned long long genericDoc = 0, genericApp = 0;
-    static bool genericReady = false;
+    static DWORD genericDoc[256], genericApp[256];
+    static bool docReady = false, appReady = false, genericReady = false;
     if (!genericReady) {
         genericReady = true;
-        SHFILEINFO sfi = {0};
+        SHFILEINFO sfi;
+        memset(&sfi, 0, sizeof(sfi));
         if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            genericDoc = IconPixelHash32(sfi.hIcon);
+                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            docReady = IconPixelSignature16(sfi.hIcon, genericDoc);
             DestroyIcon(sfi.hIcon);
         }
         memset(&sfi, 0, sizeof(sfi));
         if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            genericApp = IconPixelHash32(sfi.hIcon);
+                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+            appReady = IconPixelSignature16(sfi.hIcon, genericApp);
             DestroyIcon(sfi.hIcon);
         }
     }
-    unsigned long long h = IconPixelHash32(icon);
-    if (h == 0)
+    DWORD sig[256];
+    if (!IconPixelSignature16(icon, sig))
         return true;
-    return (genericDoc && h == genericDoc) || (genericApp && h == genericApp);
+    return (docReady && IconSigMatch(sig, genericDoc)) || (appReady && IconSigMatch(sig, genericApp));
 }
 
 String ResolveLinkTargetPath(LPCTSTR linkPath)

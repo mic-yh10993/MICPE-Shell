@@ -755,16 +755,19 @@ fn icon_force_fallback() -> bool {
     *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
 }
 
-/// FNV-1a over the pixels an icon actually draws at 32px (magenta
-/// background); None when it draws nothing (blank icon).
-unsafe fn icon_pixel_hash(icon: HICON) -> Option<u64> {
+/// 16x16 pixel signature of an icon (magenta background); None when
+/// blank. Comparing at 16px with a per-channel tolerance recognises
+/// the same artwork across icon sizes (a 16px list icon upscaled to
+/// 32 does not hash-equal the native 32px icon, but both signatures
+/// at 16px agree).
+unsafe fn icon_signature(icon: HICON) -> Option<[u32; 256]> {
     if icon.is_null() {
         return None;
     }
-    let px = 32;
+    let px = 16;
     let dc = CreateCompatibleDC(null_mut());
     if dc.is_null() {
-        return Some(1); // cannot test: treat as a real icon
+        return Some([0xFFFF_00FF; 256]);
     }
     let mut bmi: BITMAPINFO = std::mem::zeroed();
     bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
@@ -777,42 +780,46 @@ unsafe fn icon_pixel_hash(icon: HICON) -> Option<u64> {
     let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
     if bmp.is_null() || bits.is_null() {
         DeleteDC(dc);
-        return Some(1);
+        return Some([0xFFFF_00FF; 256]);
     }
     let old = SelectObject(dc, bmp as _);
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
     pixels.fill(0xFFFF_00FF);
     DrawIconEx(dc, 0, 0, icon, px, px, 0, null_mut(), DI_NORMAL);
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut changed = 0usize;
-    for (i, &p) in pixels.iter().enumerate() {
-        if p != 0xFFFF_00FF {
-            changed += 1;
-            for b in (i as u32).to_le_bytes().iter().chain(p.to_le_bytes().iter()) {
-                hash ^= *b as u64;
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-        }
-    }
+    let mut sig = [0u32; 256];
+    sig.copy_from_slice(pixels);
+    let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
     SelectObject(dc, old);
     DeleteObject(bmp as _);
     DeleteDC(dc);
-    if changed < 3 { None } else { Some(hash) }
+    if changed < 3 { None } else { Some(sig) }
 }
 
-/// Hashes of the system's generic document / generic app icons.
-fn generic_icon_hashes() -> (Option<u64>, Option<u64>) {
-    static HASHES: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
-    *HASHES.get_or_init(|| unsafe {
-        let probe = |name: &str| -> Option<u64> {
+fn sig_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
+    let mut same = 0;
+    for i in 0..256 {
+        let (x, y) = (a[i], b[i]);
+        let d = |s: u32| ((x >> s) & 0xFF).abs_diff((y >> s) & 0xFF);
+        if d(16) <= 24 && d(8) <= 24 && d(0) <= 24 {
+            same += 1;
+        }
+    }
+    same >= 240
+}
+
+/// Signatures of the system's generic document / generic app icons.
+fn generic_signatures() -> (Option<[u32; 256]>, Option<[u32; 256]>) {
+    static SIGS: std::sync::OnceLock<(Option<[u32; 256]>, Option<[u32; 256]>)> = std::sync::OnceLock::new();
+    *SIGS.get_or_init(|| unsafe {
+        let probe = |name: &str| -> Option<[u32; 256]> {
             let mut fi: SHFILEINFOW = std::mem::zeroed();
-            let flags = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES;
+            let flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
             if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
                 return None;
             }
-            let h = icon_pixel_hash(fi.hIcon);
+            let s = icon_signature(fi.hIcon);
             DestroyIcon(fi.hIcon);
-            h
+            s
         };
         (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
     })
@@ -831,11 +838,11 @@ unsafe fn list_icon_bad(himl: isize, i: i32) -> bool {
         return v;
     }
     let icon = ImageList_GetIcon(himl as *mut std::ffi::c_void, i, 0);
-    let bad = match icon_pixel_hash(icon) {
+    let bad = match icon_signature(icon) {
         None => true,
-        Some(h) => {
-            let (doc, app) = generic_icon_hashes();
-            Some(h) == doc || Some(h) == app
+        Some(sig) => {
+            let (doc, app) = generic_signatures();
+            doc.is_some_and(|d| sig_match(&sig, &d)) || app.is_some_and(|a| sig_match(&sig, &a))
         }
     };
     if !icon.is_null() {
@@ -1056,6 +1063,10 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             // v0.7.1: blank/generic system icons fall
                             // back to the built-in icon for the type
                             if list_icon_bad(himl, lvi.iImage) {
+                                static SUBITEM_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if !SUBITEM_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                                    log(&format!("icon-fallback items=1 subitem forced={}", icon_force_fallback()));
+                                }
                                 let irc = RECT { left: rc.left + 2, top: rc.top + (rc.bottom - rc.top - cy) / 2, right: rc.left + 2 + cx, bottom: rc.top + (rc.bottom - rc.top - cy) / 2 + cy };
                                 let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
                                 draw_fallback_icon(hdc, s, item, &name, &irc);
