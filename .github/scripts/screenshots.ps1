@@ -1206,13 +1206,16 @@ public static class U32D {
   # The menu window can be recreated under us (taskbar reload), so
   # re-find the menu/edit and reopen if the handles went stale.
   $cueText = ''
-  foreach ($try in 1..3) {
+  foreach ($try in 1..5) {
     if (-not [U32]::IsWindow($smEdit)) {
       $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
       if ($sm -eq [IntPtr]::Zero) {
+        # taskbar may have been recreated by a style reload; re-find it
+        $freshTray = [U32]::FindByClassPid('Shell_TrayWnd', $corePid)
+        if ($freshTray -ne [IntPtr]::Zero) { $tray = $freshTray }
         $sc = GetStartCentre
         [U32]::ClickAt($sc.x, $sc.y)
-        $deadline = (Get-Date).AddSeconds(4)
+        $deadline = (Get-Date).AddSeconds(5)
         while ((Get-Date) -lt $deadline) {
           $sm = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
           if ($sm -ne [IntPtr]::Zero) { break }
