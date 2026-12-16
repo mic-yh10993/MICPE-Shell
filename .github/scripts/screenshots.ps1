@@ -1107,20 +1107,20 @@ public static class U32D {
   Assert (($smRect.Right - $smRect.Left) -ge 600) 'win11 start menu has Win11 width'
   $smEdit = [U32]::FindChildByClass($sm, 'Edit')
   Assert ($smEdit -ne [IntPtr]::Zero) 'win11 start menu search box exists'
-  [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalUni('记事')
+  # The runner codepage is en-US: an ANSI edit cannot receive CJK via
+  # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
+  # Search an ASCII-named seeded app instead: Windows PowerShell.
+  $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('Power')
   [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
   $editId = [U32D]::GetDlgCtrlID($smEdit)
   [U32]::PostMessage($sm, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($editId -band 0xFFFF)), $smEdit) | Out-Null
   Start-Sleep -Seconds 1
   CaptureScreen 'startmenu-search.png'
-  $npBefore = @(Get-Process notepad -ErrorAction SilentlyContinue).Count
   [U32]::ClickAt([int](($smRect.Left + $smRect.Right) / 2), $smRect.Top + [int](92 * $scale))
   Start-Sleep -Seconds 2
-  $np = WaitWindow 'notepad from start search' 10 { [U32]::FindTitleContains('记事本', 0) }
-  if ($np -eq [IntPtr]::Zero) { $np = WaitWindow 'notepad from start search (en)' 5 { [U32]::FindTitleContains('Notepad', 0) } }
-  Assert ($np -ne [IntPtr]::Zero) 'start menu search launches Notepad'
+  $np = WaitWindow 'powershell from start search' 12 { [U32]::FindTitleContains('PowerShell', 0) }
+  Assert ($np -ne [IntPtr]::Zero) 'start menu search launches Windows PowerShell'
   if ($np -ne [IntPtr]::Zero) { [U32]::PostMessage($np, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1 }
   # power secondary menu
   $sc = GetStartCentre
