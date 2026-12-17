@@ -771,6 +771,19 @@ public static class IconLoc {
   # ---- v0.7.2: no shortcut arrow overlay in the file view ----
   $fwArrowIdx = Find-LvItem $fwLv @('micpe-arrow-test*')
   Assert ($fwArrowIdx -ge 0) 'arrow-test shortcut appears in file view'
+  # the start menu popup can still be open over the file window
+  # (run 227: it occluded the icon and the pixel gate read 0/0);
+  # dismiss it and foreground the file window before capturing
+  for ($i = 0; $i -lt 4; $i++) {
+    if ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) { break }
+    Esc
+  }
+  Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) 'start menu dismissed before file-view capture'
+  [U32]::SetForegroundWindow($fw) | Out-Null
+  $fwRect0 = New-Object U32+RECT
+  [U32]::GetWindowRect($fw, [ref]$fwRect0) | Out-Null
+  [U32]::ClickAt([int](($fwRect0.Left + $fwRect0.Right) / 2), $fwRect0.Top + 12)
+  Start-Sleep -Milliseconds 800
   CaptureScreen 'explorer-arrow.png'
   $ebmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-arrow.png'))
   $eRect = [U32]::LvItemIconRect($fwLv, $fwArrowIdx)
