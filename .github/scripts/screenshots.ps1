@@ -1682,14 +1682,32 @@ public static class U32D {
   Assert ($themes.JS_STARTMENU.sections[0].apps[2] -eq $firstApp) 'drag reorder persisted (themes file)'
   CaptureScreen 'startmenu-section-drag.png'
   # right-click: pin first cell to the 工具 section via submenu.
-  # Post WM_RBUTTONDOWN straight to the menu window: a physical
-  # right-down/up pair opens the modal menu on the down and the
-  # up then lands on its first item, closing it before the gate
-  # can see it (run 229).
+  # Physical right-click first; if the modal menu does not appear,
+  # fall back to a posted WM_RBUTTONDOWN, and dump diagnostics
+  # (screenshot + open-log tail) before failing (runs 229/230).
+  function OpenEntryMenu($cx, $cy) {
+    $p = SmPt $cx $cy
+    [U32]::RightClickAt($p.x, $p.y)
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+      $m = [U32]::FindByClass('MicpeContextMenu')
+      if ($m -ne [IntPtr]::Zero) { return $m }
+      Start-Sleep -Milliseconds 300
+    }
+    $lp = [IntPtr](([int]($cy * $scale) -shl 16) -bor ([int]($cx * $scale) -band 0xFFFF))
+    [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONDOWN
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+      $m = [U32]::FindByClass('MicpeContextMenu')
+      if ($m -ne [IntPtr]::Zero) { return $m }
+      Start-Sleep -Milliseconds 300
+    }
+    CaptureScreen 'startmenu-ctx-fail.png'
+    if (Test-Path $openLog) { Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
+    return [IntPtr]::Zero
+  }
   $firstApp = (RenderedApps $themes 0)[0]
-  $rcLp = [IntPtr](([int](176 * $scale) -shl 16) -bor ([int](73 * $scale) -band 0xFFFF))
-  [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $rcLp) | Out-Null  # WM_RBUTTONDOWN
-  $ctx = WaitWindow 'entry context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  $ctx = OpenEntryMenu 73 176
   Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens'
   $ctxRect = New-Object U32+RECT
   [U32]::GetWindowRect($ctx, [ref]$ctxRect) | Out-Null
@@ -1715,9 +1733,7 @@ public static class U32D {
     Start-Sleep -Milliseconds 600
   }
   $top1 = SectionTopY $themes 1
-  $rcLp = [IntPtr](([int](($top1 + 72) * $scale) -shl 16) -bor ([int](73 * $scale) -band 0xFFFF))
-  [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $rcLp) | Out-Null  # WM_RBUTTONDOWN
-  $ctx = WaitWindow 'entry context menu (unpin)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  $ctx = OpenEntryMenu 73 ($top1 + 72)
   Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens in target section'
   $ctxRect = New-Object U32+RECT
   [U32]::GetWindowRect($ctx, [ref]$ctxRect) | Out-Null

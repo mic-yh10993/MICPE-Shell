@@ -2446,6 +2446,7 @@ void OpenFileLocation(SmState *s, const SmEntry &entry)
 void ShowEntryMenu(SmState *s, int code, POINT screenPt)
 {
     String entryName = CellEntry(s, code).name;
+    SmLog(TEXT("entry menu: open name=%s code=%d"), entryName.c_str(), code);
     bool isSettingsEntry = code < 0;
     LPITEMIDLIST pidl = NULL;
     IContextMenu *pcm = NULL;
@@ -2504,6 +2505,8 @@ void ShowEntryMenu(SmState *s, int code, POINT screenPt)
     SetMenuDefaultItem(menu, SM_ID_OPEN, FALSE);
 
     s->menuOpen = true;
+    SmLog(TEXT("entry menu: track name=%s shell=%d items=%d"),
+          entryName.c_str(), haveShell ? 1 : 0, GetMenuItemCount(menu));
     UINT id = MicpeTrackWin11Menu(menu, screenPt.x, screenPt.y, s->hwnd,
                                   ResolveOwnIfs, haveShell ? &ifs : NULL,
                                   haveShell ? SM_ID_SHELL_FIRST : 0);
