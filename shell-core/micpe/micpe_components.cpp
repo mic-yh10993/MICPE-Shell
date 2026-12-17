@@ -1329,6 +1329,16 @@ void MicpeSeedBuiltinIcons()
     TCHAR exePath[MAX_PATH];
     if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
         return;
+    // No shortcut arrow overlay FIRST: the probes below call
+    // SHGetFileInfo, which initialises the shell image list and
+    // caches the overlay icon named by Shell Icons 29 at that
+    // moment. Seeding 29 after the probes (the v0.7.3 first cut)
+    // left the system arrow baked into the image list for the
+    // whole session (CI run 225: every desktop shortcut carried
+    // an arrow despite the -319 seed landing). HideDesktopIcons
+    // goes first for the same view-creation reason.
+    MicpeSeedNoShortcutArrow(exePath);
+    MicpeSeedHideRecycleDesktop();
     struct IconMap { LPCTSTR key; int resId; int probeKind; LPCTSTR probeArg; };
     static const IconMap maps[] = {
         { TEXT("Folder"), 300, MICPE_PROBE_DIR, NULL },
@@ -1383,10 +1393,8 @@ void MicpeSeedBuiltinIcons()
                                 TEXT("full"), exePath, 312);
     MicpeSeedExplorerClsidSmart(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
                                 NULL, exePath, 302);
-    // Hide the Recycle Bin desktop icon (Explorer keeps it).
-    MicpeSeedHideRecycleDesktop();
-    // No shortcut arrow overlay (Shell Icons 29 -> transparent -319).
-    MicpeSeedNoShortcutArrow(exePath);
+    // (HideDesktopIcons + Shell Icons 29 were seeded first, above,
+    // before any shell probe could cache the system arrow.)
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
     MicpeLog(TEXT("icon seeds done (system-first, built-in gap-fill)"));
 }
