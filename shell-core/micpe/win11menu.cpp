@@ -238,7 +238,11 @@ std::vector<MenuItem> Enumerate(HMENU hmenu, MenuState *proto) {
         it.ownerDraw = (mii.fType & MFT_OWNERDRAW) != 0;
         it.itemData = mii.dwItemData;
         it.height = it.separator ? 9 : 32;
-        if (!it.separator && ifs && ifs->_pctxmenu && it.id >= proto->idFirst) {
+        if (!it.separator && ifs && ifs->_pctxmenu && it.id >= proto->idFirst &&
+            it.id < proto->idFirst + 0x7000) {
+            // only the shell's own id range: our verb ids (0x7001+)
+            // must never reach GetCommandString (run 231: the entry
+            // menu stalled before its window appeared)
             WCHAR verb[MAX_PATH] = { 0 };
             if (SUCCEEDED(ifs->_pctxmenu->GetCommandString(it.id - proto->idFirst, GCS_VERBW, NULL, (char *)verb, MAX_PATH)) && verb[0])
                 it.glyph = VerbGlyph(verb);
@@ -773,6 +777,17 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
         return TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, owner, NULL);
     }
     Measure(&root);
+    {
+        TCHAR path[MAX_PATH];
+        if (GetTempPath(MAX_PATH, path)) {
+            String logPath = String(path) + TEXT("micpe-open.log");
+            FILE *f = NULL;
+            if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
+                fprintf(f, "win11menu measured w=%d h=%d\n", root.width, root.height);
+                fclose(f);
+            }
+        }
+    }
     int sw = GetSystemMetrics(SM_CXSCREEN);
     int sh = GetSystemMetrics(SM_CYSCREEN);
     if (x + root.width > sw)
