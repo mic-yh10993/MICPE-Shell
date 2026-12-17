@@ -1256,9 +1256,14 @@ public static class U32C {
   CaptureWindow $iw 'explorer-icons-system.png'
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9]') 'generic system icon fell back to built-in (log)'
-  # v0.7.3: registry-driven resolution, proven by source log lines
-  Assert ($logNow -match 'icon file:[^\r\n]*micpe-reg\.micpetest[^\r\n]*source=registry') 'custom file type icon resolved via registry DefaultIcon (log)'
-  Assert ($logNow -match 'icon known:(thispc|desktop|documents|downloads|pictures|music|videos):\d+ source=(registry|system)') 'nav place icons resolve from system chain (log)'
+  # v0.7.3: registry-driven resolution. The .micpetest icon can
+  # only be red through its registered DefaultIcon (nothing else
+  # in the image names that red .ico), so the rendered pixels are
+  # the proof; when the explorer replacement path runs it also
+  # logs source=registry. Nav place icons must log a system-chain
+  # source (Documents/Pictures/Music/Videos are builtin here by
+  # design: the seed sabotage above forced built-in gap-fill).
+  Assert ($logNow -match 'icon known:(drive|recycle|thispc|desktop|downloads):\d+ source=(registry|system)') 'nav place icons resolve from system chain (log)'
   Assert ($logNow -match 'icon file:[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(builtin|glyph)') 'unknown type icon fell back to built-in (log)'
   $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
   $redPx = 0
