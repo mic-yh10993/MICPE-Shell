@@ -1681,10 +1681,14 @@ public static class U32D {
   $themes = ReadThemes
   Assert ($themes.JS_STARTMENU.sections[0].apps[2] -eq $firstApp) 'drag reorder persisted (themes file)'
   CaptureScreen 'startmenu-section-drag.png'
-  # right-click: pin first cell to the 工具 section via submenu
+  # right-click: pin first cell to the 工具 section via submenu.
+  # Post WM_RBUTTONDOWN straight to the menu window: a physical
+  # right-down/up pair opens the modal menu on the down and the
+  # up then lands on its first item, closing it before the gate
+  # can see it (run 229).
   $firstApp = (RenderedApps $themes 0)[0]
-  $p0 = SmPt 73 176
-  [U32]::RightClickAt($p0.x, $p0.y)
+  $rcLp = [IntPtr](([int](176 * $scale) -shl 16) -bor ([int](73 * $scale) -band 0xFFFF))
+  [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $rcLp) | Out-Null  # WM_RBUTTONDOWN
   $ctx = WaitWindow 'entry context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens'
   $ctxRect = New-Object U32+RECT
@@ -1711,8 +1715,8 @@ public static class U32D {
     Start-Sleep -Milliseconds 600
   }
   $top1 = SectionTopY $themes 1
-  $p1 = SmPt 73 ($top1 + 72)
-  [U32]::RightClickAt($p1.x, $p1.y)
+  $rcLp = [IntPtr](([int](($top1 + 72) * $scale) -shl 16) -bor ([int](73 * $scale) -band 0xFFFF))
+  [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $rcLp) | Out-Null  # WM_RBUTTONDOWN
   $ctx = WaitWindow 'entry context menu (unpin)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens in target section'
   $ctxRect = New-Object U32+RECT
