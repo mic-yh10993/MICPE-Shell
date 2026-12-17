@@ -503,6 +503,39 @@ void Object::Clear()
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 string_t SerializeArray(const Array &a);
 
+// MICPE-Shell v0.7.3: the vendored serializer wrote strings raw
+// between quotes, so any value containing a quote or backslash
+// (e.g. JS_DESKTOP.3rd_open_arguments) produced invalid JSON on
+// every themes-file save. Escape per RFC 8259.
+string_t EscapeString(const string_t &s)
+{
+    string_t out;
+    out += TEXT("\"");
+    for (size_t i = 0; i < s.size(); ++i) {
+        TCHAR c = s[i];
+        switch (c) {
+        case TEXT('"'):  out += TEXT("\\\""); break;
+        case TEXT('\\'): out += TEXT("\\\\"); break;
+        case TEXT('\b'): out += TEXT("\\b"); break;
+        case TEXT('\f'): out += TEXT("\\f"); break;
+        case TEXT('\n'): out += TEXT("\\n"); break;
+        case TEXT('\r'): out += TEXT("\\r"); break;
+        case TEXT('\t'): out += TEXT("\\t"); break;
+        default:
+            if (c < 0x20) {
+                TCHAR buf[8];
+                snprintf(buf, 8, TEXT("\\u%04x"), (unsigned)c);
+                out += buf;
+            } else {
+                out += c;
+            }
+            break;
+        }
+    }
+    out += TEXT("\"");
+    return out;
+}
+
 string_t SerializeValue(const Value &v)
 {
     string_t str;
@@ -517,7 +550,7 @@ string_t SerializeValue(const Value &v)
     case NULLVal        : str = TEXT("null"); break;
     case ObjectVal      : str = Serialize(v); break;
     case ArrayVal       : str = SerializeArray(v); break;
-    case StringVal      : str = string_t(TEXT("\"")) + (string_t)v + string_t(TEXT("\"")); break;
+    case StringVal      : str = EscapeString((string_t)v); break;
     }
 
     return str;
@@ -555,7 +588,7 @@ string_t json::Serialize(const Value &v)
             if (!first)
                 str += string_t(TEXT(","));
 
-            str += string_t(TEXT("\"")) + it->first + string_t(TEXT("\":")) + SerializeValue(it->second);
+            str += EscapeString(it->first) + string_t(TEXT(":")) + SerializeValue(it->second);
             first = false;
         }
 
