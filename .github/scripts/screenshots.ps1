@@ -774,9 +774,16 @@ public static class IconLoc {
   # the start menu popup can still be open over the file window
   # (run 227: it occluded the icon and the pixel gate read 0/0);
   # dismiss it and foreground the file window before capturing
-  for ($i = 0; $i -lt 4; $i++) {
-    if ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) { break }
-    Esc
+  for ($i = 0; $i -lt 6; $i++) {
+    $smHwnd = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+    if ($smHwnd -eq [IntPtr]::Zero) { break }
+    # Esc via keybd_event goes to the foreground window, which is
+    # the file window here (tag run 234 flake); address the key
+    # straight to the start menu window instead.
+    [U32]::SetForegroundWindow($smHwnd) | Out-Null
+    [U32]::PostMessage($smHwnd, 0x0100, [IntPtr]27, [IntPtr]::Zero) | Out-Null  # WM_KEYDOWN VK_ESCAPE
+    [U32]::PostMessage($smHwnd, 0x0101, [IntPtr]27, [IntPtr]::Zero) | Out-Null  # WM_KEYUP
+    Start-Sleep -Milliseconds 400
   }
   Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) 'start menu dismissed before file-view capture'
   [U32]::SetForegroundWindow($fw) | Out-Null
