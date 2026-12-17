@@ -702,11 +702,295 @@ static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
     return TRUE;
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.4 system-known icons (explorer / settings). The File Explorer
+// seed target is the core exe itself and the Settings component exe
+// carries only a generic app icon, so their surfaces must not show
+// the target's own icon: the system folder / Control Panel icon is
+// resolved explicitly here and shared by the start menu, the
+// taskbar pinned icons and the seeded shortcuts.
+// ---------------------------------------------------------------------------
+
+// Extract one icon resource at exactly `size` px and keep it only
+// when it draws real pixels at that size.
+static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
+{
+    if (!path || !*path || !MicpeFileExists(path))
+        return NULL;
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    WCHAR wpath[MAX_PATH];
+    MicpeToWide(path, wpath, MAX_PATH);
+    HICON icon = NULL;
+    UINT n = PrivateExtractIconsW(wpath, index, size, size, &icon, NULL, 1, 0);
+    if (n == 0 || !icon)
+        return NULL;
+    if (!MicpeIconUsable(icon, size)) {
+        DestroyIcon(icon);
+        return NULL;
+    }
+    return icon;
+}
+
+// Registry DefaultIcon routes for one known name, in priority
+// order. Each route is tried under HKCU then HKLM (the merged HKCR
+// view); a value pointing at our own core exe is a seeded built-in
+// override, never a system icon, and is skipped so the system
+// registration underneath still gets its chance.
+struct MicpeKnownRoute {
+    LPCTSTR keyPath;    // ...\DefaultIcon key, default value
+    LPCTSTR detailBase; // log detail without the root prefix
+};
+
+static int MicpeKnownRoutes(LPCTSTR name, const MicpeKnownRoute **routesOut)
+{
+    if (!name) {
+        *routesOut = NULL;
+        return 0;
+    }
+    static const MicpeKnownRoute explorerRoutes[] = {
+        { TEXT("Software\\Classes\\Folder\\DefaultIcon"),
+          TEXT("Classes/Folder/DefaultIcon") },
+        { TEXT("Software\\Classes\\Directory\\DefaultIcon"),
+          TEXT("Classes/Directory/DefaultIcon") },
+    };
+    static const MicpeKnownRoute settingsRoutes[] = {
+        { TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\DefaultIcon"),
+          TEXT("Explorer/CLSID/{21EC2020-3AEA-1069-A2DD-08002B30309D}/DefaultIcon") },
+        { TEXT("Software\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\DefaultIcon"),
+          TEXT("Classes/CLSID/{21EC2020-3AEA-1069-A2DD-08002B30309D}/DefaultIcon") },
+    };
+    if (_tcsicmp(name, TEXT("explorer")) == 0) {
+        *routesOut = explorerRoutes;
+        return (int)(sizeof(explorerRoutes) / sizeof(explorerRoutes[0]));
+    }
+    if (_tcsicmp(name, TEXT("settings")) == 0) {
+        *routesOut = settingsRoutes;
+        return (int)(sizeof(settingsRoutes) / sizeof(settingsRoutes[0]));
+    }
+    *routesOut = NULL;
+    return 0;
+}
+
+// Walk the registry routes for `name`. With wantIcon set, the first
+// route whose value extracts usable at `size` wins and its HICON is
+// returned; otherwise the first route probing usable at 32px wins
+// and its (path, index) location is returned for shortcut seeding.
+// detailOut names the winning route (root + key) for the log.
+static BOOL MicpeKnownFromRegistry(LPCTSTR name, LPCTSTR exePath, int size,
+                                   BOOL wantIcon, HICON *iconOut,
+                                   LPTSTR pathOut, DWORD pathChars, int *indexOut,
+                                   LPTSTR detailOut, DWORD detailChars)
+{
+    const MicpeKnownRoute *routes = NULL;
+    int routeCount = MicpeKnownRoutes(name, &routes);
+    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    for (int r = 0; r < routeCount; ++r) {
+        for (int i = 0; i < 2; ++i) {
+            TCHAR value[MAX_PATH + 64];
+            if (!MicpeReadRegString(roots[i], routes[r].keyPath, NULL,
+                                    value, MAX_PATH + 64))
+                continue;
+            TCHAR path[MAX_PATH];
+            int index = 0;
+            if (MicpeParseDefaultIconValue(value, path, MAX_PATH, &index) != 1)
+                continue;
+            if (MicpeIsOurIconPath(path, exePath))
+                continue; // our seeded built-in, not a system icon
+            if (!MicpeFileExists(path))
+                continue;
+            if (wantIcon) {
+                HICON icon = MicpeExtractIconAtSize(path, index, size);
+                if (!icon)
+                    continue;
+                *iconOut = icon;
+            } else {
+                if (!MicpeProbeIconResource(path, index))
+                    continue;
+                if (FAILED(StringCchCopy(pathOut, pathChars, path)))
+                    continue;
+                *indexOut = index;
+            }
+            StringCchPrintf(detailOut, detailChars, TEXT("%s:%s"),
+                            i == 0 ? TEXT("HKCU") : TEXT("HKLM"),
+                            routes[r].detailBase);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+// Shell route: SHGetFileInfo on the namespace CLSID, rejected when
+// blank or when the system image-list index is one of the generic
+// placeholders. The icon is resized to `size` when the shell
+// handed back a different size.
+static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
+                                 LPTSTR detailOut, DWORD detailChars)
+{
+    TCHAR name[MAX_PATH];
+    StringCchPrintf(name, MAX_PATH, TEXT("::%s"), clsid);
+    SHFILEINFO fi;
+    ZeroMemory(&fi, sizeof(fi));
+    UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX |
+                 (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    if (SHGetFileInfo(name, 0, &fi, sizeof(fi), flags) == 0 || !fi.hIcon)
+        return NULL;
+    int docIdx, appIdx;
+    MicpeGenericIconIndexes(&docIdx, &appIdx);
+    BOOL generic = (docIdx >= 0 && fi.iIcon == docIdx) ||
+                   (appIdx >= 0 && fi.iIcon == appIdx);
+    if (generic || !MicpeIconUsable(fi.hIcon, size)) {
+        DestroyIcon(fi.hIcon);
+        return NULL;
+    }
+    StringCchPrintf(detailOut, detailChars, TEXT("shell::%s"), clsid);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    if (GetIconInfo(fi.hIcon, &ii)) {
+        BITMAP bm;
+        BOOL dimsKnown = ii.hbmColor &&
+                         GetObject(ii.hbmColor, sizeof(bm), &bm) &&
+                         bm.bmWidth > 0 && bm.bmHeight > 0;
+        int w = dimsKnown ? (int)bm.bmWidth : size;
+        int h = dimsKnown ? (int)bm.bmHeight : size;
+        if (ii.hbmMask)
+            DeleteObject(ii.hbmMask);
+        if (ii.hbmColor)
+            DeleteObject(ii.hbmColor);
+        if (w != size || h != size) {
+            HICON copy = (HICON)CopyImage(fi.hIcon, IMAGE_ICON, size, size, 0);
+            if (copy) {
+                DestroyIcon(fi.hIcon);
+                return copy;
+            }
+        }
+    }
+    return fi.hIcon;
+}
+
+// Fixed system-file fallbacks, tried after the registry and shell
+// routes: explorer -> imageres.dll,-3; settings -> imageres.dll,-27
+// then control.exe,0. With wantIcon set the HICON at `size` is
+// returned; otherwise the probing (path, index) location.
+static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
+                                     HICON *iconOut,
+                                     LPTSTR pathOut, DWORD pathChars, int *indexOut,
+                                     LPTSTR detailOut, DWORD detailChars)
+{
+    struct Fallback { LPCTSTR fileName; int index; };
+    static const Fallback explorerFallbacks[] = {
+        { TEXT("imageres.dll"), -3 },
+    };
+    static const Fallback settingsFallbacks[] = {
+        { TEXT("imageres.dll"), -27 },
+        { TEXT("control.exe"), 0 },
+    };
+    const Fallback *fallbacks = NULL;
+    int fallbackCount = 0;
+    if (!name) {
+        return FALSE;
+    } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
+        fallbacks = explorerFallbacks;
+        fallbackCount = (int)(sizeof(explorerFallbacks) / sizeof(explorerFallbacks[0]));
+    } else if (_tcsicmp(name, TEXT("settings")) == 0) {
+        fallbacks = settingsFallbacks;
+        fallbackCount = (int)(sizeof(settingsFallbacks) / sizeof(settingsFallbacks[0]));
+    } else {
+        return FALSE;
+    }
+    for (int i = 0; i < fallbackCount; ++i) {
+        TCHAR rel[MAX_PATH];
+        StringCchPrintf(rel, MAX_PATH, TEXT("System32\\%s"), fallbacks[i].fileName);
+        TCHAR path[MAX_PATH];
+        if (!MicpeSystemToolPath(rel, path, MAX_PATH))
+            continue;
+        if (wantIcon) {
+            HICON icon = MicpeExtractIconAtSize(path, fallbacks[i].index, size);
+            if (!icon)
+                continue;
+            *iconOut = icon;
+        } else {
+            if (!MicpeProbeIconResource(path, fallbacks[i].index))
+                continue;
+            if (FAILED(StringCchCopy(pathOut, pathChars, path)))
+                continue;
+            *indexOut = fallbacks[i].index;
+        }
+        StringCchPrintf(detailOut, detailChars, TEXT("System32/%s,%d"),
+                        fallbacks[i].fileName, fallbacks[i].index);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
+{
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    TCHAR exePath[MAX_PATH] = TEXT("");
+    GetModuleFileName(NULL, exePath, MAX_PATH);
+    HICON icon = NULL;
+    LPCTSTR source = TEXT("none");
+    TCHAR detail[256] = TEXT("no-usable-system-icon");
+    if (name && (_tcsicmp(name, TEXT("explorer")) == 0 ||
+                 _tcsicmp(name, TEXT("settings")) == 0)) {
+        if (MicpeKnownFromRegistry(name, exePath, size, TRUE, &icon,
+                                   NULL, 0, NULL, detail, 256)) {
+            source = TEXT("registry");
+        } else {
+            LPCTSTR clsid = _tcsicmp(name, TEXT("explorer")) == 0
+                ? TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+                : TEXT("{21EC2020-3AEA-1069-A2DD-08002B30309D}");
+            icon = MicpeKnownFromShell(clsid, size, detail, 256);
+            if (icon) {
+                source = TEXT("system");
+            } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
+                                                NULL, 0, NULL, detail, 256)) {
+                source = TEXT("system");
+            }
+        }
+    } else {
+        StringCchCopy(detail, 256, TEXT("unknown-name"));
+    }
+    TCHAR msg[512];
+    StringCchPrintf(msg, 512, TEXT("icon known:%s:%d source=%s detail=%s"),
+                    name ? name : TEXT(""), size, source, detail);
+    MicpeSeedLog(msg);
+    return icon;
+}
+
+// File+index form of the same routes (registry, then the fixed
+// system files; the shell route has no file location) for seeded
+// shortcut icon locations. TRUE only when the location probes
+// usable, so a shortcut never points at a blank icon.
+static BOOL MicpeSystemKnownIconLocation(LPCTSTR name,
+                                         LPTSTR pathOut, DWORD pathChars,
+                                         int *indexOut,
+                                         LPTSTR detailOut, DWORD detailChars)
+{
+    TCHAR exePath[MAX_PATH] = TEXT("");
+    GetModuleFileName(NULL, exePath, MAX_PATH);
+    if (MicpeKnownFromRegistry(name, exePath, 32, FALSE, NULL,
+                               pathOut, pathChars, indexOut,
+                               detailOut, detailChars))
+        return TRUE;
+    return MicpeKnownFromSystemFile(name, 32, FALSE, NULL,
+                                    pathOut, pathChars, indexOut,
+                                    detailOut, detailChars);
+}
+
 // Seed one "<linkName>.lnk" into one directory. v0.7.3: the icon
 // location is system-first — the target's own icon when it probes
 // usable (or no icon location at all for PIDL targets, letting the
 // shell resolve the namespace icon), the built-in ICO `builtinResId`
-// in the core exe only when the target probe fails. An existing
+// in the core exe only when the target probe fails. v0.7.4:
+// Settings / File Explorer targets take the system-known location
+// (MicpeSystemKnownIconLocation, verdict "system-known") ahead of
+// the target's own icon. An existing
 // seeded shortcut keeps its target; only a stale icon location
 // (empty, the target itself, or our core exe) is refreshed, never
 // a location the user set.
@@ -723,7 +1007,35 @@ static void MicpeSeedShortcut(LPCTSTR dir, LPCTSTR linkName, LPCTSTR targetPath,
     LPCTSTR iconPath = NULL;
     int iconIndex = 0;
     LPCTSTR iconVerdict = TEXT("none(system-resolves)");
+    // v0.7.4: the Settings component and the File Explorer seed
+    // (target = the core exe itself) take the system-known icon
+    // location first; their own exe icons are generic. The stale
+    // refresh below already treats an icon location of the target
+    // itself or of the core exe as stale, so shortcuts seeded by
+    // older versions move onto the system-known location here.
+    TCHAR knownPath[MAX_PATH] = TEXT("");
+    int knownIndex = 0;
+    TCHAR knownDetail[192] = TEXT("");
+    LPCTSTR knownName = NULL;
     if (targetPath) {
+        LPCTSTR targetName = _tcsrchr(targetPath, TEXT('\\'));
+        targetName = targetName ? targetName + 1 : targetPath;
+        LPCTSTR coreName = _tcsrchr(corePath, TEXT('\\'));
+        coreName = coreName ? coreName + 1 : corePath;
+        if (_tcsicmp(targetName, MICPE_EXE_SETTINGS) == 0)
+            knownName = TEXT("settings");
+        else if (_tcsicmp(targetName, TEXT("MICPE-Explorer.exe")) == 0 ||
+                 (coreName[0] && _tcsicmp(targetName, coreName) == 0) ||
+                 (corePath[0] && _tcsicmp(targetPath, corePath) == 0))
+            knownName = TEXT("explorer");
+    }
+    if (knownName &&
+        MicpeSystemKnownIconLocation(knownName, knownPath, MAX_PATH,
+                                     &knownIndex, knownDetail, 192)) {
+        iconPath = knownPath;
+        iconIndex = knownIndex;
+        iconVerdict = TEXT("system-known");
+    } else if (targetPath) {
         if (MicpeProbeIconResource(targetPath, 0)) {
             iconPath = targetPath;
             iconIndex = 0;

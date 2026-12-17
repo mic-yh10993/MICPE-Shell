@@ -520,6 +520,10 @@ pub fn run() {
             log("CreateWindowEx failed; exiting 4");
             std::process::exit(4);
         }
+        // The class icon is the generic IDI_APPLICATION; give the
+        // window the system Explorer (folder) icon so the taskbar,
+        // Alt-Tab and the self-drawn caption show it instead.
+        winrust_common::shell_icon::set_window_system_icon(hwnd as isize, "explorer");
         (*state_ptr).hwnd = hwnd;
         (*state_ptr).scale = dpi_scale(hwnd);
         let s = &mut *state_ptr;

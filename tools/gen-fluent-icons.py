@@ -136,6 +136,7 @@ MASK_MAP: dict[str, str] = {
     "sound": "Speaker 2",
     "display": "Desktop",
     "photo": "Image",
+    "power": "Power",
 }
 ICON_IDS: dict[str, int] = {mid: i + 1 for i, mid in enumerate(MASK_MAP)}
 

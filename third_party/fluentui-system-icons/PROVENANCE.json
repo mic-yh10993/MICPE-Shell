@@ -5608,6 +5608,72 @@
       "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
     },
     {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_20_filled.svg",
+      "source_sha256": "6714c17d61f5aad9f4fb8187be780837bb0b3cfc4ed740da24aaf6fd3a1d95f1",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_20_regular.svg",
+      "source_sha256": "e29f64cc7f913418505e3cfce061076440dbce1db20ed8424e197388e28adc98",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_24_filled.svg",
+      "source_sha256": "73d92b9bdb36b42c4e9f5e4df44a546086a8aeab238e7033c9bc7e88dc1503cf",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_24_regular.svg",
+      "source_sha256": "370bb663ee39f2c327c1f615b1d2a5725803c5372867159a3f90067732265083",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_28_filled.svg",
+      "source_sha256": "90f73f33cff0de60525f4682a76b8a6b3374a73673799444a619a2b83debd386",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.power",
+      "also_micpe_ids": [],
+      "fluent_name": "Power",
+      "source_path": "assets/Power/SVG/ic_fluent_power_28_regular.svg",
+      "source_sha256": "dce40aa39eb88f6a254d7ed50f1f0915f9d9a79571a983ff77b813f52e05babe",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
       "micpe_id": "icon.rename",
       "also_micpe_ids": [],
       "fluent_name": "Rename",

@@ -56,6 +56,22 @@ void MicpeSeedFirstRun();
 // icon is hidden (the view caches namespace icons at creation).
 void MicpeSeedBuiltinIcons();
 
+// v0.7.4: shared system-known icon for the two MICPE surfaces whose
+// own executables carry no meaningful system identity: name is
+// TEXT("explorer") (File Explorer: Folder/Directory DefaultIcon,
+// then the This PC shell icon, then imageres.dll,-3) or
+// TEXT("settings") (Settings: Control Panel CLSID DefaultIcon,
+// then its shell icon, then imageres.dll,-27 / control.exe,0).
+// Registry values pointing at the core exe itself (our seeded
+// built-in overrides) are skipped, and every candidate must draw
+// real pixels (generic placeholders rejected). Returns an owned
+// HICON at `size` px (caller DestroyIcon) or NULL when no usable
+// system icon exists, in which case the caller applies its own
+// built-in fallback. Each call logs one
+// "icon known:<name>:<size> source=registry|system|none detail=..."
+// line to %TEMP%\micpe-open.log.
+HICON MicpeSystemKnownIcon(LPCTSTR name, int size);
+
 // Best-effort Ctrl+Alt+Del capture via a WH_KEYBOARD_LL hook that opens the
 // task manager. This is NOT a real SAS (Secure Attention Sequence):
 // Winlogon handles the SAS below this layer, so the hook only fires when

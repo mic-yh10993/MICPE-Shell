@@ -1161,6 +1161,45 @@ static HICON MicpeMakeTaskIcon(HICON src, bool &owned)
 static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
 {
     owned = false;
+    // v0.7.4: pinned Settings / File Explorer icons come from the
+    // shared system-known icon (their own exe icons are generic),
+    // validated through MicpeMakeTaskIcon like every other task
+    // icon. Only a validated copy (owned) is used; otherwise the
+    // ExtractIconEx chain below still runs. Running task buttons
+    // keep their WM_GETICON path and are not affected.
+    if (!exePath.empty() && !MicpeIconForceFallback()) {
+        size_t slash = exePath.rfind(TEXT('\\'));
+        size_t fslash = exePath.rfind(TEXT('/'));
+        if (fslash != String::npos && (slash == String::npos || fslash > slash))
+            slash = fslash;
+        String fileName = slash == String::npos ? exePath : exePath.substr(slash + 1);
+        LPCTSTR knownName = NULL;
+        if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0) {
+            knownName = TEXT("settings");
+        } else if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
+                   MicpeLowerPath(exePath) == MicpeLowerPath(MicpeSelfExePath())) {
+            knownName = TEXT("explorer");
+        } else {
+            String selfPath = MicpeSelfExePath();
+            size_t selfSlash = selfPath.rfind(TEXT('\\'));
+            String selfName = selfSlash == String::npos ? selfPath
+                                                        : selfPath.substr(selfSlash + 1);
+            if (!selfName.empty() && _tcsicmp(fileName.c_str(), selfName.c_str()) == 0)
+                knownName = TEXT("explorer");
+        }
+        if (knownName) {
+            HICON known = MicpeSystemKnownIcon(knownName, MicpeTaskIconSize());
+            if (known) {
+                HICON out = MicpeMakeTaskIcon(known, owned);
+                DestroyIcon(known);
+                if (owned)
+                    return out;
+                // Validation fell back to the shared built-in icon:
+                // keep going so the exe's own icon chain gets its
+                // chance before the built-in is used.
+            }
+        }
+    }
     if (!exePath.empty()) {
         HICON largeIcon = NULL, smallIcon = NULL;
         UINT got = ExtractIconEx(exePath.c_str(), 0, &largeIcon, &smallIcon, 1);

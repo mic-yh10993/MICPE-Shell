@@ -22,8 +22,10 @@
 //                 the taskbar top edge; x centred on the work area when
 //                 JS_TASKBAR.alignment=center, else workArea.left+12
 //   search box    (24, 24, 592, 32)
-//   home header   y=72 h=28; "新建分区" button w=112 left of the
-//                 "全部应用 >" button w=112 at the right edge
+//   home header   y=72 h=28; "全部应用 >" button w=112 at the
+//                 right edge (sections are created from the
+//                 right-click menus on section titles and on the
+//                 blank section area, not from a header button)
 //   sections      scroll area top y=104 to footer-12; per section a
 //                 title row h=28 (name left, rename pencil 28x28 at
 //                 the right edge), then a 6-column grid, cell 98x88,
@@ -42,12 +44,15 @@
 #include "win11startmenu.h"
 #include "win11menu.h"
 #include "micpe_components.h"
+#include "power_mask.h"
 #include "../resource.h"
+#pragma comment(lib, "msimg32.lib") // AlphaBlend (power glyph mask)
 #include <shlobj.h>
 #include <vector>
 #include <string>
 #include <algorithm>
 #include <time.h>
+#include <math.h>
 
 #define MICPE_STARTMENU_CLASS TEXT("MicpeStartMenu")
 
@@ -465,8 +470,79 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
     return icon ? icon : BuiltinAppIcon(size);
 }
 
+// v0.7.4: entries whose target is the Settings component or File
+// Explorer (MICPE-Explorer.exe, or the core exe itself — the
+// 文件资源管理器 seed target) take the shared system-known icon
+// ahead of the generic chain; their own exe icons are generic.
+// The target comes from IShellLink::GetPath for .lnk entries
+// (ResolveLinkTargetPath) or from the PIDL path for namespace
+// entries. Returns TEXT("settings") / TEXT("explorer") or NULL.
+LPCTSTR KnownIconNameForEntry(const SmEntry &entry)
+{
+    String target;
+    if (!entry.linkPath.empty()) {
+        target = ResolveLinkTargetPath(entry.linkPath.c_str());
+    } else if (entry.pidl) {
+        TCHAR buf[MAX_PATH] = TEXT("");
+        if (SHGetPathFromIDList(entry.pidl, buf) && buf[0])
+            target = buf;
+    }
+    if (target.empty())
+        return NULL;
+    size_t slash = target.rfind(TEXT('\\'));
+    size_t fslash = target.rfind(TEXT('/'));
+    if (fslash != String::npos && (slash == String::npos || fslash > slash))
+        slash = fslash;
+    String fileName = slash == String::npos ? target : target.substr(slash + 1);
+    if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0)
+        return TEXT("settings");
+    TCHAR selfPath[MAX_PATH] = TEXT("");
+    GetModuleFileName(NULL, selfPath, MAX_PATH);
+    if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
+        (selfPath[0] && _tcsicmp(target.c_str(), selfPath) == 0))
+        return TEXT("explorer");
+    LPCTSTR selfName = _tcsrchr(selfPath, TEXT('\\'));
+    selfName = selfName ? selfName + 1 : selfPath;
+    if (selfName[0] && _tcsicmp(fileName.c_str(), selfName) == 0)
+        return TEXT("explorer");
+    return NULL;
+}
+
+// Settings-page entries share one icon: the system-known Settings
+// icon, falling back to the built-in gear (IDI_CONFIG, resource
+// 139) and then to the generic built-in app icon. The returned
+// prototype is copied per entry by the caller.
+HICON LoadSettingsPrototypeIcon(int size)
+{
+    HICON icon = NULL;
+    if (!IconForceFallback())
+        icon = MicpeSystemKnownIcon(TEXT("settings"), size);
+    if (icon) {
+        SmLog(TEXT("icon startmenu:settings source=system"));
+        return icon;
+    }
+    SmLog(TEXT("icon startmenu:settings source=builtin"));
+    icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_CONFIG),
+                            IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    return icon ? icon : BuiltinAppIcon(size);
+}
+
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
 {
+    // v0.7.4: system-known icon first for Settings / File Explorer
+    // targets; the existing SHGetFileInfo -> built-in chain below
+    // stays as the fallback when no system icon is usable.
+    if (!IconForceFallback()) {
+        LPCTSTR knownName = KnownIconNameForEntry(entry);
+        if (knownName) {
+            HICON known = MicpeSystemKnownIcon(knownName, size);
+            if (known) {
+                SmLog(TEXT("icon startmenu:%s source=system-known"),
+                      entry.name.c_str());
+                return known;
+            }
+        }
+    }
     SHFILEINFO sfi = {0};
     UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
     DWORD_PTR ok = 0;
@@ -483,10 +559,13 @@ HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
     int docIdx = -1, appIdx = -1;
     GenericIconIndexes(docIdx, appIdx);
     bool generic = (docIdx >= 0 && sfi.iIcon == docIdx) || (appIdx >= 0 && sfi.iIcon == appIdx);
-    if (ok && sfi.hIcon && !generic && IconHasVisiblePixels(sfi.hIcon))
+    if (ok && sfi.hIcon && !generic && IconHasVisiblePixels(sfi.hIcon)) {
+        SmLog(TEXT("icon startmenu:%s source=system"), entry.name.c_str());
         return sfi.hIcon;
+    }
     if (sfi.hIcon)
         DestroyIcon(sfi.hIcon);
+    SmLog(TEXT("icon startmenu:%s source=builtin"), entry.name.c_str());
     return BuiltinIconForEntry(entry, size);
 }
 
@@ -1147,15 +1226,6 @@ RECT BackButtonRect(const SmState *s)
     return r;
 }
 
-// Home header: the new-section button sits left of the all-apps
-// button, same size, so the pair reads as one header control group.
-RECT NewSectionButtonRect(const SmState *s)
-{
-    RECT r = {s->winW - SX(SM_PAD) - SX(112) - SX(8) - SX(112), SY(SM_HEADER_Y),
-              s->winW - SX(SM_PAD) - SX(112) - SX(8), SY(SM_HEADER_Y + SM_HEADER_H)};
-    return r;
-}
-
 RECT PowerButtonRect(const SmState *s)
 {
     int cy = FooterTop(s) + SY(SM_FOOTER_H) / 2;
@@ -1292,36 +1362,128 @@ void DrawSearchGlyph(HDC dc, RECT r, COLORREF color)
     DeleteObject(pen);
 }
 
-void DrawPowerGlyph(HDC dc, RECT r, COLORREF color)
+// v0.7.4: the power glyph is the Fluent Power mask (power_mask.h,
+// generated by the Rust line: MicpePowerMask tiers 20/24/32,
+// row-major coverage alpha, selected via MicpePowerMaskForSize),
+// tinted with the theme text colour as a premultiplied DIB and
+// AlphaBlended. The tinted bitmap is cached per (colour, mask
+// size); the tier follows the glyph size (24/32 at normal DPI).
+// Any mask failure falls back to a GDI arc: a Polyline-approximated
+// circle with a top gap plus the vertical stem, round end caps.
+bool DrawPowerGlyphMask(HDC dc, RECT r, COLORREF color, int glyph)
+{
+    if (glyph <= 0)
+        return false;
+    const MicpePowerMask *maskPtr = MicpePowerMaskForSize(glyph);
+    if (!maskPtr || maskPtr->size <= 0 || !maskPtr->alpha ||
+        maskPtr->length < maskPtr->size * maskPtr->size)
+        return false;
+    const MicpePowerMask &mask = *maskPtr;
+    static HBITMAP cachedBmp = NULL;
+    static COLORREF cachedColor = CLR_INVALID;
+    static int cachedSize = 0;
+    static const unsigned char *cachedAlpha = NULL;
+    if (!cachedBmp || cachedColor != color || cachedSize != mask.size ||
+        cachedAlpha != mask.alpha) {
+        BITMAPINFO bmi;
+        ZeroMemory(&bmi, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = mask.size;
+        bmi.bmiHeader.biHeight = -mask.size;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void *bits = NULL;
+        HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (!bmp || !bits) {
+            if (bmp)
+                DeleteObject(bmp);
+            return false;
+        }
+        DWORD *px = (DWORD *)bits;
+        int cr = GetRValue(color), cg = GetGValue(color), cb = GetBValue(color);
+        for (int i = 0; i < mask.size * mask.size; ++i) {
+            int a = mask.alpha[i];
+            px[i] = ((DWORD)a << 24) | ((DWORD)(cr * a / 255) << 16) |
+                    ((DWORD)(cg * a / 255) << 8) | (DWORD)(cb * a / 255);
+        }
+        if (cachedBmp)
+            DeleteObject(cachedBmp);
+        cachedBmp = bmp;
+        cachedColor = color;
+        cachedSize = mask.size;
+        cachedAlpha = mask.alpha;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem)
+        return false;
+    HGDIOBJ oldBmp = SelectObject(mem, cachedBmp);
+    int x = r.left + ((r.right - r.left) - glyph) / 2;
+    int y = r.top + ((r.bottom - r.top) - glyph) / 2;
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BOOL ok = AlphaBlend(dc, x, y, glyph, glyph, mem, 0, 0,
+                         mask.size, mask.size, bf);
+    SelectObject(mem, oldBmp);
+    DeleteDC(mem);
+    return ok != FALSE;
+}
+
+void DrawPowerGlyphArc(HDC dc, RECT r, COLORREF color)
 {
     int d = (r.bottom - r.top) * 3 / 5;
     int cx = r.left + (r.right - r.left) / 2;
     int cy = r.top + (r.bottom - r.top) / 2 + d / 8;
-    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
+    int rad = d / 2;
+    if (rad < 2)
+        rad = 2;
+    LOGBRUSH lb;
+    lb.lbStyle = BS_SOLID;
+    lb.lbColor = color;
+    lb.lbHatch = 0;
+    HPEN pen = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND,
+                            (DWORD)max(2, SX(2)), &lb, 0, NULL);
+    if (!pen)
+        pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
     HGDIOBJ oldPen = SelectObject(dc, pen);
     HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Arc(dc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2,
-        cx - d / 3, cy - d / 3, cx + d / 3, cy - d / 3);
-    MoveToEx(dc, cx, cy - d / 2 - d / 6, NULL);
-    LineTo(dc, cx, cy);
+    // Arc from the upper right (-50 deg) clockwise through right,
+    // bottom and left to the upper left (230 deg): the gap stays
+    // centred on top, where the stem sits. Screen y grows
+    // downward, so positive angles run clockwise.
+    const int kSteps = 48;
+    POINT pts[kSteps + 1];
+    const double kPi = 3.14159265358979323846;
+    for (int i = 0; i <= kSteps; ++i) {
+        double deg = -50.0 + 280.0 * (double)i / (double)kSteps;
+        double radA = deg * kPi / 180.0;
+        pts[i].x = cx + (LONG)(rad * cos(radA) + (cos(radA) >= 0 ? 0.5 : -0.5));
+        pts[i].y = cy + (LONG)(rad * sin(radA) + (sin(radA) >= 0 ? 0.5 : -0.5));
+    }
+    Polyline(dc, pts, kSteps + 1);
+    MoveToEx(dc, cx, cy - rad - max(2, rad / 4), NULL);
+    LineTo(dc, cx, cy - rad / 10);
     SelectObject(dc, oldBrush);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
 }
 
-void DrawPlusGlyph(HDC dc, RECT r, COLORREF color)
+void DrawPowerGlyph(HDC dc, RECT r, COLORREF color)
 {
-    int cx = r.left + (r.right - r.left) / 2;
-    int cy = r.top + (r.bottom - r.top) / 2;
-    int arm = (r.bottom - r.top) / 4;
-    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    MoveToEx(dc, cx - arm, cy, NULL);
-    LineTo(dc, cx + arm, cy);
-    MoveToEx(dc, cx, cy - arm, NULL);
-    LineTo(dc, cx, cy + arm);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+    int glyph = (r.bottom - r.top) * 3 / 5;
+    static bool loggedMask = false;
+    static bool loggedArc = false;
+    if (DrawPowerGlyphMask(dc, r, color, glyph)) {
+        if (!loggedMask) {
+            loggedMask = true;
+            SmLog(TEXT("power glyph=fluent-mask"));
+        }
+        return;
+    }
+    DrawPowerGlyphArc(dc, r, color);
+    if (!loggedArc) {
+        loggedArc = true;
+        SmLog(TEXT("power glyph=gdi-arc"));
+    }
 }
 
 // Rename pencil: a diagonal pencil body with a tip, drawn as lines
@@ -1420,18 +1582,12 @@ void DrawHome(HDC dc, SmState *s)
 {
     const SmTheme &t = s->theme;
     SetBkMode(dc, TRANSPARENT);
-    // header row: new-section button + all-apps button. Section
-    // titles below carry the pinned-area labels, so the header row
-    // itself has no left text.
-    RECT newBtn = NewSectionButtonRect(s);
-    if (s->hoverFooter == 4)
-        FillRoundRect(dc, newBtn, SX(6), t.hover);
-    RECT plusRect = {newBtn.left + SX(10), newBtn.top, newBtn.left + SX(30), newBtn.bottom};
-    DrawPlusGlyph(dc, plusRect, t.text);
+    // header row: the all-apps button only. Sections are created
+    // from the right-click menus (section title / blank section
+    // area); section titles below carry the pinned-area labels, so
+    // the header row itself has no left text.
     SelectObject(dc, s->fontBody);
     SetTextColor(dc, t.text);
-    RECT newText = {newBtn.left + SX(30), newBtn.top, newBtn.right - SX(6), newBtn.bottom};
-    DrawText(dc, TEXT("新建分区"), -1, &newText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT allBtn = AllAppsButtonRect(s);
     if (s->hoverFooter == 2)
         FillRoundRect(dc, allBtn, SX(6), t.hover);
@@ -1934,13 +2090,30 @@ int HitSearch(SmState *s, POINT pt)
     return idx >= 0 && idx < (int)s->searchHits.size() ? idx : -1;
 }
 
-// 1 power, 2 all-apps button, 3 back button, 4 new-section, -1 none
+// 1 power, 2 all-apps button, 3 back button, -1 none
 int HitFooter(SmState *s, POINT pt)
 {
     if (PtIn(PowerButtonRect(s), pt)) return 1;
     if (s->page == PAGE_HOME && PtIn(AllAppsButtonRect(s), pt)) return 2;
-    if (s->page == PAGE_HOME && PtIn(NewSectionButtonRect(s), pt)) return 4;
     if (s->page == PAGE_ALL && PtIn(BackButtonRect(s), pt)) return 3;
+    return -1;
+}
+
+// Section block under the pointer (title + content + trailing
+// gap, the same contiguous blocks hit testing and drop targeting
+// walk). -1 when the point is outside every block (including
+// outside the sections scroll area).
+int HitSectionBlock(SmState *s, POINT pt)
+{
+    RECT area = SectionsAreaRect(s);
+    if (!PtIn(area, pt))
+        return -1;
+    int contentY = pt.y - area.top + s->scrollPinned;
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        int top = SectionBlockTop(s, (int)sec);
+        if (contentY >= top && contentY < top + SectionBlockH(s, (int)sec))
+            return (int)sec;
+    }
     return -1;
 }
 
@@ -2557,10 +2730,13 @@ void ShowEntryMenu(SmState *s, int code, POINT screenPt)
 }
 
 // Section-title menu: rename / new section / delete section.
+// Also serves blank space inside a section block (non-cell,
+// non-title), where the same three verbs apply to that section.
 void ShowSectionMenu(SmState *s, int sec, POINT screenPt)
 {
     if (sec < 0 || sec >= (int)s->sections.size())
         return;
+    SmLog(TEXT("section-menu sec=%d"), sec);
     HMENU menu = CreatePopupMenu();
     if (!menu)
         return;
@@ -2583,6 +2759,30 @@ void ShowSectionMenu(SmState *s, int sec, POINT screenPt)
         DeleteSection(s, sec);
         if (IsWindowVisible(s->hwnd))
             SetForegroundWindow(s->hwnd);
+    } else if (IsWindowVisible(s->hwnd) && s->editSec < 0) {
+        SetForegroundWindow(s->hwnd);
+    }
+}
+
+// Blank section-area menu (outside every section block): the only
+// verb that applies there is creating a section, which goes
+// straight into the inline rename edit. `sec` is the block the
+// caller hit, or -1 outside all blocks (the only current caller).
+void ShowSectionAreaMenu(SmState *s, int sec, POINT screenPt)
+{
+    SmLog(TEXT("section-area-menu sec=%d"), sec);
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+    AppendMenu(menu, MF_STRING, SM_ID_SEC_ADD, TEXT("新建分区"));
+    s->menuOpen = true;
+    UINT id = MicpeTrackWin11Menu(menu, screenPt.x, screenPt.y, s->hwnd,
+                                  ResolveOwnIfs, NULL, 0);
+    s->menuOpen = false;
+    s->menuCloseTick = GetTickCount();
+    DestroyMenu(menu);
+    if (id == SM_ID_SEC_ADD) {
+        AddSection(s, true);
     } else if (IsWindowVisible(s->hwnd) && s->editSec < 0) {
         SetForegroundWindow(s->hwnd);
     }
@@ -2691,9 +2891,25 @@ void ReloadData(SmState *s)
     s->entries = EnumerateEntries();
     s->settings.clear();
     AddSettingsEntries(s->settings);
-    for (size_t i = 0; i < s->settings.size(); ++i) {
-        s->settings[i].icon32 = BuiltinAppIcon(DPI_SX(SM_PIN_ICON));
-        s->settings[i].icon24 = BuiltinAppIcon(DPI_SX(SM_ALL_ICON));
+    // v0.7.4: settings entries carry the system-known Settings
+    // icon (built-in gear IDI_CONFIG only as fallback). One
+    // prototype per size is loaded and copied per entry, since
+    // every entry owns its icons (FreeEntryIcons destroys them).
+    {
+        int sz32 = DPI_SX(SM_PIN_ICON);
+        int sz24 = DPI_SX(SM_ALL_ICON);
+        HICON proto32 = LoadSettingsPrototypeIcon(sz32);
+        HICON proto24 = LoadSettingsPrototypeIcon(sz24);
+        for (size_t i = 0; i < s->settings.size(); ++i) {
+            HICON copy32 = proto32 ? (HICON)CopyImage(proto32, IMAGE_ICON, sz32, sz32, 0) : NULL;
+            s->settings[i].icon32 = copy32 ? copy32 : BuiltinAppIcon(sz32);
+            HICON copy24 = proto24 ? (HICON)CopyImage(proto24, IMAGE_ICON, sz24, sz24, 0) : NULL;
+            s->settings[i].icon24 = copy24 ? copy24 : BuiltinAppIcon(sz24);
+        }
+        if (proto32)
+            DestroyIcon(proto32);
+        if (proto24)
+            DestroyIcon(proto24);
     }
     RebuildDerived(s);
     s->scrollPinned = 0;
@@ -3257,7 +3473,7 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         int ha = s->page == PAGE_ALL ? HitAll(s, pt) : -1;
         int hs = s->page == PAGE_SEARCH ? HitSearch(s, pt) : -1;
         int hf = HitFooter(s, pt);
-        bool hand = hf == 1 || hf == 2 || hf == 3 || hf == 4 || hedit >= 0 || htitle >= 0;
+        bool hand = hf == 1 || hf == 2 || hf == 3 || hedit >= 0 || htitle >= 0;
         SetCursor(LoadCursor(NULL, hand ? IDC_HAND : IDC_ARROW));
         if (hsec != s->hoverSec || hpos != s->hoverPos ||
             htitle != s->hoverTitleSec || hedit != s->hoverEditSec ||
@@ -3311,10 +3527,6 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             s->selAll = FirstAppRow(s);
             s->scrollAll = 0;
             InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
-        }
-        if (hf == 4) {
-            AddSection(s, true);
             return 0;
         }
         if (hf == 3) {
@@ -3432,6 +3644,21 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int htitle = HitSectionTitle(s, pt);
             if (htitle >= 0) {
                 ShowSectionMenu(s, htitle, screenPt);
+                return 0;
+            }
+            // v0.7.4: blank space inside a section block (empty
+            // hint row, grid gaps, trailing gap) gets that
+            // section's menu; blank space in the sections area
+            // outside every block gets the area menu whose only
+            // verb is 新建分区. This replaces the removed header
+            // new-section button.
+            int hblock = HitSectionBlock(s, pt);
+            if (hblock >= 0) {
+                ShowSectionMenu(s, hblock, screenPt);
+                return 0;
+            }
+            if (PtIn(SectionsAreaRect(s), pt)) {
+                ShowSectionAreaMenu(s, -1, screenPt);
                 return 0;
             }
         } else if (s->page == PAGE_ALL) {

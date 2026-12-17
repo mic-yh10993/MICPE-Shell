@@ -506,6 +506,11 @@ try {
   $keptCount = ([regex]::Matches($seedLog, 'icon-seed .* system-kept')).Count
   Log "seed system-kept lines: $keptCount"
   Assert ($keptCount -ge 10) 'seed: mainstream items keep system icons'
+  # v0.7.4: the Settings and Explorer seeded shortcuts take the
+  # system known icon (registry Folder / control-panel CLSID route),
+  # not the target exe's embedded icon.
+  Assert ($seedLog -match 'seed-shortcut [^\r\n]*设置\.lnk icon=system-known') 'seed: Settings shortcut uses system icon (log)'
+  Assert ($seedLog -match 'seed-shortcut [^\r\n]*文件资源管理器\.lnk icon=system-known') 'seed: Explorer shortcut uses system icon (log)'
   # v0.7.3: Recycle Bin hidden from the desktop (PE does not need
   # it there; Explorer still shows it). Both HideDesktopIcons
   # panels must carry the value.
@@ -1284,6 +1289,9 @@ public static class U32C {
   # source (Documents/Pictures/Music/Videos are builtin here by
   # design: the seed sabotage above forced built-in gap-fill).
   Assert ($logNow -match 'icon known:(drive|recycle|thispc|desktop|downloads):\d+ source=(registry|system)') 'nav place icons resolve from system chain (log)'
+  # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
+  # caption) is the system Explorer icon, not the generic app icon.
+  Assert ($logNow -match 'icon known:explorer:\d+ source=(registry|system)') 'explorer window icon resolves from system chain (log)'
   Assert ($logNow -match 'icon file:[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(builtin|glyph)') 'unknown type icon fell back to built-in (log)'
   $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
   $redPx = 0
@@ -1383,6 +1391,10 @@ public static class U32C {
   Assert ($stWin -ne [IntPtr]::Zero) 'settings opens'
   Start-Sleep -Seconds 1
   CaptureWindow $stWin 'settings.png'
+  # v0.7.4: the Settings window icon (taskbar button, Alt-Tab,
+  # self-drawn caption via WM_GETICON) is the system Settings icon.
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -match 'icon known:settings:\d+ source=(registry|system)') 'settings window icon resolves from system chain (log)'
   # v0.5.1: hover the close button — the capture must show the painted
   # Win11 red hover, not a classic themed button drawn over it
   $stRect = New-Object U32+RECT
@@ -1622,12 +1634,19 @@ public static class U32D {
   Start-Sleep -Milliseconds 600
   CaptureScreen 'startmenu-sections.png'
   Assert (WaitLogMatch 'shown entries=\d+ sections=1 pinned=[1-9]' 6) 'section model active (shown log)'
+  # v0.7.4: Settings and Explorer entries in the start menu carry
+  # system icons (settings-page entries and the Explorer shortcut
+  # resolve through the system known-icon chain, logged per entry).
+  Assert (WaitLogMatch 'icon startmenu:settings source=system' 6) 'start menu Settings icon is system icon (log)'
+  Assert (WaitLogMatch 'icon startmenu:文件资源管理器 source=system-known' 6) 'start menu Explorer icon is system icon (log)'
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
   Log "section0 title pixels=$titlePx"
   Assert ($titlePx -gt 30) 'section title row renders'
+  # v0.7.4: no new-section button on the header row any more; the
+  # old button band (x384..496, y72..100) must be empty header bg.
   $addPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](384 * $scale)) ($smRect.Top + [int](72 * $scale)) ($smRect.Left + [int](496 * $scale)) ($smRect.Top + [int](100 * $scale))
-  Log "new-section button pixels=$addPx"
-  Assert ($addPx -gt 30) 'new-section button renders'
+  Log "old new-section button band pixels=$addPx"
+  Assert ($addPx -lt 5) 'no new-section button on header row'
   $themes = ReadThemes
   Assert ($themes.JS_STARTMENU.sections[0].name -eq '固定') 'default section named 固定 (themes file)'
   $flat = @($themes.JS_STARTMENU.sections | ForEach-Object { $_.apps }) -join ','
@@ -1638,8 +1657,58 @@ public static class U32D {
   Log "footer gear-zone pixels=$gearPx power-zone pixels=$powerPx"
   Assert ($gearPx -lt 5) 'no settings button beside power button'
   Assert ($powerPx -gt 20) 'power button renders'
-  # new section
-  SmClick 440 86
+  # v0.7.4: the power glyph is the built-in Fluent Power mask, not
+  # a font glyph: the log names the mask route, and the pixels form
+  # a stem + arc (a tofu box would light the glyph-box corners and
+  # edges instead). Glyph box: x584..608, y Bottom-44..Bottom-20.
+  Assert (WaitLogMatch 'power glyph=fluent-mask' 6) 'power glyph drawn from Fluent mask (log)'
+  $smShot = Join-Path $shots 'startmenu-sections.png'
+  $stemPx = NonBgPixels $smShot ($smRect.Left + [int](594 * $scale)) ($smRect.Bottom - [int](44 * $scale)) ($smRect.Left + [int](598 * $scale)) ($smRect.Bottom - [int](34 * $scale))
+  $arcLPx = NonBgPixels $smShot ($smRect.Left + [int](586 * $scale)) ($smRect.Bottom - [int](36 * $scale)) ($smRect.Left + [int](592 * $scale)) ($smRect.Bottom - [int](24 * $scale))
+  $arcRPx = NonBgPixels $smShot ($smRect.Left + [int](600 * $scale)) ($smRect.Bottom - [int](36 * $scale)) ($smRect.Left + [int](606 * $scale)) ($smRect.Bottom - [int](24 * $scale))
+  $cornerPx = 0
+  foreach ($c in @(@(584, 44), @(604, 44), @(584, 24), @(604, 24))) {
+    $cornerPx += NonBgPixels $smShot ($smRect.Left + [int]($c[0] * $scale)) ($smRect.Bottom - [int]($c[1] * $scale)) ($smRect.Left + [int](($c[0] + 4) * $scale)) ($smRect.Bottom - [int](($c[1] - 4) * $scale))
+  }
+  Log "power glyph stem=$stemPx arcL=$arcLPx arcR=$arcRPx corners=$cornerPx"
+  Assert ($stemPx -gt 2 -and $arcLPx -gt 2 -and $arcRPx -gt 2) 'power glyph has stem and arc pixels'
+  Assert ($cornerPx -lt 4) 'power glyph is not a square box (corners empty)'
+  # new section via the blank-area context menu (v0.7.4): right-click
+  # the empty area below the last section, pick 新建分区 (menu row 0).
+  function OpenSectionAreaMenu($cx, $cy) {
+    $p = SmPt $cx $cy
+    [U32]::RightClickAt($p.x, $p.y)
+    $deadline = (Get-Date).AddSeconds(4)
+    while ((Get-Date) -lt $deadline) {
+      $m = [U32]::FindByClass('MicpeContextMenu')
+      if ($m -ne [IntPtr]::Zero) { return $m }
+      Start-Sleep -Milliseconds 300
+    }
+    $lp = [IntPtr](([int]($cy * $scale) -shl 16) -bor ([int]($cx * $scale) -band 0xFFFF))
+    [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONDOWN
+    $deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $deadline) {
+      $m = [U32]::FindByClass('MicpeContextMenu')
+      if ($m -ne [IntPtr]::Zero) { return $m }
+      Start-Sleep -Milliseconds 300
+    }
+    CaptureScreen 'startmenu-area-ctx-fail.png'
+    if (Test-Path $openLog) { Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
+    return [IntPtr]::Zero
+  }
+  $secCount0 = @($themes.JS_STARTMENU.sections).Count
+  $lastTop = SectionTopY $themes ($secCount0 - 1)
+  $cellsLast = (RenderedApps $themes ($secCount0 - 1)).Count
+  $lastContent = if ($cellsLast -eq 0) { 48 } else { [Math]::Ceiling($cellsLast / 6) * 88 }
+  $blankY = $lastTop + 28 + $lastContent + 40
+  Log "blank-area right-click at y=$blankY (lastTop=$lastTop cells=$cellsLast)"
+  $areaMenu = OpenSectionAreaMenu 320 $blankY
+  Assert ($areaMenu -ne [IntPtr]::Zero) 'blank-area context menu opens'
+  Assert (WaitLogMatch 'section-area-menu sec=-1' 6) 'blank-area menu logged (log)'
+  CaptureScreen 'startmenu-area-menu.png'
+  $areaRect = New-Object U32+RECT
+  [U32]::GetWindowRect($areaMenu, [ref]$areaRect) | Out-Null
+  [U32]::ClickAt($areaRect.Left + [int](80 * $scale), $areaRect.Top + [int](16 * $scale))  # 新建分区 row 0
   Assert (WaitLogMatch 'section-add name=新分区 index=1' 6) 'new section added (log)'
   Assert (WaitLogMatch 'sections save count=2 .*file=ok' 6) 'sections persisted (log)'
   Start-Sleep -Milliseconds 600
@@ -1680,6 +1749,18 @@ public static class U32D {
   Assert (WaitLogMatch 'section-rename cancel index=0' 6) 'rename cancelled by Esc (log)'
   $themes = ReadThemes
   Assert ($themes.JS_STARTMENU.sections[0].name -eq '固定') 'cancelled rename keeps old name'
+  # v0.7.4: the section-title context menu carries 新建分区 next to
+  # rename/delete; open it, verify, and dismiss without side effects.
+  $titleMenu = OpenSectionAreaMenu 100 118
+  Assert ($titleMenu -ne [IntPtr]::Zero) 'section title context menu opens'
+  Assert (WaitLogMatch 'section-menu sec=0' 6) 'section title menu logged (log)'
+  CaptureScreen 'startmenu-section-menu.png'
+  SmClick 100 86  # click empty header area: dismisses the menu only
+  Start-Sleep -Milliseconds 600
+  Assert ([U32]::FindByClass('MicpeContextMenu') -eq [IntPtr]::Zero) 'section title menu dismissed'
+  Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -ne [IntPtr]::Zero) 'start menu stays open after menu dismiss'
+  $themes = ReadThemes
+  Assert (@($themes.JS_STARTMENU.sections).Count -eq 2) 'title menu alone adds no section'
   # drag reorder inside section0: first cell to position 2
   $firstApp = (RenderedApps $themes 0)[0]
   $p0 = SmPt 73 176; $p1 = SmPt 320 176
@@ -1893,6 +1974,14 @@ public static class U32D {
   $smLum = AvgLum (Join-Path $shots 'startmenu-dark.png') ($smRect.Left + 60) ($smRect.Top + 80) ($smRect.Left + 300) ($smRect.Top + 200)
   Log "dark start menu luminance=$smLum"
   Assert ($smLum -lt 90) 'dark theme applies to start menu'
+  # v0.7.4: the Fluent power glyph stays legible (stem + arc, no
+  # box corners) in the dark theme too.
+  $dShot = Join-Path $shots 'startmenu-dark.png'
+  $dStem = NonBgPixels $dShot ($smRect.Left + [int](594 * $scale)) ($smRect.Bottom - [int](44 * $scale)) ($smRect.Left + [int](598 * $scale)) ($smRect.Bottom - [int](34 * $scale))
+  $dArcL = NonBgPixels $dShot ($smRect.Left + [int](586 * $scale)) ($smRect.Bottom - [int](36 * $scale)) ($smRect.Left + [int](592 * $scale)) ($smRect.Bottom - [int](24 * $scale))
+  $dArcR = NonBgPixels $dShot ($smRect.Left + [int](600 * $scale)) ($smRect.Bottom - [int](36 * $scale)) ($smRect.Left + [int](606 * $scale)) ($smRect.Bottom - [int](24 * $scale))
+  Log "dark power glyph stem=$dStem arcL=$dArcL arcR=$dArcR"
+  Assert ($dStem -gt 2 -and $dArcL -gt 2 -and $dArcR -gt 2) 'dark power glyph has stem and arc pixels'
   Esc
   Set-Content $jcfgPath $themeCfg -NoNewline
   [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

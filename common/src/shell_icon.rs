@@ -20,7 +20,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, Ellipse, GetObjectW, LineTo, MoveToEx, Polygon, Rectangle, SelectObject, BITMAP, BITMAPINFO, BI_RGB, DIB_RGB_COLORS, HBRUSH, HPEN, PS_SOLID},
     Storage::FileSystem::GetDriveTypeW,
     UI::Shell::*,
-    UI::WindowsAndMessaging::{CopyImage, CreateIconIndirect, DestroyIcon, DrawIconEx, GetIconInfo, PrivateExtractIconsW, DI_NORMAL, ICONINFO, IMAGE_ICON},
+    UI::WindowsAndMessaging::{CopyImage, CreateIconIndirect, DestroyIcon, DrawIconEx, GetIconInfo, PrivateExtractIconsW, SendMessageW, DI_NORMAL, ICONINFO, ICON_BIG, ICON_SMALL, IMAGE_ICON, WM_SETICON},
 };
 
 thread_local! {
@@ -693,7 +693,7 @@ fn taskmgr_native() -> Option<String> {
     (native_len != ours_len).then_some(native)
 }
 
-/// Fluent mask + tint for a `known`/`glyph_icon` name, when the 58-icon
+/// Fluent mask + tint for a `known`/`glyph_icon` name, when the 59-icon
 /// mask set has an equivalent (MIT artwork, provenance in
 /// `third_party/fluentui-system-icons/PROVENANCE.json`). `known` returns
 /// a bare HICON with no theme context, so tints are neutral: folder
@@ -919,6 +919,39 @@ pub unsafe fn known(name: &str, px: i32) -> isize {
 /// Where `known(name, px)`'s icon came from (resolves it if needed).
 pub fn known_source(name: &str, px: i32) -> IconSource {
     unsafe { known_with_source(name, px).1 }
+}
+
+/// Sets a top-level window's big (32px) and small (16px) icons from
+/// the named system icon chain (`known_with_source(name, 32/16)`, so
+/// the resolution is logged once per size as
+/// `icon known:<name>:<px> source=...` for CI). The taskbar and
+/// Alt-Tab read the big icon, the self-drawn caption reads the small
+/// one back through WM_GETICON, so both sizes are set.
+///
+/// Each cached icon is handed over as an owned `copy`: WM_SETICON
+/// keeps using the HICON for as long as it is the window's icon, and
+/// the copies are intentionally kept alive for the window's lifetime
+/// (our components each own one top-level window per process; the
+/// previous icon returned by WM_SETICON is a shared class icon or an
+/// earlier copy of ours and is not destroyed). A size whose icon
+/// cannot be resolved or copied is skipped, leaving the window's
+/// existing icon for that size untouched; nothing here panics.
+pub unsafe fn set_window_system_icon(hwnd: isize, name: &str) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let (big, _) = known_with_source(name, 32);
+        let big_owned = copy(big, 32);
+        if big_owned != 0 {
+            SendMessageW(hwnd as _, WM_SETICON, ICON_BIG as usize, big_owned);
+        }
+        let (small, _) = known_with_source(name, 16);
+        let small_owned = copy(small, 16);
+        if small_owned != 0 {
+            SendMessageW(hwnd as _, WM_SETICON, ICON_SMALL as usize, small_owned);
+        }
+    }
 }
 
 /// A known folder's own shell icon (Desktop, Downloads, ...), by its real path.
