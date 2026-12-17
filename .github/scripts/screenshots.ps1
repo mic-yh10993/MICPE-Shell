@@ -57,6 +57,29 @@ public static class U32 {
     mouse_event(0x0002, 0, 0, 0, IntPtr.Zero); // LEFTDOWN
     mouse_event(0x0004, 0, 0, 0, IntPtr.Zero); // LEFTUP
   }
+  // v0.7.3: right-click and stepped drag for the start-menu section gates
+  public static void RightClickAt(int x, int y) {
+    SetCursorPos(x, y);
+    mouse_event(0x0008, 0, 0, 0, IntPtr.Zero); // RIGHTDOWN
+    mouse_event(0x0010, 0, 0, 0, IntPtr.Zero); // RIGHTUP
+  }
+  public static void DragAt(int x0, int y0, int x1, int y1) {
+    SetCursorPos(x0, y0);
+    mouse_event(0x0002, 0, 0, 0, IntPtr.Zero); // LEFTDOWN
+    for (int i = 1; i <= 12; i++) {
+      SetCursorPos(x0 + (x1 - x0) * i / 12, y0 + (y1 - y0) * i / 12);
+      System.Threading.Thread.Sleep(45);
+    }
+    mouse_event(0x0004, 0, 0, 0, IntPtr.Zero); // LEFTUP
+  }
+  public static IntPtr[] FindVisibleChildrenByClass(IntPtr parent, string cls) {
+    var list = new System.Collections.Generic.List<IntPtr>();
+    EnumChildWindows(parent, (h, l) => {
+      if (ClassOf(h) == cls && IsWindowVisible(h)) list.Add(h);
+      return true;
+    }, IntPtr.Zero);
+    return list.ToArray();
+  }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
   public static IntPtr FindByClass(string cls) {
@@ -411,6 +434,19 @@ try {
     if (Test-Path $p) { Remove-Item $p -Recurse -Force; Log "removed $p (PE condition for This PC shortcut)" }
   }
   Assert (-not (Test-Path "HKLM:\$nsKey") -and -not (Test-Path "HKCU:\$nsKey")) 'PE condition: My Computer NameSpace registration removed'
+  # v0.7.3: icon seed probe scenarios. System icons win when usable;
+  # built-ins are seeded only where the system chain is broken. Set
+  # up both failure shapes before the core seeds:
+  #  - Documents: HKCU DefaultIcon points at a missing file
+  #    (probe must judge seeded-builtin, reason file-missing)
+  #  - Downloads: HKCU DefaultIcon is a stale v0.7.2-style override
+  #    to our own exe (probe must remove it and keep the system icon)
+  $docIconKey = 'HKCU:\Software\Classes\CLSID\{FDD39AD0-238F-46AF-9275-6C95439B08C1}\DefaultIcon'
+  $dlIconKey = 'HKCU:\Software\Classes\CLSID\{374DE290-123F-4565-9164-39C4925E467B}\DefaultIcon'
+  New-Item -Path $docIconKey -Force | Out-Null
+  Set-ItemProperty -Path $docIconKey -Name '(default)' -Value 'C:\nonexistent\micpe-missing.dll,0'
+  New-Item -Path $dlIconKey -Force | Out-Null
+  Set-ItemProperty -Path $dlIconKey -Name '(default)' -Value "$core,-314"
   $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
@@ -430,30 +466,48 @@ try {
   $tray = WaitWindow 'Shell_TrayWnd (core)' 40 { [U32]::FindByClassPid('Shell_TrayWnd', $corePid) }
   Assert ($progman -ne [IntPtr]::Zero) 'desktop Progman window exists'
   Assert ($tray -ne [IntPtr]::Zero) 'taskbar Shell_TrayWnd window exists'
-  # ---- v0.6.1: built-in Fluent DefaultIcon seeds (HKCU) ----
-  # lnkfile must point at the no-arrow shortcut icon (-310), known
-  # folders at their composite icons, recycle bin at empty/full pair.
+  # ---- v0.7.3: icon seeds are probe-driven (system first) ----
+  # On a complete Windows the probe keeps usable system icons and
+  # seeds built-ins only where the system chain is broken. The two
+  # pre-seeded failure shapes above must resolve as: Documents
+  # seeded-builtin (missing file), Downloads stale override removed
+  # and system-kept. Mainstream items (lnkfile, recycle bin) must
+  # log system-kept and keep their system DefaultIcon values.
   function DefaultIconVal($key, $name) {
     try {
       $p = Get-ItemProperty -Path "HKCU:\Software\Classes\$key\DefaultIcon" -Name $name -ErrorAction Stop
       return $p.$name
     } catch { return '' }
   }
-  $seedDeadline = (Get-Date).AddSeconds(15)
-  $lnkIcon = ''
-  while ((Get-Date) -lt $seedDeadline) {
-    $lnkIcon = DefaultIconVal 'lnkfile' '(default)'
-    if ($lnkIcon -match ',-310$') { break }
-    Start-Sleep -Milliseconds 500
+  function WaitLogMatch($pattern, $seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+      if ((Test-Path $openLog) -and ((Get-Content $openLog -Raw -Encoding UTF8) -match $pattern)) { return $true }
+      Start-Sleep -Milliseconds 400
+    }
+    return $false
   }
-  Log "lnkfile DefaultIcon: $lnkIcon"
-  Assert ($lnkIcon -match 'MICPE-Shell\.exe,-310$') 'seed: lnkfile uses no-arrow shortcut icon (-310)'
-  Assert ((DefaultIconVal 'Unknown' '(default)') -match ',-307$') 'seed: Unknown uses generic file icon (-307)'
-  Assert ((DefaultIconVal 'CLSID\{FDD39AD0-238F-46AF-9275-6C95439B08C1}' '(default)') -match ',-313$') 'seed: Documents uses composite folder icon (-313)'
-  Assert ((DefaultIconVal 'CLSID\{374DE290-123F-4565-9164-39C4925E467B}' '(default)') -match ',-314$') 'seed: Downloads uses composite folder icon (-314)'
-  Assert ((DefaultIconVal 'CLSID\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' '(default)') -match ',-318$') 'seed: Desktop uses composite folder icon (-318)'
-  Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'empty') -match ',-303$') 'seed: Recycle Bin empty icon (-303)'
-  Assert ((DefaultIconVal 'CLSID\{645FF040-5081-101B-9F08-00AA002F954E}' 'full') -match ',-312$') 'seed: Recycle Bin full icon (-312)'
+  Assert (WaitLogMatch 'icon-seed .* system-kept' 20) 'seed probe ran (system-kept lines in log)'
+  $seedLog = Get-Content $openLog -Raw -Encoding UTF8
+  Assert ($seedLog -match 'icon-seed CLSID\\\{FDD39AD0-238F-46AF-9275-6C95439B08C1\} seeded-builtin res=-313 reason=[^\r\n]*file-missing') 'seed: broken Documents icon seeded built-in (-313)'
+  Assert ((DefaultIconVal 'CLSID\{FDD39AD0-238F-46AF-9275-6C95439B08C1}' '(default)') -match 'MICPE-Shell\.exe,-313$') 'seed: Documents HKCU rewritten to built-in (-313)'
+  Assert ($seedLog -match 'icon-seed removed stale builtin override .*374DE290') 'seed: stale Downloads override removed (log)'
+  Assert ($seedLog -match 'icon-seed CLSID\\\{374DE290-123F-4565-9164-39C4925E467B\} system-kept') 'seed: Downloads keeps system icon (log)'
+  Assert ((DefaultIconVal 'CLSID\{374DE290-123F-4565-9164-39C4925E467B}' '(default)') -notmatch 'MICPE-Shell\.exe') 'seed: Downloads HKCU no longer points at our exe'
+  Assert ($seedLog -match 'icon-seed lnkfile system-kept') 'seed: lnkfile keeps system icon (log)'
+  Assert ((DefaultIconVal 'lnkfile' '(default)') -notmatch 'MICPE-Shell\.exe') 'seed: lnkfile HKCU not overridden to our exe'
+  Assert ($seedLog -match 'icon-seed .*645FF040.* system-kept') 'seed: Recycle Bin keeps system icon (log)'
+  $keptCount = ([regex]::Matches($seedLog, 'icon-seed .* system-kept')).Count
+  Log "seed system-kept lines: $keptCount"
+  Assert ($keptCount -ge 10) 'seed: mainstream items keep system icons'
+  # v0.7.3: Recycle Bin hidden from the desktop (PE does not need
+  # it there; Explorer still shows it). Both HideDesktopIcons
+  # panels must carry the value.
+  foreach ($panel in @('NewStartPanel','ClassicStartMenu')) {
+    $hv = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$panel" -Name '{645FF040-5081-101B-9F08-00AA002F954E}' -ErrorAction SilentlyContinue).'{645FF040-5081-101B-9F08-00AA002F954E}'
+    Log "HideDesktopIcons $panel recycle=$hv"
+    Assert ($hv -eq 1) "seed: Recycle Bin hidden on desktop ($panel)"
+  }
   # v0.7.2: the shortcut overlay icon (Shell Icons 29) must be the
   # built-in transparent icon in both hives the core seeds.
   $si29 = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons' -Name '29' -ErrorAction SilentlyContinue).'29'
@@ -493,28 +547,13 @@ public static class IconLoc {
     [IconLoc]::SHGetFileInfo($pidl, 0, [ref]$info, [uint32][System.Runtime.InteropServices.Marshal]::SizeOf($info), 0x1000 -bor 0x0008) | Out-Null
     Log "recycle icon location: $($info.szDisplayName) index=$($info.iIcon)"
   } else { Log "recycle SHParseDisplayName hr=$hr" }
-  if (Test-Path $openLog) { Get-Content $openLog | Where-Object { $_ -match 'seed DefaultIcon' } | Select-Object -First 8 | ForEach-Object { Log $_ } }
+  if (Test-Path $openLog) { Get-Content $openLog | Where-Object { $_ -match 'icon-seed' } | Select-Object -First 12 | ForEach-Object { Log $_ } }
   Start-Sleep -Seconds 3
   # keep runner terminal windows out of the screen captures
   [U32]::MinimizeByClass('CASCADIA_HOSTING_WINDOW_CLASS')
   [U32]::MinimizeByClass('ConsoleWindowClass')
   Start-Sleep -Milliseconds 600
   CaptureScreen 'desktop.png'
-  # v0.6.1: the desktop Recycle Bin (first grid cell) must show the
-  # built-in Fluent bin (green), proving the DefaultIcon seeds land
-  # before the desktop view builds its image list.
-  Add-Type -AssemblyName System.Drawing
-  $dbmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'desktop.png'))
-  $greenPx = 0
-  for ($y = 8; $y -lt 72; $y++) { for ($x = 8; $x -lt 72; $x++) {
-    $c = $dbmp.GetPixel($x, $y)
-    # our Fluent bin is saturated green; the system bin's blue
-    # recycle symbol and the blue wallpaper must not count
-    if ($c.G -gt 140 -and $c.G -gt $c.R + 50 -and $c.G -gt $c.B + 40) { $greenPx++ }
-  } }
-  $dbmp.Dispose()
-  Log "desktop recycle-bin green pixels: $greenPx"
-  Assert ($greenPx -gt 100) 'desktop Recycle Bin shows built-in Fluent icon'
   CaptureWindow $tray 'taskbar.png'
 
   # ---- desktop icon grid (v0.5.1: spacing pinned + arranged) ----
@@ -552,6 +591,10 @@ public static class IconLoc {
   Assert ($arrowIdx -ge 0) 'arrow-test shortcut appears on desktop'
   $lvCount = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
   for ($i=0; $i -lt $lvCount; $i++) { Log "desktop item[$i]: '$([U32]::LvItemText($lv0, $i))'" }
+  # v0.7.3: the Recycle Bin desktop icon is hidden (HideDesktopIcons
+  # seed); it must not appear in the desktop view at all.
+  $binIdx = Find-LvItem $lv0 @('Recycle Bin*','回收站*')
+  Assert ($binIdx -lt 0) 'desktop Recycle Bin icon hidden'
   Start-Sleep -Seconds 1
   CaptureScreen 'desktop-arrow.png'
   $abmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'desktop-arrow.png'))
@@ -565,11 +608,8 @@ public static class IconLoc {
   Assert ($pcIdx -ge 0) 'desktop This PC shortcut present (PE condition)'
   $pcRect = [U32]::LvItemIconRect($lv0, $pcIdx)
   $pcStats = WhiteBadgeStats $abmp $pcRect
-  $binIdx = Find-LvItem $lv0 @('Recycle Bin*','回收站*')
-  $binWhite = 0
-  if ($binIdx -ge 0) { $binStats = WhiteBadgeStats $abmp ([U32]::LvItemIconRect($lv0, $binIdx)); $binWhite = $binStats.white }
-  Log "This PC overlay zone: white=$($pcStats.white) (recycle-bin baseline white=$binWhite)"
-  Assert ($pcStats.white -lt 40 -and $pcStats.white -le ($binWhite + 10)) 'desktop This PC icon has no arrow overlay (no white arrow badge)'
+  Log "This PC overlay zone: white=$($pcStats.white)"
+  Assert ($pcStats.white -lt 40) 'desktop This PC icon has no arrow overlay (no white arrow badge)'
   Save-Crop $abmp $pcRect 'desktop-arrow-thispc-crop.png'
   $abmp.Dispose()
   Remove-Item $arrowLnk -Force
@@ -757,7 +797,7 @@ public static class IconLoc {
   }
   $navIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 14 150 40 420
   Log "nav icon column non-bg pixels: $navIconPx"
-  Assert ($navIconPx -gt 250) 'Fluent nav icons render (non-blank icon column)'
+  Assert ($navIconPx -gt 250) 'nav icons render (non-blank icon column)'
   $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 84 560 112
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
@@ -1190,7 +1230,17 @@ public static class U32C {
   # An unknown-extension file gets the system's generic placeholder,
   # which must fall back to the built-in icon (log line proves the
   # generic detection fired); a real .png keeps its system icon.
+  # v0.7.3: file-type icons resolve generically through the
+  # registry (ext -> ProgID -> DefaultIcon), never per-type
+  # hardcoding. Register a CI-only type whose DefaultIcon is the
+  # solid red test icon: its file icon must come out red and the
+  # resolution log must name the registry source.
+  New-Item -Path 'HKCU:\Software\Classes\.micpetest' -Force | Out-Null
+  Set-ItemProperty -Path 'HKCU:\Software\Classes\.micpetest' -Name '(default)' -Value 'MicpeTestFile'
+  New-Item -Path 'HKCU:\Software\Classes\MicpeTestFile\DefaultIcon' -Force | Out-Null
+  Set-ItemProperty -Path 'HKCU:\Software\Classes\MicpeTestFile\DefaultIcon' -Name '(default)' -Value "$redIco,0"
   Set-Content (Join-Path $testDir 'micpe-probe.zzz9') 'micpe'
+  Set-Content (Join-Path $testDir 'micpe-reg.micpetest') 'micpe'
   Set-Content (Join-Path $testDir 'micpe-note.txt') 'micpe'
   [IO.File]::WriteAllBytes((Join-Path $testDir 'micpe-photo.png'), [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII='))
   Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
@@ -1200,6 +1250,19 @@ public static class U32C {
   CaptureWindow $iw 'explorer-icons-system.png'
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9]') 'generic system icon fell back to built-in (log)'
+  # v0.7.3: registry-driven resolution, proven by source log lines
+  Assert ($logNow -match 'icon file:[^\r\n]*micpe-reg\.micpetest[^\r\n]*source=registry') 'custom file type icon resolved via registry DefaultIcon (log)'
+  Assert ($logNow -match 'icon known:(thispc|desktop|documents|downloads|pictures|music|videos):\d+ source=(registry|system)') 'nav place icons resolve from system chain (log)'
+  Assert ($logNow -match 'icon file:[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(builtin|glyph)') 'unknown type icon fell back to built-in (log)'
+  $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
+  $redPx = 0
+  for ($y = 0; $y -lt $ibmp.Height; $y++) { for ($x = 0; $x -lt $ibmp.Width; $x++) {
+    $c = $ibmp.GetPixel($x, $y)
+    if ($c.R -gt 200 -and $c.G -lt 60 -and $c.B -lt 60) { $redPx++ }
+  } }
+  $ibmp.Dispose()
+  Log "registry-type red icon pixels: $redPx"
+  Assert ($redPx -gt 50) 'registry DefaultIcon (red) is the rendered file icon'
   [U32]::PostMessage($iw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   # forced fallback: every file icon comes from the built-in set
@@ -1211,6 +1274,7 @@ public static class U32C {
   CaptureWindow $fw2 'explorer-icons-fallback.png'
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9][0-9]* forced=true') 'forced icon fallback active (log)'
+  Assert ($logNow -match 'icon (known|file):[^\r\n]*source=(builtin|glyph) detail=forced-fallback') 'forced fallback covers known icons too (log)'
   [U32]::PostMessage($fw2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   Remove-Item Env:MICPE_ICON_FORCE_FALLBACK
@@ -1485,6 +1549,161 @@ public static class U32D {
   Start-Sleep -Milliseconds 400
   CaptureScreen 'startmenu-power.png'
   Esc; Start-Sleep -Milliseconds 300; Esc
+  Start-Sleep -Seconds 1
+
+  # ---- v0.7.3: start menu sections (editable groups) ----
+  # Pinned apps live in named sections (JS_STARTMENU.sections):
+  # sections can be added and renamed, apps pin/unpin per section
+  # and reorder by drag; there is no recommended section and no
+  # settings button beside the power button. Layout (96dpi):
+  # section0 title y104..132, cells 98x88 from y132, new-section
+  # button x384..496 y72..100, power x576..616 footer-centred.
+  function ReadThemes { Get-Content $jcfgPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+  function ExistingEntryNames {
+    $names = @{}
+    $roots = @($startRoot, (Join-Path $startRoot 'Programs'), [Environment]::GetFolderPath('CommonStartMenu'), (Join-Path ([Environment]::GetFolderPath('CommonStartMenu')) 'Programs'))
+    foreach ($d in $roots) {
+      if (Test-Path $d) { Get-ChildItem $d -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $names[$_.BaseName] = $true } }
+    }
+    $names['此电脑'] = $true; $names['设置'] = $true
+    return $names
+  }
+  function RenderedApps($themes, $secIdx) {
+    $names = ExistingEntryNames
+    return @($themes.JS_STARTMENU.sections[$secIdx].apps | Where-Object { $names.ContainsKey($_) })
+  }
+  function SectionTopY($themes, $secIdx) {
+    $top = 104
+    for ($i = 0; $i -lt $secIdx; $i++) {
+      $cells = (RenderedApps $themes $i).Count
+      $content = if ($cells -eq 0) { 48 } else { [Math]::Ceiling($cells / 6) * 88 }
+      $top += 28 + $content + 12
+    }
+    return $top
+  }
+  function SmPt($x, $y) { @{ x = $smRect.Left + [int]($x * $scale); y = $smRect.Top + [int]($y * $scale) } }
+  function SmClick($x, $y) { $p = SmPt $x $y; [U32]::ClickAt($p.x, $p.y) }
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
+  $sm = WaitWindow 'win11 start menu (sections)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  Assert ($sm -ne [IntPtr]::Zero) 'start menu opens for section gates'
+  [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+  Start-Sleep -Milliseconds 600
+  CaptureScreen 'startmenu-sections.png'
+  Assert (WaitLogMatch 'shown entries=\d+ sections=1 pinned=[1-9]' 6) 'section model active (shown log)'
+  $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
+  Log "section0 title pixels=$titlePx"
+  Assert ($titlePx -gt 30) 'section title row renders'
+  $addPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](384 * $scale)) ($smRect.Top + [int](72 * $scale)) ($smRect.Left + [int](496 * $scale)) ($smRect.Top + [int](100 * $scale))
+  Log "new-section button pixels=$addPx"
+  Assert ($addPx -gt 30) 'new-section button renders'
+  $themes = ReadThemes
+  Assert ($themes.JS_STARTMENU.sections[0].name -eq '固定') 'default section named 固定 (themes file)'
+  $flat = @($themes.JS_STARTMENU.sections | ForEach-Object { $_.apps }) -join ','
+  Assert (($themes.JS_STARTMENU.pinned -join ',') -eq $flat) 'pinned compatibility field mirrors sections'
+  # power area: no settings gear left of the power button
+  $gearPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](528 * $scale)) ($smRect.Bottom - [int](52 * $scale)) ($smRect.Left + [int](568 * $scale)) ($smRect.Bottom - [int](12 * $scale))
+  $powerPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](576 * $scale)) ($smRect.Bottom - [int](52 * $scale)) ($smRect.Left + [int](616 * $scale)) ($smRect.Bottom - [int](12 * $scale))
+  Log "footer gear-zone pixels=$gearPx power-zone pixels=$powerPx"
+  Assert ($gearPx -lt 5) 'no settings button beside power button'
+  Assert ($powerPx -gt 20) 'power button renders'
+  # new section
+  SmClick 440 86
+  Assert (WaitLogMatch 'section-add name=新分区 index=1' 6) 'new section added (log)'
+  Assert (WaitLogMatch 'sections save count=2 .*file=ok' 6) 'sections persisted (log)'
+  Start-Sleep -Milliseconds 600
+  CaptureScreen 'startmenu-section-add.png'
+  $themes = ReadThemes
+  Assert (@($themes.JS_STARTMENU.sections).Count -eq 2) 'themes file holds two sections'
+  Assert (@($themes.JS_STARTMENU.sections[1].apps).Count -eq 0) 'new section starts empty'
+  # rename the new section (its edit box is focused by creation)
+  $renameEdit = [IntPtr]::Zero
+  foreach ($e in [U32]::FindVisibleChildrenByClass($sm, 'Edit')) {
+    $er = New-Object U32+RECT
+    [U32]::GetWindowRect($e, [ref]$er) | Out-Null
+    if ($er.Top -gt ($smRect.Top + [int](100 * $scale))) { $renameEdit = $e }
+  }
+  Assert ($renameEdit -ne [IntPtr]::Zero) 'rename edit box appears for new section'
+  $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalUni('工具')
+  [U32]::SendMessageW($renameEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
+  [U32]::SendMessage($renameEdit, 0x0102, [IntPtr]13, [IntPtr]::Zero) | Out-Null  # WM_CHAR CR commits
+  Assert (WaitLogMatch 'section-rename old=新分区 new=工具 index=1' 6) 'section renamed (log)'
+  $themes = ReadThemes
+  Assert ($themes.JS_STARTMENU.sections[1].name -eq '工具') 'renamed section persisted (themes file)'
+  # Esc cancels a rename
+  SmClick 602 118
+  Start-Sleep -Milliseconds 600
+  $renameEdit = [IntPtr]::Zero
+  foreach ($e in [U32]::FindVisibleChildrenByClass($sm, 'Edit')) {
+    $er = New-Object U32+RECT
+    [U32]::GetWindowRect($e, [ref]$er) | Out-Null
+    if ($er.Top -gt ($smRect.Top + [int](100 * $scale))) { $renameEdit = $e }
+  }
+  Assert ($renameEdit -ne [IntPtr]::Zero) 'rename edit box appears from pencil'
+  $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalUni('x')
+  [U32]::SendMessageW($renameEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
+  [U32]::SendMessage($renameEdit, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null  # WM_KEYDOWN VK_ESCAPE
+  [U32]::SendMessage($renameEdit, 0x0102, [IntPtr]27, [IntPtr]::Zero) | Out-Null  # WM_CHAR ESC
+  Assert (WaitLogMatch 'section-rename cancel index=0' 6) 'rename cancelled by Esc (log)'
+  $themes = ReadThemes
+  Assert ($themes.JS_STARTMENU.sections[0].name -eq '固定') 'cancelled rename keeps old name'
+  # drag reorder inside section0: first cell to position 2
+  $firstApp = (RenderedApps $themes 0)[0]
+  $p0 = SmPt 73 176; $p1 = SmPt 320 176
+  [U32]::DragAt($p0.x, $p0.y, $p1.x, $p1.y)
+  Assert (WaitLogMatch "move app=$firstApp fromSection=固定 toSection=固定 pos=2" 6) 'drag reorder inside section (log)'
+  $themes = ReadThemes
+  Assert ($themes.JS_STARTMENU.sections[0].apps[2] -eq $firstApp) 'drag reorder persisted (themes file)'
+  CaptureScreen 'startmenu-section-drag.png'
+  # right-click: pin first cell to the 工具 section via submenu
+  $firstApp = (RenderedApps $themes 0)[0]
+  $p0 = SmPt 73 176
+  [U32]::RightClickAt($p0.x, $p0.y)
+  $ctx = WaitWindow 'entry context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens'
+  $ctxRect = New-Object U32+RECT
+  [U32]::GetWindowRect($ctx, [ref]$ctxRect) | Out-Null
+  # rows are 32px: 打开 / 打开文件位置 / 固定到分区 (row 2)
+  [U32]::SetCursorPos($ctxRect.Left + [int](80 * $scale), $ctxRect.Top + [int](80 * $scale)) | Out-Null
+  $sub = MenuSubmenu $ctx
+  Assert ($sub -ne [IntPtr]::Zero) 'pin-to-section submenu opens'
+  $subRect = New-Object U32+RECT
+  [U32]::GetWindowRect($sub, [ref]$subRect) | Out-Null
+  [U32]::ClickAt($subRect.Left + [int](80 * $scale), $subRect.Top + [int](48 * $scale))  # row 1 = 工具
+  Assert (WaitLogMatch "pin section=工具 app=$firstApp from=固定" 6) 'pin to section via context menu (log)'
+  $themes = ReadThemes
+  Assert (@($themes.JS_STARTMENU.sections[1].apps) -contains $firstApp) 'pinned app persisted in target section'
+  CaptureScreen 'startmenu-section-pin.png'
+  # right-click in target section: unpin (reopen first if the pin
+  # action closed the menu)
+  $smNow = [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid)
+  if ($smNow -eq [IntPtr]::Zero) {
+    $sc = GetStartCentre
+    [U32]::ClickAt($sc.x, $sc.y)
+    $sm = WaitWindow 'start menu reopened (unpin)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+    [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+    Start-Sleep -Milliseconds 600
+  }
+  $top1 = SectionTopY $themes 1
+  $p1 = SmPt 73 ($top1 + 72)
+  [U32]::RightClickAt($p1.x, $p1.y)
+  $ctx = WaitWindow 'entry context menu (unpin)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($ctx -ne [IntPtr]::Zero) 'entry context menu opens in target section'
+  $ctxRect = New-Object U32+RECT
+  [U32]::GetWindowRect($ctx, [ref]$ctxRect) | Out-Null
+  [U32]::ClickAt($ctxRect.Left + [int](80 * $scale), $ctxRect.Top + [int](112 * $scale))  # 取消固定 row 3
+  Assert (WaitLogMatch "unpin section=工具 app=$firstApp" 6) 'unpin via context menu (log)'
+  $themes = ReadThemes
+  Assert (-not (@($themes.JS_STARTMENU.pinned) -contains $firstApp)) 'unpinned app removed from pinned set'
+  CaptureScreen 'startmenu-sections-final.png'
+  # no recommended section anywhere: themes text and core log agree
+  $themesText = Get-Content $jcfgPath -Raw -Encoding UTF8
+  Assert ($themesText -notmatch '推荐') 'no recommended section in themes file'
+  $logNow = Get-Content $openLog -Raw -Encoding UTF8
+  Assert ($logNow -notmatch 'recents shown|recentEntries') 'no recommended rendering in log'
+  Esc
   Start-Sleep -Seconds 1
   # task button: first pinned (explorer) opens This PC, second click minimizes
   # close any This PC windows left from earlier gates so the group has

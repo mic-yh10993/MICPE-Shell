@@ -302,10 +302,11 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     if (super::Init(pcs))
         return 1;
 
-    // MICPE-Shell v0.6.1: write the built-in Fluent DefaultIcon seeds
-    // before the desktop view builds its image list, so namespace
-    // icons (Recycle Bin, This PC) are Fluent on first boot instead
-    // of the system defaults cached at view creation.
+    // MICPE-Shell v0.7.3: probe-driven icon seeds before the desktop
+    // view builds its image list: usable system icons are kept,
+    // built-in DefaultIcons fill only the gaps (and the Recycle Bin
+    // desktop icon is hidden), so first boot matches the probe
+    // verdicts instead of stale cached defaults.
     MicpeSeedBuiltinIcons();
 
     HRESULT hr = GetDesktopFolder()->CreateViewObject(_hwnd, IID_IShellView, (void **)&_pShellView);

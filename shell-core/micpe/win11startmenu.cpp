@@ -3,10 +3,17 @@
 //
 // Behaviour basis (Win11 start menu, adapted to the PE/SYSTEM session):
 // a 640px layered popup above the taskbar with a search box on top, a
-// pinned grid plus a recent ("推荐") section on the home page, a
-// pinyin-grouped all-apps page, and a footer with the session identity,
-// a settings entry and a power button whose secondary menu carries only
-// the actions that exist in PE (shutdown / restart via wpeutil).
+// home page of user sections (each section is a title row plus a
+// 6-column app grid; titles rename inline, sections are created and
+// deleted from the UI, apps move by drag or by the "固定到分区"
+// context submenu), a pinyin-grouped all-apps page, and a footer with
+// the session identity and a power button whose secondary menu carries
+// only the actions that exist in PE (shutdown / restart via wpeutil).
+// Settings is reached through the pinned 设置 app, all-apps and search;
+// the footer carries no settings button. There is no recent-apps
+// block: RAMOS loses %TEMP% on reboot, so the home page is search +
+// sections + the all-apps entry only (launches are still appended to
+// %TEMP%\micpe-recent.txt for diagnostics, never rendered).
 //
 // Layout constants below are 96-dpi logical pixels; every coordinate is
 // scaled through DPI_SX/DPI_SY at use time. CI screenshot checks key off
@@ -15,13 +22,17 @@
 //                 the taskbar top edge; x centred on the work area when
 //                 JS_TASKBAR.alignment=center, else workArea.left+12
 //   search box    (24, 24, 592, 32)
-//   home header   y=72 h=28; "全部应用 >" button w=112 at right edge
-//   pinned grid   top y=104, 6 columns, cell 98x88, icon 32 centred at
-//                 cell top+8, name two lines under the icon
-//   recent        header h=28, 2 columns x up to 3 rows, row h=48
+//   home header   y=72 h=28; "新建分区" button w=112 left of the
+//                 "全部应用 >" button w=112 at the right edge
+//   sections      scroll area top y=104 to footer-12; per section a
+//                 title row h=28 (name left, rename pencil 28x28 at
+//                 the right edge), then a 6-column grid, cell 98x88,
+//                 icon 32 centred at cell top+8, name two lines under
+//                 the icon; an empty section shows one hint row h=48;
+//                 section blocks are separated by a 12px gap
 //   footer        h=64 at the window bottom; avatar d=32 at x=24,
-//                 settings button 40x40 at x=W-24-40-48, power 40x40
-//                 at x=W-24-40, both vertically centred in the footer
+//                 power 40x40 at x=W-24-40 vertically centred; no
+//                 settings button in the footer
 //   all-apps      back row y=72 h=32, list top y=112, group header
 //                 h=28, app row h=36, icon 24
 //   search list   top y=72, row h=40, icon 24
@@ -55,7 +66,9 @@
 #define SM_CELL_W       98
 #define SM_CELL_H       88
 #define SM_PIN_ICON     32
-#define SM_RECENT_ROW_H 48
+#define SM_SECTION_TITLE_H 28
+#define SM_SECTION_GAP  12
+#define SM_EMPTY_HINT_H 48
 #define SM_FOOTER_H     64
 #define SM_ALL_LIST_Y   112
 #define SM_GROUP_H      28
@@ -68,9 +81,16 @@
 #define SM_ID_SHELL_LAST  0x6FFF
 #define SM_ID_OPEN        0x7001
 #define SM_ID_OPENLOC     0x7002
-#define SM_ID_PIN         0x7003
+#define SM_ID_UNPIN       0x7003
 #define SM_ID_POWER_SHUTDOWN 0x7011
 #define SM_ID_POWER_REBOOT   0x7012
+// "固定到分区" submenu: one id per section index.
+#define SM_ID_PINSEC_FIRST 0x7100
+#define SM_ID_PINSEC_LAST  0x71FF
+// Section-title menu.
+#define SM_ID_SEC_RENAME  0x7201
+#define SM_ID_SEC_DELETE  0x7202
+#define SM_ID_SEC_ADD     0x7203
 
 namespace {
 
@@ -586,10 +606,18 @@ std::vector<SmEntry> EnumerateEntries()
 }
 
 // ---------------------------------------------------------------------------
-// pinned persistence: JS_STARTMENU.pinned (array of names). jcfg has no
-// save API, so the write path re-reads the themes file, sets the key on
-// the parsed object and serialises it back as UTF-8; the in-memory
-// g_JCfg is updated to match.
+// section persistence: JS_STARTMENU.sections is the source of truth:
+//   "sections": [ { "name": "分区名", "apps": ["应用名", ...] }, ... ]
+// JS_STARTMENU.pinned stays as a compatibility field holding the
+// flattened section apps in order, rewritten on every save so older
+// builds still see the same pinned set. Migration: when sections is
+// absent, not an array, or holds no section object, the legacy pinned
+// array becomes the single default section "固定" (kDefaultPinned when
+// pinned is missing/empty, matching the pre-section behaviour); the
+// migration is logged and persisted immediately by the caller.
+// jcfg has no save API, so the write path re-reads the themes file,
+// sets both keys on the parsed object and serialises it back as
+// UTF-8; the in-memory g_JCfg is updated to match.
 // ---------------------------------------------------------------------------
 
 const LPCTSTR kDefaultPinned[] = {
@@ -598,6 +626,14 @@ const LPCTSTR kDefaultPinned[] = {
     TEXT("画图"), TEXT("Windows PowerShell"), TEXT("设置"),
 };
 
+const LPCTSTR kDefaultSectionName = TEXT("固定");
+
+struct SmSectionData {
+    String name;
+    std::vector<String> apps; // app display names, in grid order
+};
+
+// Legacy pinned read, used only for migration.
 std::vector<String> ReadPinnedNames()
 {
     std::vector<String> names;
@@ -616,30 +652,119 @@ std::vector<String> ReadPinnedNames()
     return names;
 }
 
-bool SavePinnedNames(const std::vector<String> &names)
+bool NameInNames(const std::vector<String> &names, LPCTSTR name)
 {
-    Array arr;
-    for (size_t i = 0; i < names.size(); ++i)
-        arr.push_back(Value(names[i].c_str()));
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (_tcsicmp(names[i].c_str(), name) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Reads sections from the live config. Sets *migrated when the legacy
+// pinned list had to be converted (caller persists + logs). App names
+// are deduplicated across sections, first occurrence wins; section
+// names fall back to "分区" when missing/empty so every title row has
+// text. A present-but-empty sections array migrates like an absent
+// one; a sections array with at least one section object is
+// authoritative even when every apps list is empty (the user really
+// unpinned everything; defaults must not resurrect).
+std::vector<SmSectionData> ReadSections(bool *migrated)
+{
+    if (migrated)
+        *migrated = false;
+    std::vector<SmSectionData> sections;
+    Value v = JCFG2("JS_STARTMENU", "sections");
+    if (v.GetType() == ArrayVal) {
+        Array arr = v.ToArray();
+        std::vector<String> seen;
+        for (size_t i = 0; i < arr.size(); ++i) {
+            if (arr[i].GetType() != ObjectVal)
+                continue;
+            Object obj = arr[i].ToObject();
+            SmSectionData sec;
+            if (obj.HasKey(TEXT("name")) && obj[TEXT("name")].GetType() == StringVal)
+                sec.name = String(obj[TEXT("name")].ToString().c_str());
+            if (sec.name.empty())
+                sec.name = TEXT("分区");
+            if (obj.HasKey(TEXT("apps")) && obj[TEXT("apps")].GetType() == ArrayVal) {
+                Array apps = obj[TEXT("apps")].ToArray();
+                for (size_t j = 0; j < apps.size(); ++j) {
+                    if (apps[j].GetType() != StringVal || apps[j].ToString().empty())
+                        continue;
+                    String app(apps[j].ToString().c_str());
+                    if (NameInNames(seen, app.c_str()))
+                        continue;
+                    seen.push_back(app);
+                    sec.apps.push_back(app);
+                }
+            }
+            sections.push_back(sec);
+        }
+    }
+    if (sections.empty()) {
+        SmSectionData sec;
+        sec.name = kDefaultSectionName;
+        sec.apps = ReadPinnedNames();
+        sections.push_back(sec);
+        if (migrated)
+            *migrated = true;
+    }
+    return sections;
+}
+
+std::vector<String> FlattenSections(const std::vector<SmSectionData> &sections)
+{
+    std::vector<String> names;
+    for (size_t i = 0; i < sections.size(); ++i) {
+        for (size_t j = 0; j < sections[i].apps.size(); ++j) {
+            if (!NameInNames(names, sections[i].apps[j].c_str()))
+                names.push_back(sections[i].apps[j]);
+        }
+    }
+    return names;
+}
+
+bool SaveSections(const std::vector<SmSectionData> &sections)
+{
+    Array sectionsArr;
+    for (size_t i = 0; i < sections.size(); ++i) {
+        Array appsArr;
+        for (size_t j = 0; j < sections[i].apps.size(); ++j)
+            appsArr.push_back(Value(sections[i].apps[j].c_str()));
+        Object secObj;
+        secObj[TEXT("name")] = Value(sections[i].name.c_str());
+        secObj[TEXT("apps")] = Value(appsArr);
+        sectionsArr.push_back(Value(secObj));
+    }
+    std::vector<String> flat = FlattenSections(sections);
+    Array pinnedArr;
+    for (size_t i = 0; i < flat.size(); ++i)
+        pinnedArr.push_back(Value(flat[i].c_str()));
 
     // Keep the live config in sync even if the file write fails.
-    SET_JCFG2("JS_STARTMENU", "pinned") = Value(arr);
+    // Value::operator[] throws on a non-object, so make sure the
+    // JS_STARTMENU node is an object before SET_JCFG2 walks into it.
+    if (g_JCfg[TEXT("JS_STARTMENU")].GetType() != ObjectVal)
+        g_JCfg[TEXT("JS_STARTMENU")] = Value(Object());
+    SET_JCFG2("JS_STARTMENU", "sections") = Value(sectionsArr);
+    SET_JCFG2("JS_STARTMENU", "pinned") = Value(pinnedArr);
 
     TCHAR filePath[MAX_PATH];
     if (!MicpeSiblingPath(TEXT("MICPEShellthemes.mic"), filePath, MAX_PATH)) {
-        SmLog(TEXT("pinned save: themes path unavailable"));
+        SmLog(TEXT("sections save: themes path unavailable"));
         return false;
     }
     HANDLE h = CreateFile(filePath, GENERIC_READ, FILE_SHARE_READ, NULL,
                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        SmLog(TEXT("pinned save: cannot read themes file err=%lu"), GetLastError());
+        SmLog(TEXT("sections save: cannot read themes file err=%lu"), GetLastError());
         return false;
     }
     DWORD size = GetFileSize(h, NULL);
     if (size == INVALID_FILE_SIZE || size > 4 * 1024 * 1024) {
         CloseHandle(h);
-        SmLog(TEXT("pinned save: themes size invalid"));
+        SmLog(TEXT("sections save: themes size invalid"));
         return false;
     }
     std::vector<char> raw(size + 1, 0);
@@ -647,7 +772,7 @@ bool SavePinnedNames(const std::vector<String> &names)
     BOOL ok = ReadFile(h, &raw[0], size, &read, NULL) && read == size;
     CloseHandle(h);
     if (!ok) {
-        SmLog(TEXT("pinned save: themes read failed"));
+        SmLog(TEXT("sections save: themes read failed"));
         return false;
     }
     const char *text = &raw[0];
@@ -660,7 +785,7 @@ bool SavePinnedNames(const std::vector<String> &names)
     MultiByteToWideChar(CP_UTF8, 0, text, -1, &wide[0], wlen);
     Value root = Deserialize(string_t(&wide[0]));
     if (root.GetType() != ObjectVal) {
-        SmLog(TEXT("pinned save: themes parse failed"));
+        SmLog(TEXT("sections save: themes parse failed"));
         return false;
     }
     Object obj = root.ToObject();
@@ -668,7 +793,8 @@ bool SavePinnedNames(const std::vector<String> &names)
     Object startMenu;
     if (obj[TEXT("JS_STARTMENU")].GetType() == ObjectVal)
         startMenu = obj[TEXT("JS_STARTMENU")].ToObject();
-    startMenu[TEXT("pinned")] = Value(arr);
+    startMenu[TEXT("sections")] = Value(sectionsArr);
+    startMenu[TEXT("pinned")] = Value(pinnedArr);
     obj[TEXT("JS_STARTMENU")] = Value(startMenu);
     string_t out = Serialize(Value(obj));
     int ulen = WideCharToMultiByte(CP_UTF8, 0, out.c_str(), -1, NULL, 0, NULL, NULL);
@@ -680,22 +806,23 @@ bool SavePinnedNames(const std::vector<String> &names)
     h = CreateFile(filePath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                    FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        SmLog(TEXT("pinned save: cannot write themes file err=%lu"), GetLastError());
+        SmLog(TEXT("sections save: cannot write themes file err=%lu"), GetLastError());
         return false;
     }
     DWORD written = 0;
     ok = WriteFile(h, &utf8[0], (DWORD)(ulen - 1), &written, NULL) &&
          written == (DWORD)(ulen - 1);
     CloseHandle(h);
-    if (!ok)
-        SmLog(TEXT("pinned save: themes write failed err=%lu"), GetLastError());
+    SmLog(TEXT("sections save count=%d pinned=%d file=%s"),
+          (int)sections.size(), (int)flat.size(), ok ? TEXT("ok") : TEXT("FAILED"));
     return ok != FALSE;
 }
 
 // ---------------------------------------------------------------------------
 // recent launches: %TEMP%\micpe-recent.txt, one "name<TAB>unix<TAB>path"
-// line per launch (UTF-8). The recommended section shows the newest
-// distinct names and hides itself when the file has nothing usable.
+// line per launch (UTF-8). Launches are still recorded for
+// diagnostics, but nothing reads the file back: the home page has no
+// recent-apps block (RAMOS loses %TEMP% on reboot).
 // ---------------------------------------------------------------------------
 
 String RecentFilePath()
@@ -727,89 +854,6 @@ void RecordRecent(const SmEntry &entry)
     CloseHandle(h);
 }
 
-struct SmRecent {
-    String name;
-    __int64 when;
-};
-
-std::vector<SmRecent> ReadRecents()
-{
-    std::vector<SmRecent> out;
-    String path = RecentFilePath();
-    HANDLE h = CreateFile(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                          NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE)
-        return out;
-    DWORD size = GetFileSize(h, NULL);
-    if (size == INVALID_FILE_SIZE || size == 0 || size > 1024 * 1024) {
-        CloseHandle(h);
-        return out;
-    }
-    std::vector<char> raw(size + 1, 0);
-    DWORD read = 0;
-    BOOL ok = ReadFile(h, &raw[0], size, &read, NULL) && read == size;
-    CloseHandle(h);
-    if (!ok)
-        return out;
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, &raw[0], (int)size, NULL, 0);
-    if (wlen <= 0)
-        return out;
-    std::vector<WCHAR> wide(wlen + 1, 0);
-    MultiByteToWideChar(CP_UTF8, 0, &raw[0], (int)size, &wide[0], wlen);
-    String text(&wide[0]);
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t eol = text.find(TEXT('\n'), pos);
-        if (eol == String::npos)
-            eol = text.size();
-        String line = text.substr(pos, eol - pos);
-        pos = eol + 1;
-        size_t tab1 = line.find(TEXT('\t'));
-        if (tab1 == String::npos || tab1 == 0)
-            continue;
-        size_t tab2 = line.find(TEXT('\t'), tab1 + 1);
-        String whenStr = line.substr(tab1 + 1, tab2 == String::npos ? String::npos : tab2 - tab1 - 1);
-        SmRecent r;
-        r.name = line.substr(0, tab1);
-        r.when = _ttoi64(whenStr.c_str());
-        if (r.when <= 0)
-            continue;
-        bool dup = false;
-        for (size_t i = 0; i < out.size(); ++i) {
-            if (_tcsicmp(out[i].name.c_str(), r.name.c_str()) == 0) {
-                if (r.when > out[i].when)
-                    out[i].when = r.when;
-                dup = true;
-                break;
-            }
-        }
-        if (!dup)
-            out.push_back(r);
-    }
-    std::sort(out.begin(), out.end(), [](const SmRecent &a, const SmRecent &b) {
-        return a.when > b.when;
-    });
-    if (out.size() > 6)
-        out.resize(6);
-    return out;
-}
-
-String RelativeTimeText(__int64 when)
-{
-    __int64 diff = _time64(NULL) - when;
-    TCHAR buf[64];
-    if (diff < 60)
-        return String(TEXT("刚刚"));
-    if (diff < 3600) {
-        _sntprintf(buf, COUNTOF(buf), TEXT("%I64d分钟前"), diff / 60);
-    } else if (diff < 86400) {
-        _sntprintf(buf, COUNTOF(buf), TEXT("%I64d小时前"), diff / 3600);
-    } else {
-        _sntprintf(buf, COUNTOF(buf), TEXT("%I64d天前"), diff / 86400);
-    }
-    return String(buf);
-}
-
 
 // ---------------------------------------------------------------------------
 // window state
@@ -830,32 +874,52 @@ struct SmState {
     HWND hwndBar;
     HWND hwndEdit;
     WNDPROC editProc;
+    HWND hwndSecEdit;   // inline section-rename EDIT (hidden unless editing)
+    WNDPROC secEditProc;
     SmTheme theme;
     HFONT fontTitle;
     HFONT fontBody;
     HFONT fontSmall;
     HFONT fontGroup;
-    std::vector<SmEntry> entries;      // apps only (pinned/all/search base)
-    std::vector<SmEntry> settings;     // settings pages for search
-    std::vector<int> pinned;           // indices into entries, pinned order
-    std::vector<SmRecent> recents;     // newest first, max 6
-    std::vector<int> recentEntries;    // parallel to recents, -1 = missing
+    std::vector<SmEntry> entries;      // apps only (sections/all/search base)
+    std::vector<SmEntry> settings;     // settings pages (search + sections)
+    std::vector<SmSectionData> sections; // config sections (names, grid order)
+    // Resolved cells per section, parallel to sections. Cell codes use
+    // the searchHits encoding: >=0 index into entries, <0 settings
+    // entry (-1-idx), so the 设置 pages can live in a section too.
+    std::vector<std::vector<int> > sectionEntries;
     std::vector<SmAllRow> allRows;
     std::vector<int> searchHits;       // indices: >=0 entries, <0 settings (-1-idx)
     SmPage page;
     SmSection section;
-    int selPinned;    // index into pinned
+    int selSec;       // selected section (SEC_PINNED focus)
+    int selPos;       // selected cell index inside selSec
     int selAll;       // index into allRows (app rows only)
     int selSearch;    // index into searchHits
-    int selFooter;    // 0 settings, 1 power
-    int hoverPinned;
+    int hoverSec;     // hovered cell section, -1 none
+    int hoverPos;     // hovered cell index inside hoverSec
+    int hoverTitleSec; // hovered section title row, -1 none
+    int hoverEditSec;  // hovered rename pencil, -1 none
     int hoverAll;
     int hoverSearch;
-    int hoverRecent;
-    int hoverFooter;  // 0 settings, 1 power, 2 all-apps button, 3 back
-    int scrollPinned; // px
+    int hoverFooter;  // 1 power, 2 all-apps button, 3 back, 4 new-section
+    int scrollPinned; // sections scroll offset, px
     int scrollAll;    // px
     int scrollSearch; // px
+    // Section rename edit state.
+    int editSec;      // section being renamed, -1 none
+    // Drag state (home page cells). dragCandidate arms on button-down;
+    // dragging starts once the pointer passes the drag threshold, so a
+    // plain click still launches on button-up.
+    bool dragCandidate;
+    bool dragging;
+    int dragSec;
+    int dragPos;
+    POINT dragStart;
+    POINT dragPt;
+    int dropSec;      // drop target section, -1 none
+    int dropPos;      // insertion index inside dropSec (0..size)
+    bool dropOnTitle; // drop target is the section title row (append)
     bool menuOpen;    // a Win11 menu surface is tracking above us
     DWORD menuCloseTick; // last menu-surface close (activation grace)
     DWORD hideTick;   // last activation-loss hide (start-button race)
@@ -864,13 +928,22 @@ struct SmState {
 
     SmState()
         : hwnd(NULL), hwndBar(NULL), hwndEdit(NULL), editProc(NULL),
+          hwndSecEdit(NULL), secEditProc(NULL),
           fontTitle(NULL), fontBody(NULL), fontSmall(NULL), fontGroup(NULL),
           page(PAGE_HOME), section(SEC_SEARCH),
-          selPinned(0), selAll(0), selSearch(0), selFooter(1),
-          hoverPinned(-1), hoverAll(-1), hoverSearch(-1), hoverRecent(-1),
+          selSec(0), selPos(0), selAll(0), selSearch(0),
+          hoverSec(-1), hoverPos(-1), hoverTitleSec(-1), hoverEditSec(-1),
+          hoverAll(-1), hoverSearch(-1),
           hoverFooter(-1), scrollPinned(0), scrollAll(0), scrollSearch(0),
+          editSec(-1),
+          dragCandidate(false), dragging(false), dragSec(-1), dragPos(-1),
+          dropSec(-1), dropPos(0), dropOnTitle(false),
           menuOpen(false), menuCloseTick(0), hideTick(0), showTick(0),
-          winW(0), winH(0) {}
+          winW(0), winH(0)
+    {
+        dragStart.x = dragStart.y = 0;
+        dragPt.x = dragPt.y = 0;
+    }
 };
 
 SmState *g_sm = NULL;
@@ -878,31 +951,110 @@ SmState *g_sm = NULL;
 int SX(int v) { return DPI_SX(v); }
 int SY(int v) { return DPI_SY(v); }
 
-void RebuildDerived(SmState *s)
+// Resolves an app display name to a cell code (entries first, then
+// settings pages). Returns false when the name matches nothing in
+// this image (dead seed): the name stays in the config sections but
+// renders no cell, exactly like the pre-section pinned list.
+bool FindEntryCodeByName(SmState *s, LPCTSTR name, int *codeOut)
 {
-    // pinned: config order, only entries that exist
-    s->pinned.clear();
-    std::vector<String> names = ReadPinnedNames();
-    for (size_t i = 0; i < names.size(); ++i) {
-        for (size_t j = 0; j < s->entries.size(); ++j) {
-            if (_tcsicmp(s->entries[j].name.c_str(), names[i].c_str()) == 0) {
-                s->pinned.push_back((int)j);
-                break;
+    for (size_t j = 0; j < s->entries.size(); ++j) {
+        if (_tcsicmp(s->entries[j].name.c_str(), name) == 0) {
+            if (codeOut) *codeOut = (int)j;
+            return true;
+        }
+    }
+    for (size_t j = 0; j < s->settings.size(); ++j) {
+        if (_tcsicmp(s->settings[j].name.c_str(), name) == 0) {
+            if (codeOut) *codeOut = -1 - (int)j;
+            return true;
+        }
+    }
+    return false;
+}
+
+const SmEntry &CellEntry(SmState *s, int code)
+{
+    return code >= 0 ? s->entries[code] : s->settings[-1 - code];
+}
+
+int SectionCellCount(const SmState *s, int sec)
+{
+    if (sec < 0 || sec >= (int)s->sectionEntries.size())
+        return 0;
+    return (int)s->sectionEntries[sec].size();
+}
+
+int TotalPinnedCount(const SmState *s)
+{
+    int total = 0;
+    for (size_t i = 0; i < s->sectionEntries.size(); ++i)
+        total += (int)s->sectionEntries[i].size();
+    return total;
+}
+
+// Finds the config section holding an app name. Returns the section
+// index or -1; *posOut receives the index inside that section's apps.
+int FindNameSection(SmState *s, LPCTSTR name, int *posOut)
+{
+    for (size_t i = 0; i < s->sections.size(); ++i) {
+        for (size_t j = 0; j < s->sections[i].apps.size(); ++j) {
+            if (_tcsicmp(s->sections[i].apps[j].c_str(), name) == 0) {
+                if (posOut) *posOut = (int)j;
+                return (int)i;
             }
         }
     }
-    // recents mapped onto entries
-    s->recents = ReadRecents();
-    s->recentEntries.clear();
-    for (size_t i = 0; i < s->recents.size(); ++i) {
-        int idx = -1;
-        for (size_t j = 0; j < s->entries.size(); ++j) {
-            if (_tcsicmp(s->entries[j].name.c_str(), s->recents[i].name.c_str()) == 0) {
-                idx = (int)j;
-                break;
-            }
+    return -1;
+}
+
+// First section with at least one resolved cell at or after `from`
+// (dir=+1) / at or before it (dir=-1); -1 when there is none.
+int StepNonEmptySection(SmState *s, int from, int dir)
+{
+    int i = from;
+    while (i >= 0 && i < (int)s->sectionEntries.size()) {
+        if (!s->sectionEntries[i].empty())
+            return i;
+        i += dir;
+    }
+    return -1;
+}
+
+void ClampSelection(SmState *s)
+{
+    int sec = StepNonEmptySection(s, s->selSec, 1);
+    if (sec < 0)
+        sec = StepNonEmptySection(s, s->selSec, -1);
+    if (sec < 0) {
+        s->selSec = 0;
+        s->selPos = 0;
+        return;
+    }
+    s->selSec = sec;
+    int count = SectionCellCount(s, sec);
+    if (s->selPos < 0) s->selPos = 0;
+    if (s->selPos >= count) s->selPos = count - 1;
+}
+
+void RebuildDerived(SmState *s)
+{
+    // Sections: config order, only apps that resolve in this image.
+    bool migrated = false;
+    s->sections = ReadSections(&migrated);
+    if (migrated) {
+        int count = s->sections.empty() ? 0 : (int)s->sections[0].apps.size();
+        SmLog(TEXT("section-migrate from=pinned count=%d"), count);
+        SaveSections(s->sections);
+    }
+    s->sectionEntries.clear();
+    for (size_t i = 0; i < s->sections.size(); ++i) {
+        std::vector<int> cells;
+        for (size_t j = 0; j < s->sections[i].apps.size(); ++j) {
+            int code = 0;
+            if (FindEntryCodeByName(s, s->sections[i].apps[j].c_str(), &code))
+                cells.push_back(code);
         }
-        s->recentEntries.push_back(idx);
+        s->sectionEntries.push_back(cells);
     }
     // all-apps rows grouped by pinyin initial, '#' first
     std::vector<int> order;
@@ -930,7 +1082,7 @@ void RebuildDerived(SmState *s)
         row.entry = order[i];
         s->allRows.push_back(row);
     }
-    if (s->selPinned >= (int)s->pinned.size()) s->selPinned = 0;
+    ClampSelection(s);
     if (s->selAll >= (int)s->allRows.size()) s->selAll = 0;
 }
 
@@ -995,11 +1147,12 @@ RECT BackButtonRect(const SmState *s)
     return r;
 }
 
-RECT SettingsButtonRect(const SmState *s)
+// Home header: the new-section button sits left of the all-apps
+// button, same size, so the pair reads as one header control group.
+RECT NewSectionButtonRect(const SmState *s)
 {
-    int cy = FooterTop(s) + SY(SM_FOOTER_H) / 2;
-    RECT r = {s->winW - SX(SM_PAD) - SX(40) - SX(48), cy - SY(20),
-              s->winW - SX(SM_PAD) - SX(48), cy + SY(20)};
+    RECT r = {s->winW - SX(SM_PAD) - SX(112) - SX(8) - SX(112), SY(SM_HEADER_Y),
+              s->winW - SX(SM_PAD) - SX(112) - SX(8), SY(SM_HEADER_Y + SM_HEADER_H)};
     return r;
 }
 
@@ -1011,44 +1164,88 @@ RECT PowerButtonRect(const SmState *s)
     return r;
 }
 
-bool HasRecents(const SmState *s)
-{
-    for (size_t i = 0; i < s->recentEntries.size(); ++i) {
-        if (s->recentEntries[i] >= 0)
-            return true;
-    }
-    return false;
-}
-
-int RecentBlockH(const SmState *s)
-{
-    if (!HasRecents(s))
-        return 0;
-    int count = 0;
-    for (size_t i = 0; i < s->recentEntries.size(); ++i)
-        if (s->recentEntries[i] >= 0) ++count;
-    int rows = (count + 1) / 2;
-    return SY(SM_HEADER_H) + rows * SY(SM_RECENT_ROW_H);
-}
-
-RECT PinnedAreaRect(const SmState *s)
+// Sections scroll area: everything between the home header row and
+// the footer. scrollPinned offsets this content vertically.
+RECT SectionsAreaRect(const SmState *s)
 {
     RECT r = {SX(SM_PAD), SY(SM_GRID_Y), s->winW - SX(SM_PAD),
-              FooterTop(s) - RecentBlockH(s) - SY(12)};
+              FooterTop(s) - SY(12)};
     return r;
 }
 
-RECT RecentAreaRect(const SmState *s)
+// Grid (or empty-hint) height of one section, excluding its title.
+int SectionContentH(const SmState *s, int sec)
 {
-    int top = FooterTop(s) - RecentBlockH(s) - SY(4);
-    RECT r = {SX(SM_PAD), top, s->winW - SX(SM_PAD), FooterTop(s) - SY(4)};
-    return r;
-}
-
-int PinnedContentH(const SmState *s)
-{
-    int rows = ((int)s->pinned.size() + SM_GRID_COLS - 1) / SM_GRID_COLS;
+    int count = SectionCellCount(s, sec);
+    if (count <= 0)
+        return SY(SM_EMPTY_HINT_H);
+    int rows = (count + SM_GRID_COLS - 1) / SM_GRID_COLS;
     return rows * SY(SM_CELL_H);
+}
+
+// Title + content + trailing gap. The gap belongs to the block so
+// hit testing and drop targeting walk contiguous blocks.
+int SectionBlockH(const SmState *s, int sec)
+{
+    return SY(SM_SECTION_TITLE_H) + SectionContentH(s, sec) + SY(SM_SECTION_GAP);
+}
+
+// Content-space top of a section block (0 = first title top).
+int SectionBlockTop(const SmState *s, int sec)
+{
+    int top = 0;
+    for (int i = 0; i < sec && i < (int)s->sections.size(); ++i)
+        top += SectionBlockH(s, i);
+    return top;
+}
+
+int SectionsContentH(const SmState *s)
+{
+    int h = 0;
+    for (size_t i = 0; i < s->sections.size(); ++i)
+        h += SectionBlockH(s, (int)i);
+    return h;
+}
+
+// Client-space title row of a section (scroll applied).
+RECT SectionTitleRect(const SmState *s, int sec)
+{
+    RECT area = SectionsAreaRect(s);
+    int top = area.top + SectionBlockTop(s, sec) - s->scrollPinned;
+    RECT r = {area.left, top, area.right, top + SY(SM_SECTION_TITLE_H)};
+    return r;
+}
+
+// Rename pencil button at the right edge of the title row.
+RECT SectionEditButtonRect(const SmState *s, int sec)
+{
+    RECT title = SectionTitleRect(s, sec);
+    int cy = title.top + SY(SM_SECTION_TITLE_H) / 2;
+    RECT r = {title.right - SX(28), cy - SY(14), title.right, cy + SY(14)};
+    return r;
+}
+
+// Client-space rect of one grid cell (scroll applied).
+RECT SectionCellRect(const SmState *s, int sec, int pos)
+{
+    RECT area = SectionsAreaRect(s);
+    int col = pos % SM_GRID_COLS;
+    int row = pos / SM_GRID_COLS;
+    int top = area.top + SectionBlockTop(s, sec) + SY(SM_SECTION_TITLE_H) -
+              s->scrollPinned + row * SY(SM_CELL_H);
+    RECT r = {area.left + col * SX(SM_CELL_W), top,
+              area.left + (col + 1) * SX(SM_CELL_W), top + SY(SM_CELL_H)};
+    return r;
+}
+
+// Client-space hint rect of an empty section (scroll applied).
+RECT SectionHintRect(const SmState *s, int sec)
+{
+    RECT area = SectionsAreaRect(s);
+    int top = area.top + SectionBlockTop(s, sec) + SY(SM_SECTION_TITLE_H) -
+              s->scrollPinned;
+    RECT r = {area.left, top, area.right, top + SY(SM_EMPTY_HINT_H)};
+    return r;
 }
 
 int AllContentH(const SmState *s)
@@ -1112,26 +1309,42 @@ void DrawPowerGlyph(HDC dc, RECT r, COLORREF color)
     DeleteObject(pen);
 }
 
-void DrawGearGlyph(HDC dc, RECT r, COLORREF color)
+void DrawPlusGlyph(HDC dc, RECT r, COLORREF color)
 {
     int cx = r.left + (r.right - r.left) / 2;
     int cy = r.top + (r.bottom - r.top) / 2;
-    int rad = (r.bottom - r.top) * 3 / 10;
+    int arm = (r.bottom - r.top) / 4;
     HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
     HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    for (int i = 0; i < 8; ++i) {
-        double a = i * 3.14159265 / 4.0;
-        int x1 = cx + (int)(rad * 0.72 * cos(a));
-        int y1 = cy + (int)(rad * 0.72 * sin(a));
-        int x2 = cx + (int)(rad * 1.18 * cos(a));
-        int y2 = cy + (int)(rad * 1.18 * sin(a));
-        MoveToEx(dc, x1, y1, NULL);
-        LineTo(dc, x2, y2);
-    }
-    Ellipse(dc, cx - rad * 3 / 4, cy - rad * 3 / 4, cx + rad * 3 / 4, cy + rad * 3 / 4);
-    Ellipse(dc, cx - rad / 4, cy - rad / 4, cx + rad / 4, cy + rad / 4);
-    SelectObject(dc, oldBrush);
+    MoveToEx(dc, cx - arm, cy, NULL);
+    LineTo(dc, cx + arm, cy);
+    MoveToEx(dc, cx, cy - arm, NULL);
+    LineTo(dc, cx, cy + arm);
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
+}
+
+// Rename pencil: a diagonal pencil body with a tip, drawn as lines
+// in the same style as the other glyphs.
+void DrawPencilGlyph(HDC dc, RECT r, COLORREF color)
+{
+    int cx = r.left + (r.right - r.left) / 2;
+    int cy = r.top + (r.bottom - r.top) / 2;
+    int d = (r.bottom - r.top) / 3;
+    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
+    HGDIOBJ oldPen = SelectObject(dc, pen);
+    // body: two parallel diagonals from upper-right to lower-left
+    MoveToEx(dc, cx + d, cy - d, NULL);
+    LineTo(dc, cx - d / 2, cy + d / 2);
+    MoveToEx(dc, cx + d / 2, cy - d, NULL);
+    LineTo(dc, cx - d, cy + d / 2);
+    // tip
+    MoveToEx(dc, cx - d, cy + d / 2, NULL);
+    LineTo(dc, cx - d, cy + d);
+    LineTo(dc, cx - d / 2, cy + d / 2);
+    // cap
+    MoveToEx(dc, cx + d, cy - d, NULL);
+    LineTo(dc, cx + d / 2, cy - d);
     SelectObject(dc, oldPen);
     DeleteObject(pen);
 }
@@ -1207,16 +1420,21 @@ void DrawHome(HDC dc, SmState *s)
 {
     const SmTheme &t = s->theme;
     SetBkMode(dc, TRANSPARENT);
-    // section header
-    RECT header = {SX(SM_PAD), SY(SM_HEADER_Y), s->winW - SX(SM_PAD), SY(SM_HEADER_Y + SM_HEADER_H)};
-    SelectObject(dc, s->fontTitle);
+    // header row: new-section button + all-apps button. Section
+    // titles below carry the pinned-area labels, so the header row
+    // itself has no left text.
+    RECT newBtn = NewSectionButtonRect(s);
+    if (s->hoverFooter == 4)
+        FillRoundRect(dc, newBtn, SX(6), t.hover);
+    RECT plusRect = {newBtn.left + SX(10), newBtn.top, newBtn.left + SX(30), newBtn.bottom};
+    DrawPlusGlyph(dc, plusRect, t.text);
+    SelectObject(dc, s->fontBody);
     SetTextColor(dc, t.text);
-    DrawText(dc, TEXT("固定"), -1, &header, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT newText = {newBtn.left + SX(30), newBtn.top, newBtn.right - SX(6), newBtn.bottom};
+    DrawText(dc, TEXT("新建分区"), -1, &newText, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
     RECT allBtn = AllAppsButtonRect(s);
     if (s->hoverFooter == 2)
         FillRoundRect(dc, allBtn, SX(6), t.hover);
-    SelectObject(dc, s->fontBody);
-    SetTextColor(dc, t.text);
     RECT allText = allBtn;
     allText.right -= SX(18);
     DrawText(dc, TEXT("全部应用"), -1, &allText, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
@@ -1232,81 +1450,150 @@ void DrawHome(HDC dc, SmState *s)
     SelectObject(dc, oldPen);
     DeleteObject(pen);
 
-    // pinned grid
-    RECT area = PinnedAreaRect(s);
+    // sections (scrollable)
+    RECT area = SectionsAreaRect(s);
     int viewH = area.bottom - area.top;
-    s->scrollPinned = ClampScroll(s->scrollPinned, PinnedContentH(s), viewH);
+    s->scrollPinned = ClampScroll(s->scrollPinned, SectionsContentH(s), viewH);
     int cellW = SX(SM_CELL_W), cellH = SY(SM_CELL_H);
     HRGN clip = CreateRectRgn(area.left, area.top, area.right, area.bottom);
     SelectClipRgn(dc, clip);
-    for (size_t i = 0; i < s->pinned.size(); ++i) {
-        int col = (int)i % SM_GRID_COLS;
-        int row = (int)i / SM_GRID_COLS;
-        RECT cell = {area.left + col * cellW, area.top + row * cellH - s->scrollPinned,
-                     area.left + (col + 1) * cellW, area.top + (row + 1) * cellH - s->scrollPinned};
-        if (cell.bottom < area.top || cell.top > area.bottom)
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        RECT title = SectionTitleRect(s, (int)sec);
+        RECT block = {area.left, title.top, area.right,
+                      title.top + SectionBlockH(s, (int)sec)};
+        if (block.bottom < area.top || block.top > area.bottom)
             continue;
-        bool selected = s->section == SEC_PINNED && s->selPinned == (int)i;
-        if (selected || s->hoverPinned == (int)i) {
-            RECT pill = cell;
-            InflateRect(&pill, -SX(2), -SY(2));
-            FillRoundRect(dc, pill, SX(8), selected ? t.pressed : t.hover);
+        bool editing = s->editSec == (int)sec;
+        // title row
+        if (s->dragging && s->dropSec == (int)sec && s->dropOnTitle) {
+            FillRoundRect(dc, title, SX(6), t.pressed);
+            HPEN dropPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
+            HGDIOBJ op = SelectObject(dc, dropPen);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, title.left, title.top, title.right, title.bottom, SX(12), SY(12));
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(dropPen);
+        } else if (s->hoverTitleSec == (int)sec && !editing) {
+            FillRoundRect(dc, title, SX(6), t.hover);
         }
-        const SmEntry &e = s->entries[s->pinned[i]];
+        if (editing) {
+            // Input surface behind the rename EDIT child.
+            RECT input = {title.left, title.top + SY(2),
+                          title.right - SX(36), title.bottom - SY(2)};
+            FillRoundRect(dc, input, SX(6), t.searchBg);
+            HPEN focusPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
+            HGDIOBJ op = SelectObject(dc, focusPen);
+            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+            RoundRect(dc, input.left, input.top, input.right, input.bottom, SX(12), SY(12));
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(focusPen);
+        } else {
+            RECT nameRect = {title.left + SX(4), title.top,
+                             title.right - SX(36), title.bottom};
+            SelectObject(dc, s->fontGroup);
+            SetTextColor(dc, t.text);
+            DrawText(dc, s->sections[sec].name.c_str(), -1, &nameRect,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            RECT editBtn = SectionEditButtonRect(s, (int)sec);
+            if (s->hoverEditSec == (int)sec)
+                FillRoundRect(dc, editBtn, SX(6), t.pressed);
+            DrawPencilGlyph(dc, editBtn, s->hoverTitleSec == (int)sec ? t.text : t.textDim);
+        }
+        int count = SectionCellCount(s, (int)sec);
+        if (count <= 0) {
+            RECT hint = SectionHintRect(s, (int)sec);
+            bool dropHere = s->dragging && s->dropSec == (int)sec;
+            FillRoundRect(dc, hint, SX(8), dropHere ? t.pressed : Blend(t.bg, t.text, 4));
+            if (dropHere) {
+                HPEN dropPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
+                HGDIOBJ op = SelectObject(dc, dropPen);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                RoundRect(dc, hint.left, hint.top, hint.right, hint.bottom, SX(16), SY(16));
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(dropPen);
+            }
+            SelectObject(dc, s->fontSmall);
+            SetTextColor(dc, t.textDim);
+            DrawText(dc, TEXT("暂无应用，右键应用可固定到此分区"), -1, &hint,
+                     DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            continue;
+        }
+        for (int pos = 0; pos < count; ++pos) {
+            RECT cell = SectionCellRect(s, (int)sec, pos);
+            if (cell.bottom < area.top || cell.top > area.bottom)
+                continue;
+            bool selected = s->section == SEC_PINNED && s->selSec == (int)sec && s->selPos == pos;
+            bool hovered = s->hoverSec == (int)sec && s->hoverPos == pos;
+            bool dragSource = s->dragging && s->dragSec == (int)sec && s->dragPos == pos;
+            if (selected || hovered || dragSource) {
+                RECT pill = cell;
+                InflateRect(&pill, -SX(2), -SY(2));
+                FillRoundRect(dc, pill, SX(8), (selected || dragSource) ? t.pressed : t.hover);
+            }
+            const SmEntry &e = CellEntry(s, s->sectionEntries[sec][pos]);
+            int iconSize = SX(SM_PIN_ICON);
+            int ix = cell.left + (cellW - iconSize) / 2;
+            int iy = cell.top + SY(8);
+            if (e.icon32)
+                DrawIconEx(dc, ix, iy, e.icon32, iconSize, iconSize, 0, NULL, DI_NORMAL);
+            RECT nameRect = {cell.left + SX(4), iy + iconSize + SY(4),
+                             cell.right - SX(4), cell.bottom - SY(2)};
+            SelectObject(dc, s->fontSmall);
+            SetTextColor(dc, dragSource ? t.textDim : t.text);
+            DrawText(dc, e.name.c_str(), -1, &nameRect,
+                     DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        // insertion indicator for an in-section / cross-section drop
+        if (s->dragging && s->dropSec == (int)sec && !s->dropOnTitle) {
+            int pos = s->dropPos;
+            if (pos < 0) pos = 0;
+            if (pos > count) pos = count;
+            int col = pos % SM_GRID_COLS;
+            int row = pos / SM_GRID_COLS;
+            if (pos == count && count > 0 && count % SM_GRID_COLS == 0) {
+                row = count / SM_GRID_COLS - 1;
+                col = SM_GRID_COLS;
+            }
+            int gridTop = title.bottom;
+            int x = area.left + col * cellW - SX(2);
+            int y = gridTop + row * cellH + SY(6);
+            RECT bar = {x, y, x + SX(3), y + cellH - SY(12)};
+            FillRoundRect(dc, bar, SX(2), t.accent);
+        }
+    }
+    SelectClipRgn(dc, NULL);
+    DeleteObject(clip);
+    DrawScrollbar(dc, s, area, SectionsContentH(s), s->scrollPinned);
+
+    // drag ghost following the pointer
+    if (s->dragging && s->dragSec >= 0 &&
+        s->dragSec < (int)s->sectionEntries.size() &&
+        s->dragPos >= 0 && s->dragPos < SectionCellCount(s, s->dragSec)) {
+        const SmEntry &e = CellEntry(s, s->sectionEntries[s->dragSec][s->dragPos]);
+        RECT ghost = {s->dragPt.x - cellW / 2, s->dragPt.y - cellH / 2,
+                      s->dragPt.x + cellW / 2, s->dragPt.y + cellH / 2};
+        FillRoundRect(dc, ghost, SX(8), t.hover);
+        HPEN ghostPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
+        HGDIOBJ op = SelectObject(dc, ghostPen);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, ghost.left, ghost.top, ghost.right, ghost.bottom, SX(16), SY(16));
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(ghostPen);
         int iconSize = SX(SM_PIN_ICON);
-        int ix = cell.left + (cellW - iconSize) / 2;
-        int iy = cell.top + SY(8);
+        int ix = ghost.left + (cellW - iconSize) / 2;
+        int iy = ghost.top + SY(8);
         if (e.icon32)
             DrawIconEx(dc, ix, iy, e.icon32, iconSize, iconSize, 0, NULL, DI_NORMAL);
-        RECT nameRect = {cell.left + SX(4), iy + iconSize + SY(4),
-                         cell.right - SX(4), cell.bottom - SY(2)};
+        RECT nameRect = {ghost.left + SX(4), iy + iconSize + SY(4),
+                         ghost.right - SX(4), ghost.bottom - SY(2)};
         SelectObject(dc, s->fontSmall);
         SetTextColor(dc, t.text);
         DrawText(dc, e.name.c_str(), -1, &nameRect,
                  DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX);
-    }
-    SelectClipRgn(dc, NULL);
-    DeleteObject(clip);
-    DrawScrollbar(dc, s, area, PinnedContentH(s), s->scrollPinned);
-
-    // recent section (hidden entirely when there is nothing to show)
-    if (HasRecents(s)) {
-        RECT ra = RecentAreaRect(s);
-        RECT rhead = {ra.left, ra.top, ra.right, ra.top + SY(SM_HEADER_H)};
-        SelectObject(dc, s->fontTitle);
-        SetTextColor(dc, t.text);
-        DrawText(dc, TEXT("推荐"), -1, &rhead, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-        int colW = (ra.right - ra.left) / 2;
-        int shown = 0;
-        for (size_t i = 0; i < s->recents.size() && shown < 6; ++i) {
-            int idx = s->recentEntries[i];
-            if (idx < 0)
-                continue;
-            int col = shown % 2;
-            int row = shown / 2;
-            RECT cell = {ra.left + col * colW, ra.top + SY(SM_HEADER_H) + row * SY(SM_RECENT_ROW_H),
-                         ra.left + (col + 1) * colW, ra.top + SY(SM_HEADER_H) + (row + 1) * SY(SM_RECENT_ROW_H)};
-            if (s->hoverRecent == (int)i)
-                FillRoundRect(dc, cell, SX(8), t.hover);
-            const SmEntry &e = s->entries[idx];
-            int iconSize = SX(SM_ALL_ICON);
-            int iy = cell.top + (SY(SM_RECENT_ROW_H) - iconSize) / 2;
-            if (e.icon24)
-                DrawIconEx(dc, cell.left + SX(8), iy, e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
-            RECT nameRect = {cell.left + SX(8) + iconSize + SX(10), cell.top + SY(6),
-                             cell.right - SX(6), cell.top + SY(26)};
-            SelectObject(dc, s->fontBody);
-            SetTextColor(dc, t.text);
-            DrawText(dc, e.name.c_str(), -1, &nameRect,
-                     DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            RECT timeRect = {nameRect.left, cell.top + SY(26), nameRect.right, cell.bottom - SY(4)};
-            SelectObject(dc, s->fontSmall);
-            SetTextColor(dc, t.textDim);
-            String rel = RelativeTimeText(s->recents[i].when);
-            DrawText(dc, rel.c_str(), -1, &timeRect,
-                     DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            ++shown;
-        }
     }
 }
 
@@ -1442,15 +1729,12 @@ void DrawFooter(HDC dc, SmState *s)
         identity = userName;
     DrawText(dc, identity, -1, &nameRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    RECT settingsBtn = SettingsButtonRect(s);
+    // Footer carries only the identity and the power button; 设置 is
+    // reached through the pinned 设置 app, all-apps and search.
     RECT powerBtn = PowerButtonRect(s);
-    bool selSettings = s->section == SEC_FOOTER && s->selFooter == 0;
-    bool selPower = s->section == SEC_FOOTER && s->selFooter == 1;
-    if (selSettings || s->hoverFooter == 0)
-        FillRoundRect(dc, settingsBtn, SX(8), selSettings ? t.pressed : t.hover);
+    bool selPower = s->section == SEC_FOOTER;
     if (selPower || s->hoverFooter == 1)
         FillRoundRect(dc, powerBtn, SX(8), selPower ? t.pressed : t.hover);
-    DrawGearGlyph(dc, settingsBtn, t.text);
     DrawPowerGlyph(dc, powerBtn, t.text);
 }
 
@@ -1502,39 +1786,128 @@ bool PtIn(const RECT &r, POINT pt)
     return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
 }
 
-int HitPinned(SmState *s, POINT pt)
+// Section cell under the pointer. On success *secOut/*posOut hold
+// the cell coordinates.
+bool HitSectionCell(SmState *s, POINT pt, int *secOut, int *posOut)
 {
-    RECT area = PinnedAreaRect(s);
+    RECT area = SectionsAreaRect(s);
     if (!PtIn(area, pt))
-        return -1;
-    int col = (pt.x - area.left) / SX(SM_CELL_W);
-    int row = (pt.y - area.top + s->scrollPinned) / SY(SM_CELL_H);
-    if (col < 0 || col >= SM_GRID_COLS || row < 0)
-        return -1;
-    int idx = row * SM_GRID_COLS + col;
-    return idx < (int)s->pinned.size() ? idx : -1;
+        return false;
+    int contentY = pt.y - area.top + s->scrollPinned;
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        int top = SectionBlockTop(s, (int)sec);
+        int gridTop = top + SY(SM_SECTION_TITLE_H);
+        int gridBottom = gridTop + SectionContentH(s, (int)sec);
+        if (contentY < gridTop || contentY >= gridBottom)
+            continue;
+        int count = SectionCellCount(s, (int)sec);
+        if (count <= 0)
+            return false; // empty-section hint row, not a cell
+        int col = (pt.x - area.left) / SX(SM_CELL_W);
+        int row = (contentY - gridTop) / SY(SM_CELL_H);
+        if (col < 0 || col >= SM_GRID_COLS || row < 0)
+            return false;
+        int pos = row * SM_GRID_COLS + col;
+        if (pos >= count)
+            return false;
+        if (secOut) *secOut = (int)sec;
+        if (posOut) *posOut = pos;
+        return true;
+    }
+    return false;
 }
 
-int HitRecent(SmState *s, POINT pt)
+// Section title row under the pointer (rename pencil excluded by
+// HitSectionEditBtn taking precedence at the call sites).
+int HitSectionTitle(SmState *s, POINT pt)
 {
-    if (!HasRecents(s))
+    RECT area = SectionsAreaRect(s);
+    if (!PtIn(area, pt))
         return -1;
-    RECT ra = RecentAreaRect(s);
-    int top = ra.top + SY(SM_HEADER_H);
-    if (pt.x < ra.left || pt.x >= ra.right || pt.y < top || pt.y >= ra.bottom)
-        return -1;
-    int colW = (ra.right - ra.left) / 2;
-    int col = (pt.x - ra.left) / colW;
-    int row = (pt.y - top) / SY(SM_RECENT_ROW_H);
-    int shown = row * 2 + col;
-    int seen = -1;
-    for (size_t i = 0; i < s->recents.size(); ++i) {
-        if (s->recentEntries[i] < 0)
-            continue;
-        if (++seen == shown)
-            return (int)i;
+    int contentY = pt.y - area.top + s->scrollPinned;
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        int top = SectionBlockTop(s, (int)sec);
+        if (contentY >= top && contentY < top + SY(SM_SECTION_TITLE_H))
+            return (int)sec;
     }
     return -1;
+}
+
+int HitSectionEditBtn(SmState *s, POINT pt)
+{
+    // Scrolled-out title rows can project onto the search box /
+    // header band; only points inside the scroll area count.
+    if (!PtIn(SectionsAreaRect(s), pt))
+        return -1;
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        if (PtIn(SectionEditButtonRect(s, (int)sec), pt))
+            return (int)sec;
+    }
+    return -1;
+}
+
+// Drag drop target for a pointer position. Insertion semantics:
+// *posOut is the index the dragged app would occupy before removal
+// (0..count); dropping on a title row appends to that section
+// (*onTitleOut=true, pos=count); the gap under a grid also appends
+// to that section. Positions above/below the scroll area clamp to
+// the first/last section so a drag never loses its target.
+bool HitDropTarget(SmState *s, POINT pt, int *secOut, int *posOut, bool *onTitleOut)
+{
+    if (s->sections.empty())
+        return false;
+    RECT area = SectionsAreaRect(s);
+    int contentY = pt.y - area.top + s->scrollPinned;
+    if (contentY < 0) {
+        if (secOut) *secOut = 0;
+        if (posOut) *posOut = 0;
+        if (onTitleOut) *onTitleOut = false;
+        return true;
+    }
+    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
+        int top = SectionBlockTop(s, (int)sec);
+        int titleBottom = top + SY(SM_SECTION_TITLE_H);
+        int contentBottom = titleBottom + SectionContentH(s, (int)sec);
+        int blockBottom = top + SectionBlockH(s, (int)sec);
+        int count = SectionCellCount(s, (int)sec);
+        if (contentY < titleBottom) {
+            if (secOut) *secOut = (int)sec;
+            if (posOut) *posOut = count;
+            if (onTitleOut) *onTitleOut = true;
+            return true;
+        }
+        if (contentY < contentBottom) {
+            if (secOut) *secOut = (int)sec;
+            if (onTitleOut) *onTitleOut = false;
+            if (count <= 0) {
+                if (posOut) *posOut = 0;
+                return true;
+            }
+            int cellW = SX(SM_CELL_W);
+            int col = (pt.x - area.left) / cellW;
+            if (col < 0) col = 0;
+            if (col >= SM_GRID_COLS) col = SM_GRID_COLS - 1;
+            int within = (pt.x - area.left) - col * cellW;
+            int insertCol = col + (within > cellW / 2 ? 1 : 0);
+            int row = (contentY - titleBottom) / SY(SM_CELL_H);
+            int pos = row * SM_GRID_COLS + insertCol;
+            if (pos < 0) pos = 0;
+            if (pos > count) pos = count;
+            if (posOut) *posOut = pos;
+            return true;
+        }
+        if (contentY < blockBottom) {
+            if (secOut) *secOut = (int)sec;
+            if (posOut) *posOut = count;
+            if (onTitleOut) *onTitleOut = false;
+            return true;
+        }
+    }
+    int last = (int)s->sections.size() - 1;
+    if (secOut) *secOut = last;
+    if (posOut) *posOut = SectionCellCount(s, last);
+    if (onTitleOut) *onTitleOut = false;
+    return true;
 }
 
 int HitAll(SmState *s, POINT pt)
@@ -1561,12 +1934,12 @@ int HitSearch(SmState *s, POINT pt)
     return idx >= 0 && idx < (int)s->searchHits.size() ? idx : -1;
 }
 
-// 0 settings, 1 power, 2 all-apps button, 3 back button, -1 none
+// 1 power, 2 all-apps button, 3 back button, 4 new-section, -1 none
 int HitFooter(SmState *s, POINT pt)
 {
-    if (PtIn(SettingsButtonRect(s), pt)) return 0;
     if (PtIn(PowerButtonRect(s), pt)) return 1;
     if (s->page == PAGE_HOME && PtIn(AllAppsButtonRect(s), pt)) return 2;
+    if (s->page == PAGE_HOME && PtIn(NewSectionButtonRect(s), pt)) return 4;
     if (s->page == PAGE_ALL && PtIn(BackButtonRect(s), pt)) return 3;
     return -1;
 }
@@ -1576,10 +1949,22 @@ int HitFooter(SmState *s, POINT pt)
 // actions
 // ---------------------------------------------------------------------------
 
+void BeginSectionEdit(SmState *s, int sec);
+void CommitSectionEdit(SmState *s, bool save);
+void LayoutSectionEdit(SmState *s);
+
 void HideMenu(SmState *s, bool fromActivationLoss)
 {
     if (!s || !s->hwnd || !IsWindowVisible(s->hwnd))
         return;
+    // Persist an in-progress rename instead of losing it on hide.
+    if (s->editSec >= 0)
+        CommitSectionEdit(s, true);
+    s->dragCandidate = false;
+    s->dragging = false;
+    s->dropSec = -1;
+    if (GetCapture() == s->hwnd)
+        ReleaseCapture();
     ShowWindow(s->hwnd, SW_HIDE);
     if (fromActivationLoss)
         s->hideTick = GetTickCount();
@@ -1642,6 +2027,15 @@ void LaunchHit(SmState *s, int hit)
         if (idx >= 0 && idx < (int)s->settings.size())
             LaunchEntry(s, s->settings[idx]);
     }
+}
+
+void LaunchCell(SmState *s, int sec, int pos)
+{
+    if (sec < 0 || sec >= (int)s->sectionEntries.size())
+        return;
+    if (pos < 0 || pos >= SectionCellCount(s, sec))
+        return;
+    LaunchHit(s, s->sectionEntries[sec][pos]);
 }
 
 void RunPowerCommand(SmState *s, LPCTSTR which)
@@ -1707,30 +2101,310 @@ void ShowPowerMenu(SmState *s)
         SetForegroundWindow(s->hwnd);
 }
 
-bool IsPinned(SmState *s, int entryIdx)
+// ---------------------------------------------------------------------------
+// section operations. Every mutation edits s->sections (config
+// names), persists through SaveSections, then RebuildDerived
+// re-resolves the cells. Unresolved config names (dead seeds) are
+// preserved by name-based ops; MoveApp works in resolved-cell space
+// and re-appends unresolved names so they survive reordering.
+// ---------------------------------------------------------------------------
+
+String TrimSectionName(LPCTSTR text)
 {
-    for (size_t i = 0; i < s->pinned.size(); ++i)
-        if (s->pinned[i] == entryIdx)
-            return true;
-    return false;
+    String out;
+    if (!text)
+        return out;
+    size_t len = _tcslen(text);
+    size_t begin = 0;
+    while (begin < len && (text[begin] == TEXT(' ') || text[begin] == TEXT('\t') ||
+                           text[begin] == TEXT('\r') || text[begin] == TEXT('\n')))
+        ++begin;
+    size_t end = len;
+    while (end > begin && (text[end - 1] == TEXT(' ') || text[end - 1] == TEXT('\t') ||
+                           text[end - 1] == TEXT('\r') || text[end - 1] == TEXT('\n')))
+        --end;
+    if (end > begin)
+        out = String(text + begin, (int)(end - begin));
+    return out;
 }
 
-void TogglePin(SmState *s, int entryIdx)
+void PinToSection(SmState *s, int code, int sec)
 {
-    std::vector<String> names = ReadPinnedNames();
-    const String &name = s->entries[entryIdx].name;
-    bool found = false;
-    for (size_t i = 0; i < names.size(); ++i) {
-        if (_tcsicmp(names[i].c_str(), name.c_str()) == 0) {
-            names.erase(names.begin() + i);
-            found = true;
-            break;
+    if (sec < 0 || sec >= (int)s->sections.size())
+        return;
+    String name = CellEntry(s, code).name;
+    String targetName = s->sections[sec].name;
+    int fromPos = -1;
+    int fromSec = FindNameSection(s, name.c_str(), &fromPos);
+    String fromName = fromSec >= 0 ? s->sections[fromSec].name : String(TEXT("-"));
+    if (fromSec == sec) {
+        SmLog(TEXT("pin section=%s app=%s from=%s"), targetName.c_str(),
+              name.c_str(), fromName.c_str());
+        return;
+    }
+    if (fromSec >= 0)
+        s->sections[fromSec].apps.erase(s->sections[fromSec].apps.begin() + fromPos);
+    s->sections[sec].apps.push_back(name);
+    SaveSections(s->sections);
+    SmLog(TEXT("pin section=%s app=%s from=%s"), targetName.c_str(),
+          name.c_str(), fromName.c_str());
+    s->selSec = sec;
+    s->selPos = SectionCellCount(s, sec);
+    RebuildDerived(s);
+    s->selSec = sec;
+    s->selPos = SectionCellCount(s, sec) - 1;
+    ClampSelection(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+void UnpinApp(SmState *s, int code)
+{
+    String name = CellEntry(s, code).name;
+    int pos = -1;
+    int sec = FindNameSection(s, name.c_str(), &pos);
+    if (sec < 0) {
+        SmLog(TEXT("unpin noop app=%s"), name.c_str());
+        return;
+    }
+    String secName = s->sections[sec].name;
+    s->sections[sec].apps.erase(s->sections[sec].apps.begin() + pos);
+    SaveSections(s->sections);
+    SmLog(TEXT("unpin section=%s app=%s"), secName.c_str(), name.c_str());
+    RebuildDerived(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+// Rebuilds one section's config apps from its resolved cells,
+// re-appending config names that resolve to nothing in this image.
+void SyncSectionAppsFromCells(SmState *s, int sec, const std::vector<String> &oldApps)
+{
+    std::vector<String> apps;
+    for (size_t i = 0; i < s->sectionEntries[sec].size(); ++i)
+        apps.push_back(CellEntry(s, s->sectionEntries[sec][i]).name);
+    for (size_t i = 0; i < oldApps.size(); ++i) {
+        int code = 0;
+        if (!FindEntryCodeByName(s, oldApps[i].c_str(), &code) &&
+            !NameInNames(apps, oldApps[i].c_str()))
+            apps.push_back(oldApps[i]);
+    }
+    s->sections[sec].apps = apps;
+}
+
+// Moves a cell. toPos uses pre-removal insertion semantics (the
+// HitDropTarget contract); the same-section forward case adjusts by
+// one after removal.
+void MoveApp(SmState *s, int fromSec, int fromPos, int toSec, int toPos)
+{
+    if (fromSec < 0 || fromSec >= (int)s->sectionEntries.size() ||
+        toSec < 0 || toSec >= (int)s->sectionEntries.size())
+        return;
+    if (fromPos < 0 || fromPos >= SectionCellCount(s, fromSec))
+        return;
+    int toCount = SectionCellCount(s, toSec);
+    if (toPos < 0) toPos = 0;
+    if (toPos > toCount) toPos = toCount;
+    String name = CellEntry(s, s->sectionEntries[fromSec][fromPos]).name;
+    String fromName = s->sections[fromSec].name;
+    String toName = s->sections[toSec].name;
+    if (fromSec == toSec && (toPos == fromPos || toPos == fromPos + 1)) {
+        SmLog(TEXT("move noop app=%s section=%s pos=%d"), name.c_str(),
+              fromName.c_str(), fromPos);
+        return;
+    }
+    std::vector<String> oldFromApps = s->sections[fromSec].apps;
+    std::vector<String> oldToApps = s->sections[toSec].apps;
+    int code = s->sectionEntries[fromSec][fromPos];
+    s->sectionEntries[fromSec].erase(s->sectionEntries[fromSec].begin() + fromPos);
+    int insertPos = toPos;
+    if (fromSec == toSec && fromPos < toPos)
+        insertPos = toPos - 1;
+    int newCount = SectionCellCount(s, toSec);
+    if (insertPos < 0) insertPos = 0;
+    if (insertPos > newCount) insertPos = newCount;
+    s->sectionEntries[toSec].insert(s->sectionEntries[toSec].begin() + insertPos, code);
+    SyncSectionAppsFromCells(s, fromSec, oldFromApps);
+    if (toSec != fromSec)
+        SyncSectionAppsFromCells(s, toSec, oldToApps);
+    SaveSections(s->sections);
+    SmLog(TEXT("move app=%s fromSection=%s toSection=%s pos=%d"), name.c_str(),
+          fromName.c_str(), toName.c_str(), insertPos);
+    s->selSec = toSec;
+    s->selPos = insertPos;
+    RebuildDerived(s);
+    s->selSec = toSec;
+    s->selPos = insertPos;
+    ClampSelection(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+String UniqueNewSectionName(SmState *s)
+{
+    String base = TEXT("新分区");
+    for (int n = 1;; ++n) {
+        String candidate = base;
+        if (n > 1) {
+            TCHAR buf[64];
+            _sntprintf(buf, COUNTOF(buf), TEXT("新分区 %d"), n);
+            candidate = buf;
+        }
+        bool taken = false;
+        for (size_t i = 0; i < s->sections.size(); ++i) {
+            if (_tcsicmp(s->sections[i].name.c_str(), candidate.c_str()) == 0) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken)
+            return candidate;
+    }
+}
+
+// Creates an empty section; returns its index. Does not start the
+// rename edit (callers decide).
+int AddSectionInternal(SmState *s)
+{
+    SmSectionData sec;
+    sec.name = UniqueNewSectionName(s);
+    s->sections.push_back(sec);
+    int idx = (int)s->sections.size() - 1;
+    String name = sec.name;
+    SaveSections(s->sections);
+    SmLog(TEXT("section-add name=%s index=%d"), name.c_str(), idx);
+    RebuildDerived(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+    return idx;
+}
+
+void AddSection(SmState *s, bool beginEdit)
+{
+    int idx = AddSectionInternal(s);
+    if (beginEdit)
+        BeginSectionEdit(s, idx);
+}
+
+void RenameSection(SmState *s, int sec, LPCTSTR rawName)
+{
+    if (sec < 0 || sec >= (int)s->sections.size())
+        return;
+    String trimmed = TrimSectionName(rawName);
+    String oldName = s->sections[sec].name;
+    if (trimmed.empty()) {
+        SmLog(TEXT("section-rename empty-kept index=%d name=%s"), sec, oldName.c_str());
+        return;
+    }
+    if (_tcscmp(trimmed.c_str(), oldName.c_str()) == 0) {
+        SmLog(TEXT("section-rename unchanged index=%d name=%s"), sec, oldName.c_str());
+        return;
+    }
+    s->sections[sec].name = trimmed;
+    SaveSections(s->sections);
+    SmLog(TEXT("section-rename old=%s new=%s index=%d"), oldName.c_str(),
+          trimmed.c_str(), sec);
+    RebuildDerived(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+// Deletes a section. Its apps move to the first remaining section
+// (the default section) in order; the last remaining section cannot
+// be deleted.
+void DeleteSection(SmState *s, int sec)
+{
+    if (sec < 0 || sec >= (int)s->sections.size())
+        return;
+    String name = s->sections[sec].name;
+    if (s->sections.size() <= 1) {
+        SmLog(TEXT("section-delete denied last index=%d name=%s"), sec, name.c_str());
+        return;
+    }
+    std::vector<String> moved = s->sections[sec].apps;
+    s->sections.erase(s->sections.begin() + sec);
+    String toName = s->sections[0].name;
+    int movedCount = 0;
+    for (size_t i = 0; i < moved.size(); ++i) {
+        if (!NameInNames(s->sections[0].apps, moved[i].c_str())) {
+            s->sections[0].apps.push_back(moved[i]);
+            ++movedCount;
         }
     }
-    if (!found)
-        names.push_back(name);
-    SavePinnedNames(names);
+    SaveSections(s->sections);
+    SmLog(TEXT("section-delete name=%s index=%d moved=%d to=%s"), name.c_str(),
+          sec, movedCount, toName.c_str());
+    s->selSec = 0;
+    s->selPos = 0;
     RebuildDerived(s);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+// ---------------------------------------------------------------------------
+// inline section rename (EDIT child over the title row)
+// ---------------------------------------------------------------------------
+
+void EnsureSectionTitleVisible(SmState *s, int sec)
+{
+    RECT area = SectionsAreaRect(s);
+    int viewH = area.bottom - area.top;
+    int top = SectionBlockTop(s, sec);
+    int bottom = top + SY(SM_SECTION_TITLE_H);
+    if (top < s->scrollPinned)
+        s->scrollPinned = top;
+    else if (bottom > s->scrollPinned + viewH)
+        s->scrollPinned = bottom - viewH;
+    s->scrollPinned = ClampScroll(s->scrollPinned, SectionsContentH(s), viewH);
+}
+
+void LayoutSectionEdit(SmState *s)
+{
+    if (!s->hwndSecEdit || s->editSec < 0 ||
+        s->editSec >= (int)s->sections.size())
+        return;
+    RECT title = SectionTitleRect(s, s->editSec);
+    RECT input = {title.left + SX(6), title.top + SY(4),
+                  title.right - SX(38), title.bottom - SY(4)};
+    SetWindowPos(s->hwndSecEdit, NULL, input.left, input.top,
+                 input.right - input.left, input.bottom - input.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void BeginSectionEdit(SmState *s, int sec)
+{
+    if (!s->hwndSecEdit || sec < 0 || sec >= (int)s->sections.size())
+        return;
+    if (s->editSec == sec) {
+        SetFocus(s->hwndSecEdit);
+        return;
+    }
+    if (s->editSec >= 0)
+        CommitSectionEdit(s, true);
+    EnsureSectionTitleVisible(s, sec);
+    s->editSec = sec;
+    s->section = SEC_PINNED;
+    LayoutSectionEdit(s);
+    SetWindowText(s->hwndSecEdit, s->sections[sec].name.c_str());
+    ShowWindow(s->hwndSecEdit, SW_SHOW);
+    SetFocus(s->hwndSecEdit);
+    SendMessage(s->hwndSecEdit, EM_SETSEL, 0, (LPARAM)-1);
+    InvalidateRect(s->hwnd, NULL, FALSE);
+}
+
+void CommitSectionEdit(SmState *s, bool save)
+{
+    if (s->editSec < 0)
+        return;
+    int sec = s->editSec;
+    // Clear first: hiding the EDIT fires WM_KILLFOCUS, which must not
+    // re-enter the commit.
+    s->editSec = -1;
+    TCHAR buf[256] = TEXT("");
+    if (s->hwndSecEdit) {
+        GetWindowText(s->hwndSecEdit, buf, COUNTOF(buf));
+        ShowWindow(s->hwndSecEdit, SW_HIDE);
+    }
+    if (save)
+        RenameSection(s, sec, buf);
+    else
+        SmLog(TEXT("section-rename cancel index=%d"), sec);
+    if (s->hwnd && IsWindowVisible(s->hwnd))
+        SetFocus(s->hwnd);
     InvalidateRect(s->hwnd, NULL, FALSE);
 }
 
@@ -1762,70 +2436,100 @@ void OpenFileLocation(SmState *s, const SmEntry &entry)
     HideMenu(s, false);
 }
 
-// Right-click menu: our verbs on top (open / open file location / pin),
-// then the shell's own items from IContextMenu, obtained through
-// SHBindToParent so the parent folder and child PIDL are the real ones.
-// IContextMenu2/3 messages are forwarded by the menu surface through
-// the resolver.
-void ShowEntryMenu(SmState *s, int entryIdx, POINT screenPt)
+// Right-click menu: our verbs on top (open / open file location /
+// 固定到分区 submenu / 取消固定), then the shell's own items from
+// IContextMenu, obtained through SHBindToParent so the parent folder
+// and child PIDL are the real ones. IContextMenu2/3 messages are
+// forwarded by the menu surface through the resolver. Settings-page
+// entries (code < 0) and entries whose shell chain fails still get
+// the pin verbs; only the shell items are missing then.
+void ShowEntryMenu(SmState *s, int code, POINT screenPt)
 {
-    const SmEntry &entry = s->entries[entryIdx];
-    LPITEMIDLIST pidl = entry.pidl ? ILClone(entry.pidl) : ILCreateFromPath(entry.linkPath.c_str());
-    if (!pidl) {
-        SmLog(TEXT("context menu: no pidl for %s"), entry.name.c_str());
-        return;
-    }
-    IShellFolder *parent = NULL;
-    LPCITEMIDLIST child = NULL;
-    HRESULT hr = SHBindToParent(pidl, IID_IShellFolder, (void **)&parent, &child);
+    String entryName = CellEntry(s, code).name;
+    bool isSettingsEntry = code < 0;
+    LPITEMIDLIST pidl = NULL;
     IContextMenu *pcm = NULL;
-    if (SUCCEEDED(hr) && parent) {
-        hr = parent->GetUIObjectOf(s->hwnd, 1, &child, IID_IContextMenu, NULL, (void **)&pcm);
-        parent->Release();
-    }
-    if (FAILED(hr) || !pcm) {
-        SmLog(TEXT("context menu: GetUIObjectOf failed name=%s hr=0x%08lx"),
-              entry.name.c_str(), (long)hr);
-        ILFree(pidl);
-        return;
-    }
     CtxMenuInterfaces ifs;
-    pcm = ifs.query_interfaces(pcm);
+    bool haveShell = false;
     HMENU menu = CreatePopupMenu();
-    if (!menu) {
-        pcm->Release();
-        ILFree(pidl);
+    if (!menu)
         return;
+    if (!isSettingsEntry) {
+        const SmEntry &entry = s->entries[code];
+        pidl = entry.pidl ? ILClone(entry.pidl) : ILCreateFromPath(entry.linkPath.c_str());
+        if (!pidl) {
+            SmLog(TEXT("context menu: no pidl for %s"), entryName.c_str());
+        } else {
+            IShellFolder *parent = NULL;
+            LPCITEMIDLIST child = NULL;
+            HRESULT hr = SHBindToParent(pidl, IID_IShellFolder, (void **)&parent, &child);
+            if (SUCCEEDED(hr) && parent) {
+                hr = parent->GetUIObjectOf(s->hwnd, 1, &child, IID_IContextMenu, NULL, (void **)&pcm);
+                parent->Release();
+            }
+            if (FAILED(hr) || !pcm) {
+                SmLog(TEXT("context menu: GetUIObjectOf failed name=%s hr=0x%08lx"),
+                      entryName.c_str(), (long)hr);
+                pcm = NULL;
+            } else {
+                pcm = ifs.query_interfaces(pcm);
+                hr = pcm->QueryContextMenu(menu, 0, SM_ID_SHELL_FIRST, SM_ID_SHELL_LAST, CMF_NORMAL);
+                if (FAILED(hr))
+                    SmLog(TEXT("context menu: QueryContextMenu failed name=%s hr=0x%08lx"),
+                          entryName.c_str(), (long)hr);
+                haveShell = true;
+            }
+        }
     }
-    hr = pcm->QueryContextMenu(menu, 0, SM_ID_SHELL_FIRST, SM_ID_SHELL_LAST, CMF_NORMAL);
-    if (FAILED(hr))
-        SmLog(TEXT("context menu: QueryContextMenu failed name=%s hr=0x%08lx"),
-              entry.name.c_str(), (long)hr);
-    InsertMenu(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
-    InsertMenu(menu, 0, MF_BYPOSITION | MF_STRING, SM_ID_PIN,
-               IsPinned(s, entryIdx) ? TEXT("从“开始”取消固定") : TEXT("固定到“开始”"));
-    if (!entry.linkPath.empty())
+    int curSec = FindNameSection(s, entryName.c_str(), NULL);
+    if (haveShell && GetMenuItemCount(menu) > 0)
+        InsertMenu(menu, 0, MF_BYPOSITION | MF_SEPARATOR, 0, NULL);
+    if (curSec >= 0)
+        InsertMenu(menu, 0, MF_BYPOSITION | MF_STRING, SM_ID_UNPIN, TEXT("取消固定"));
+    HMENU sub = CreatePopupMenu();
+    if (sub) {
+        for (size_t i = 0; i < s->sections.size() &&
+                           SM_ID_PINSEC_FIRST + (int)i <= SM_ID_PINSEC_LAST; ++i) {
+            UINT flags = MF_STRING | ((int)i == curSec ? MF_CHECKED : 0);
+            AppendMenu(sub, flags, SM_ID_PINSEC_FIRST + (UINT)i,
+                       s->sections[i].name.c_str());
+        }
+        AppendMenu(sub, MF_SEPARATOR, 0, NULL);
+        AppendMenu(sub, MF_STRING, SM_ID_SEC_ADD, TEXT("新建分区"));
+        InsertMenu(menu, 0, MF_BYPOSITION | MF_POPUP, (UINT_PTR)sub, TEXT("固定到分区"));
+    }
+    if (!isSettingsEntry && !s->entries[code].linkPath.empty())
         InsertMenu(menu, 0, MF_BYPOSITION | MF_STRING, SM_ID_OPENLOC, TEXT("打开文件位置"));
     InsertMenu(menu, 0, MF_BYPOSITION | MF_STRING, SM_ID_OPEN, TEXT("打开"));
     SetMenuDefaultItem(menu, SM_ID_OPEN, FALSE);
 
     s->menuOpen = true;
     UINT id = MicpeTrackWin11Menu(menu, screenPt.x, screenPt.y, s->hwnd,
-                                  ResolveOwnIfs, &ifs, SM_ID_SHELL_FIRST);
+                                  ResolveOwnIfs, haveShell ? &ifs : NULL,
+                                  haveShell ? SM_ID_SHELL_FIRST : 0);
     s->menuOpen = false;
     s->menuCloseTick = GetTickCount();
-    ifs.reset();
-    DestroyMenu(menu);
+    if (haveShell)
+        ifs.reset();
+    DestroyMenu(menu); // also destroys the pin submenu
 
     if (id == SM_ID_OPEN) {
-        LaunchEntry(s, entry);
+        LaunchHit(s, code);
     } else if (id == SM_ID_OPENLOC) {
-        OpenFileLocation(s, entry);
-    } else if (id == SM_ID_PIN) {
-        TogglePin(s, entryIdx);
+        OpenFileLocation(s, s->entries[code]);
+    } else if (id == SM_ID_UNPIN) {
+        UnpinApp(s, code);
         if (IsWindowVisible(s->hwnd))
             SetForegroundWindow(s->hwnd);
-    } else if (id >= SM_ID_SHELL_FIRST && id <= SM_ID_SHELL_LAST) {
+    } else if (id >= SM_ID_PINSEC_FIRST && id <= SM_ID_PINSEC_LAST) {
+        PinToSection(s, code, (int)(id - SM_ID_PINSEC_FIRST));
+        if (IsWindowVisible(s->hwnd))
+            SetForegroundWindow(s->hwnd);
+    } else if (id == SM_ID_SEC_ADD) {
+        int idx = AddSectionInternal(s);
+        PinToSection(s, code, idx);
+        BeginSectionEdit(s, idx);
+    } else if (haveShell && id >= SM_ID_SHELL_FIRST && id <= SM_ID_SHELL_LAST) {
         CMINVOKECOMMANDINFOEX cmi = {0};
         cmi.cbSize = sizeof(CMINVOKECOMMANDINFOEX);
         cmi.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE;
@@ -1836,16 +2540,51 @@ void ShowEntryMenu(SmState *s, int entryIdx, POINT screenPt)
         cmi.ptInvoke = screenPt;
         cmi.nShow = SW_SHOWNORMAL;
         HideMenu(s, false);
-        hr = pcm->InvokeCommand((LPCMINVOKECOMMANDINFO)&cmi);
+        HRESULT hr = pcm->InvokeCommand((LPCMINVOKECOMMANDINFO)&cmi);
         if (FAILED(hr))
             SmLog(TEXT("context menu: InvokeCommand failed name=%s id=%u hr=0x%08lx"),
-                  entry.name.c_str(), id, (long)hr);
+                  entryName.c_str(), id, (long)hr);
     } else if (IsWindowVisible(s->hwnd)) {
         SetForegroundWindow(s->hwnd);
     }
-    pcm->Release();
-    ILFree(pidl);
+    if (pcm)
+        pcm->Release();
+    if (pidl)
+        ILFree(pidl);
 }
+
+// Section-title menu: rename / new section / delete section.
+void ShowSectionMenu(SmState *s, int sec, POINT screenPt)
+{
+    if (sec < 0 || sec >= (int)s->sections.size())
+        return;
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+    AppendMenu(menu, MF_STRING, SM_ID_SEC_RENAME, TEXT("重命名分区"));
+    AppendMenu(menu, MF_STRING, SM_ID_SEC_ADD, TEXT("新建分区"));
+    AppendMenu(menu, MF_SEPARATOR, 0, NULL);
+    UINT deleteFlags = MF_STRING | (s->sections.size() <= 1 ? MF_GRAYED : 0);
+    AppendMenu(menu, deleteFlags, SM_ID_SEC_DELETE, TEXT("删除分区"));
+    s->menuOpen = true;
+    UINT id = MicpeTrackWin11Menu(menu, screenPt.x, screenPt.y, s->hwnd,
+                                  ResolveOwnIfs, NULL, 0);
+    s->menuOpen = false;
+    s->menuCloseTick = GetTickCount();
+    DestroyMenu(menu);
+    if (id == SM_ID_SEC_RENAME) {
+        BeginSectionEdit(s, sec);
+    } else if (id == SM_ID_SEC_ADD) {
+        AddSection(s, true);
+    } else if (id == SM_ID_SEC_DELETE) {
+        DeleteSection(s, sec);
+        if (IsWindowVisible(s->hwnd))
+            SetForegroundWindow(s->hwnd);
+    } else if (IsWindowVisible(s->hwnd) && s->editSec < 0) {
+        SetForegroundWindow(s->hwnd);
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // window creation / placement
@@ -1923,6 +2662,7 @@ bool PlaceWindow(SmState *s)
                      (sr.right - sr.left) - SX(40), (sr.bottom - sr.top) - SY(8),
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    LayoutSectionEdit(s);
     return true;
 }
 
@@ -1963,9 +2703,18 @@ void ShowMenu(SmState *s)
     ReloadData(s);
     s->page = PAGE_HOME;
     s->section = SEC_SEARCH;
-    s->selPinned = 0;
+    s->selSec = 0;
+    s->selPos = 0;
+    ClampSelection(s);
     s->selSearch = 0;
-    s->hoverPinned = s->hoverAll = s->hoverSearch = s->hoverRecent = s->hoverFooter = -1;
+    s->hoverSec = s->hoverPos = s->hoverTitleSec = s->hoverEditSec = -1;
+    s->hoverAll = s->hoverSearch = s->hoverFooter = -1;
+    s->editSec = -1;
+    if (s->hwndSecEdit)
+        ShowWindow(s->hwndSecEdit, SW_HIDE);
+    s->dragCandidate = false;
+    s->dragging = false;
+    s->dropSec = -1;
     if (s->hwndEdit)
         SetWindowText(s->hwndEdit, TEXT(""));
     PlaceWindow(s);
@@ -1977,8 +2726,8 @@ void ShowMenu(SmState *s)
     if (s->hwndBar)
         MicpeSyncStartButtonState(s->hwndBar, true);
     InvalidateRect(s->hwnd, NULL, FALSE);
-    SmLog(TEXT("shown entries=%d pinned=%d recents=%d"),
-          (int)s->entries.size(), (int)s->pinned.size(), (int)s->recents.size());
+    SmLog(TEXT("shown entries=%d sections=%d pinned=%d"),
+          (int)s->entries.size(), (int)s->sections.size(), TotalPinnedCount(s));
 }
 
 
@@ -1989,16 +2738,18 @@ void ShowMenu(SmState *s)
 
 void EnsureVisiblePinned(SmState *s)
 {
-    RECT area = PinnedAreaRect(s);
-    int row = s->selPinned / SM_GRID_COLS;
-    int top = row * SY(SM_CELL_H);
-    int bottom = top + SY(SM_CELL_H);
+    RECT area = SectionsAreaRect(s);
     int viewH = area.bottom - area.top;
+    int row = s->selPos / SM_GRID_COLS;
+    int top = SectionBlockTop(s, s->selSec) + SY(SM_SECTION_TITLE_H) +
+              row * SY(SM_CELL_H);
+    int bottom = top + SY(SM_CELL_H);
     if (top < s->scrollPinned)
         s->scrollPinned = top;
     else if (bottom > s->scrollPinned + viewH)
         s->scrollPinned = bottom - viewH;
-    s->scrollPinned = ClampScroll(s->scrollPinned, PinnedContentH(s), viewH);
+    s->scrollPinned = ClampScroll(s->scrollPinned, SectionsContentH(s), viewH);
+    LayoutSectionEdit(s);
 }
 
 int AllRowY(SmState *s, int rowIdx)
@@ -2072,8 +2823,7 @@ void ActivateSelection(SmState *s)
             LaunchHit(s, s->searchHits[s->selSearch]);
         break;
     case SEC_PINNED:
-        if (s->selPinned >= 0 && s->selPinned < (int)s->pinned.size())
-            LaunchEntry(s, s->entries[s->pinned[s->selPinned]]);
+        LaunchCell(s, s->selSec, s->selPos);
         break;
     case SEC_ALL:
         if (s->selAll >= 0 && s->selAll < (int)s->allRows.size() &&
@@ -2085,18 +2835,26 @@ void ActivateSelection(SmState *s)
             LaunchHit(s, s->searchHits[s->selSearch]);
         break;
     case SEC_FOOTER:
-        if (s->selFooter == 0) {
-            MicpeLaunchSettings(s->hwnd, NULL);
-            HideMenu(s, false);
-        } else {
-            ShowPowerMenu(s);
-        }
+        ShowPowerMenu(s);
         break;
     }
 }
 
 void HandleEscape(SmState *s)
 {
+    if (s->editSec >= 0) {
+        CommitSectionEdit(s, false);
+        return;
+    }
+    if (s->dragging || s->dragCandidate) {
+        s->dragging = false;
+        s->dragCandidate = false;
+        s->dropSec = -1;
+        if (GetCapture() == s->hwnd)
+            ReleaseCapture();
+        InvalidateRect(s->hwnd, NULL, FALSE);
+        return;
+    }
     TCHAR text[256] = TEXT("");
     if (s->hwndEdit)
         GetWindowText(s->hwndEdit, text, COUNTOF(text));
@@ -2139,17 +2897,39 @@ bool HandleKey(SmState *s, WPARAM key)
     case VK_RETURN:
         ActivateSelection(s);
         return true;
+    case VK_F2:
+        if (s->section == SEC_PINNED && s->page == PAGE_HOME)
+            BeginSectionEdit(s, s->selSec);
+        return true;
+    case VK_DELETE:
+        if (s->section == SEC_PINNED && s->page == PAGE_HOME &&
+            s->selPos < SectionCellCount(s, s->selSec)) {
+            UnpinApp(s, s->sectionEntries[s->selSec][s->selPos]);
+            EnsureVisiblePinned(s);
+        }
+        return true;
     case VK_DOWN:
         if (s->section == SEC_SEARCH) {
             if (s->page == PAGE_HOME) {
-                if (!s->pinned.empty()) { SetSection(s, SEC_PINNED); EnsureVisiblePinned(s); }
+                if (TotalPinnedCount(s) > 0) { SetSection(s, SEC_PINNED); ClampSelection(s); EnsureVisiblePinned(s); }
                 else SetSection(s, SEC_FOOTER);
             }
             else if (s->page == PAGE_ALL) { s->selAll = FirstAppRow(s); SetSection(s, SEC_ALL); EnsureVisibleAll(s); }
             else { SetSection(s, SEC_RESULTS); EnsureVisibleSearch(s); }
         } else if (s->section == SEC_PINNED) {
-            int next = s->selPinned + SM_GRID_COLS;
-            if (next < (int)s->pinned.size()) s->selPinned = next;
+            int count = SectionCellCount(s, s->selSec);
+            int next = s->selPos + SM_GRID_COLS;
+            if (next < count) {
+                s->selPos = next;
+            } else {
+                int sec = StepNonEmptySection(s, s->selSec + 1, 1);
+                if (sec >= 0) {
+                    int col = s->selPos % SM_GRID_COLS;
+                    int ncount = SectionCellCount(s, sec);
+                    s->selSec = sec;
+                    s->selPos = col < ncount ? col : ncount - 1;
+                }
+            }
             EnsureVisiblePinned(s);
         } else if (s->section == SEC_ALL) {
             s->selAll = StepAppRow(s, s->selAll, 1);
@@ -2162,9 +2942,19 @@ bool HandleKey(SmState *s, WPARAM key)
         return true;
     case VK_UP:
         if (s->section == SEC_PINNED) {
-            int next = s->selPinned - SM_GRID_COLS;
-            if (next >= 0) s->selPinned = next;
-            else { SetSection(s, SEC_SEARCH); return true; }
+            int next = s->selPos - SM_GRID_COLS;
+            if (next >= 0) {
+                s->selPos = next;
+            } else {
+                int sec = StepNonEmptySection(s, s->selSec - 1, -1);
+                if (sec < 0) { SetSection(s, SEC_SEARCH); return true; }
+                int col = s->selPos % SM_GRID_COLS;
+                int ncount = SectionCellCount(s, sec);
+                int lastRowStart = ((ncount - 1) / SM_GRID_COLS) * SM_GRID_COLS;
+                int pos = lastRowStart + col;
+                s->selSec = sec;
+                s->selPos = pos < ncount ? pos : ncount - 1;
+            }
             EnsureVisiblePinned(s);
         } else if (s->section == SEC_ALL) {
             int prev = StepAppRow(s, s->selAll, -1);
@@ -2176,7 +2966,10 @@ bool HandleKey(SmState *s, WPARAM key)
             else { SetSection(s, SEC_SEARCH); return true; }
             EnsureVisibleSearch(s);
         } else if (s->section == SEC_FOOTER) {
-            if (s->page == PAGE_HOME) SetSection(s, SEC_PINNED);
+            if (s->page == PAGE_HOME) {
+                if (TotalPinnedCount(s) > 0) { SetSection(s, SEC_PINNED); ClampSelection(s); }
+                else SetSection(s, SEC_SEARCH);
+            }
             else if (s->page == PAGE_ALL) SetSection(s, SEC_ALL);
             else SetSection(s, SEC_RESULTS);
             return true;
@@ -2185,19 +2978,31 @@ bool HandleKey(SmState *s, WPARAM key)
         return true;
     case VK_LEFT:
         if (s->section == SEC_PINNED) {
-            if (s->selPinned > 0) --s->selPinned;
+            if (s->selPos > 0) {
+                --s->selPos;
+            } else {
+                int sec = StepNonEmptySection(s, s->selSec - 1, -1);
+                if (sec >= 0) {
+                    s->selSec = sec;
+                    s->selPos = SectionCellCount(s, sec) - 1;
+                }
+            }
             EnsureVisiblePinned(s);
-        } else if (s->section == SEC_FOOTER) {
-            s->selFooter = 0;
         }
         InvalidateRect(s->hwnd, NULL, FALSE);
         return true;
     case VK_RIGHT:
         if (s->section == SEC_PINNED) {
-            if (s->selPinned + 1 < (int)s->pinned.size()) ++s->selPinned;
+            if (s->selPos + 1 < SectionCellCount(s, s->selSec)) {
+                ++s->selPos;
+            } else {
+                int sec = StepNonEmptySection(s, s->selSec + 1, 1);
+                if (sec >= 0) {
+                    s->selSec = sec;
+                    s->selPos = 0;
+                }
+            }
             EnsureVisiblePinned(s);
-        } else if (s->section == SEC_FOOTER) {
-            s->selFooter = 1;
         }
         InvalidateRect(s->hwnd, NULL, FALSE);
         return true;
@@ -2223,6 +3028,43 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return CallWindowProc(s ? s->editProc : DefWindowProc, hwnd, msg, wp, lp);
 }
 
+LRESULT CALLBACK SecEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    SmState *s = g_sm;
+    if (s && s->editSec >= 0) {
+        if (msg == WM_KEYDOWN) {
+            // Enter commits on WM_CHAR below, not here: an IME
+            // candidate-confirm Enter must not submit the rename
+            // mid-composition (it produces composed WM_CHARs, never
+            // a '\r'). Swallow the keydown so the single-line EDIT
+            // does not beep.
+            if (wp == VK_RETURN)
+                return 0;
+            if (wp == VK_TAB) {
+                CommitSectionEdit(s, true);
+                return 0;
+            }
+            if (wp == VK_ESCAPE) {
+                CommitSectionEdit(s, false);
+                return 0;
+            }
+        }
+        if (msg == WM_CHAR && wp == VK_RETURN) {
+            CommitSectionEdit(s, true);
+            return 0;
+        }
+        if (msg == WM_CHAR && (wp == VK_ESCAPE || wp == VK_TAB))
+            return 0;
+        if (msg == WM_KILLFOCUS) {
+            // Commit, then let the EDIT proc finish its own
+            // focus-loss cleanup (caret teardown).
+            CommitSectionEdit(s, true);
+        }
+    }
+    return CallWindowProc(s && s->secEditProc ? s->secEditProc : DefWindowProc,
+                          hwnd, msg, wp, lp);
+}
+
 LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     SmState *s = g_sm;
@@ -2237,6 +3079,8 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (IsWindowVisible(hwnd)) {
+            if (s->editSec >= 0)
+                CommitSectionEdit(s, true);
             ReloadData(s);
             PlaceWindow(s);
             InvalidateRect(hwnd, NULL, FALSE);
@@ -2272,11 +3116,20 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SmLog(TEXT("search cue=%s ret=%d"),
                   TEXT("搜索应用、设置和文档"), (int)cueRet);
         }
+        s->hwndSecEdit = CreateWindowEx(0, TEXT("EDIT"), TEXT(""),
+                                        WS_CHILD | ES_LEFT | ES_AUTOHSCROLL,
+                                        0, 0, 10, 10, hwnd, NULL, GetModuleHandle(NULL), NULL);
+        if (s->hwndSecEdit) {
+            s->secEditProc = (WNDPROC)SetWindowLongPtr(s->hwndSecEdit, GWLP_WNDPROC, (LONG_PTR)SecEditProc);
+            SendMessage(s->hwndSecEdit, WM_SETFONT, (WPARAM)s->fontGroup, TRUE);
+            SendMessage(s->hwndSecEdit, EM_LIMITTEXT, 64, 0);
+        }
         return 0;
     }
     case WM_DESTROY:
         s->hwnd = NULL;
         s->hwndEdit = NULL;
+        s->hwndSecEdit = NULL;
         if (s->fontTitle) DeleteObject(s->fontTitle);
         if (s->fontBody) DeleteObject(s->fontBody);
         if (s->fontSmall) DeleteObject(s->fontSmall);
@@ -2346,8 +3199,9 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         break;
     case WM_CHAR:
-        // Typing anywhere in the menu feeds the search box.
-        if (wp >= 32 && s->hwndEdit) {
+        // Typing anywhere in the menu feeds the search box (never
+        // while a section rename edit is active).
+        if (wp >= 32 && s->hwndEdit && s->editSec < 0) {
             SetSection(s, SEC_SEARCH);
             SendMessage(s->hwndEdit, WM_CHAR, wp, lp);
             return 0;
@@ -2357,15 +3211,58 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&tme);
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
-        int hp = s->page == PAGE_HOME ? HitPinned(s, pt) : -1;
-        int hr = s->page == PAGE_HOME ? HitRecent(s, pt) : -1;
+        if (s->dragCandidate && s->page == PAGE_HOME) {
+            s->dragPt = pt;
+            if (!s->dragging) {
+                int dx = pt.x - s->dragStart.x;
+                int dy = pt.y - s->dragStart.y;
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                if (dx > SX(6) || dy > SY(6)) {
+                    s->dragging = true;
+                    SmLog(TEXT("move-drag start section=%s app=%s"),
+                          s->sections[s->dragSec].name.c_str(),
+                          CellEntry(s, s->sectionEntries[s->dragSec][s->dragPos]).name.c_str());
+                }
+            }
+            if (s->dragging) {
+                // Edge auto-scroll while dragging.
+                RECT area = SectionsAreaRect(s);
+                int viewH = area.bottom - area.top;
+                int before = s->scrollPinned;
+                if (pt.y < area.top + SY(24))
+                    s->scrollPinned = ClampScroll(s->scrollPinned - SY(12), SectionsContentH(s), viewH);
+                else if (pt.y > area.bottom - SY(24))
+                    s->scrollPinned = ClampScroll(s->scrollPinned + SY(12), SectionsContentH(s), viewH);
+                if (s->scrollPinned != before)
+                    LayoutSectionEdit(s);
+                int dsec = -1, dpos = 0;
+                bool onTitle = false;
+                HitDropTarget(s, pt, &dsec, &dpos, &onTitle);
+                s->dropSec = dsec;
+                s->dropPos = dpos;
+                s->dropOnTitle = onTitle;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+        }
+        int hsec = -1, hpos = -1;
+        if (s->page == PAGE_HOME)
+            HitSectionCell(s, pt, &hsec, &hpos);
+        int htitle = s->page == PAGE_HOME ? HitSectionTitle(s, pt) : -1;
+        int hedit = s->page == PAGE_HOME ? HitSectionEditBtn(s, pt) : -1;
         int ha = s->page == PAGE_ALL ? HitAll(s, pt) : -1;
         int hs = s->page == PAGE_SEARCH ? HitSearch(s, pt) : -1;
         int hf = HitFooter(s, pt);
-        if (hp != s->hoverPinned || hr != s->hoverRecent || ha != s->hoverAll ||
-            hs != s->hoverSearch || hf != s->hoverFooter) {
-            s->hoverPinned = hp;
-            s->hoverRecent = hr;
+        bool hand = hf == 1 || hf == 2 || hf == 3 || hf == 4 || hedit >= 0 || htitle >= 0;
+        SetCursor(LoadCursor(NULL, hand ? IDC_HAND : IDC_ARROW));
+        if (hsec != s->hoverSec || hpos != s->hoverPos ||
+            htitle != s->hoverTitleSec || hedit != s->hoverEditSec ||
+            ha != s->hoverAll || hs != s->hoverSearch || hf != s->hoverFooter) {
+            s->hoverSec = hsec;
+            s->hoverPos = hpos;
+            s->hoverTitleSec = htitle;
+            s->hoverEditSec = hedit;
             s->hoverAll = ha;
             s->hoverSearch = hs;
             s->hoverFooter = hf;
@@ -2374,15 +3271,19 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_MOUSELEAVE:
-        s->hoverPinned = s->hoverAll = s->hoverSearch = s->hoverRecent = s->hoverFooter = -1;
-        InvalidateRect(hwnd, NULL, FALSE);
+        if (!s->dragging) {
+            s->hoverSec = s->hoverPos = s->hoverTitleSec = s->hoverEditSec = -1;
+            s->hoverAll = s->hoverSearch = s->hoverFooter = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
         return 0;
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         int step = SY(36) * (delta > 0 ? -1 : 1);
         if (s->page == PAGE_HOME) {
-            RECT area = PinnedAreaRect(s);
-            s->scrollPinned = ClampScroll(s->scrollPinned + step, PinnedContentH(s), area.bottom - area.top);
+            RECT area = SectionsAreaRect(s);
+            s->scrollPinned = ClampScroll(s->scrollPinned + step, SectionsContentH(s), area.bottom - area.top);
+            LayoutSectionEdit(s);
         } else if (s->page == PAGE_ALL) {
             int viewH = FooterTop(s) - SY(8) - SY(SM_ALL_LIST_Y);
             s->scrollAll = ClampScroll(s->scrollAll + step, AllContentH(s), viewH);
@@ -2396,20 +3297,21 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONDOWN: {
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
         int hf = HitFooter(s, pt);
-        if (hf == 0) {
-            MicpeLaunchSettings(hwnd, NULL);
-            HideMenu(s, false);
-            return 0;
-        }
         if (hf == 1) {
             ShowPowerMenu(s);
             return 0;
         }
         if (hf == 2) {
+            if (s->editSec >= 0)
+                CommitSectionEdit(s, true);
             s->page = PAGE_ALL;
             s->selAll = FirstAppRow(s);
             s->scrollAll = 0;
             InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (hf == 4) {
+            AddSection(s, true);
             return 0;
         }
         if (hf == 3) {
@@ -2418,14 +3320,36 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (s->page == PAGE_HOME) {
-            int hp = HitPinned(s, pt);
-            if (hp >= 0) {
-                LaunchEntry(s, s->entries[s->pinned[hp]]);
+            int hedit = HitSectionEditBtn(s, pt);
+            if (hedit >= 0) {
+                BeginSectionEdit(s, hedit);
                 return 0;
             }
-            int hr = HitRecent(s, pt);
-            if (hr >= 0 && s->recentEntries[hr] >= 0) {
-                LaunchEntry(s, s->entries[s->recentEntries[hr]]);
+            int hsec = -1, hpos = -1;
+            if (HitSectionCell(s, pt, &hsec, &hpos)) {
+                // Arm a possible drag; the launch happens on
+                // button-up when the pointer stayed inside the
+                // drag threshold.
+                if (s->editSec >= 0)
+                    CommitSectionEdit(s, true);
+                s->dragCandidate = true;
+                s->dragging = false;
+                s->dragSec = hsec;
+                s->dragPos = hpos;
+                s->dragStart = pt;
+                s->dragPt = pt;
+                s->dropSec = -1;
+                s->selSec = hsec;
+                s->selPos = hpos;
+                s->section = SEC_PINNED;
+                SetCapture(hwnd);
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            int htitle = HitSectionTitle(s, pt);
+            if (htitle >= 0) {
+                BeginSectionEdit(s, htitle);
                 return 0;
             }
         } else if (s->page == PAGE_ALL) {
@@ -2442,30 +3366,84 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         // Click on empty menu space: hand focus back to the search box.
+        if (s->editSec >= 0)
+            CommitSectionEdit(s, true);
         SetSection(s, SEC_SEARCH);
         return 0;
     }
+    case WM_LBUTTONUP: {
+        if (s->dragCandidate) {
+            bool wasDragging = s->dragging;
+            int fromSec = s->dragSec, fromPos = s->dragPos;
+            int toSec = s->dropSec, toPos = s->dropPos;
+            s->dragCandidate = false;
+            s->dragging = false;
+            s->dropSec = -1;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+            if (wasDragging) {
+                if (toSec >= 0)
+                    MoveApp(s, fromSec, fromPos, toSec, toPos);
+                else
+                    InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                LaunchCell(s, fromSec, fromPos);
+            }
+            return 0;
+        }
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        if (s->dragCandidate || s->dragging) {
+            s->dragCandidate = false;
+            s->dragging = false;
+            s->dropSec = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
     case WM_RBUTTONDOWN: {
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
         POINT screenPt = pt;
         ClientToScreen(hwnd, &screenPt);
-        int entryIdx = -1;
+        // A right-click supersedes an armed/dragging left press.
+        if (s->dragCandidate || s->dragging) {
+            s->dragCandidate = false;
+            s->dragging = false;
+            s->dropSec = -1;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+        }
+        if (s->editSec >= 0)
+            CommitSectionEdit(s, true);
         if (s->page == PAGE_HOME) {
-            int hp = HitPinned(s, pt);
-            if (hp >= 0) entryIdx = s->pinned[hp];
-            else {
-                int hr = HitRecent(s, pt);
-                if (hr >= 0) entryIdx = s->recentEntries[hr];
+            int hsec = -1, hpos = -1;
+            if (HitSectionCell(s, pt, &hsec, &hpos)) {
+                s->selSec = hsec;
+                s->selPos = hpos;
+                s->section = SEC_PINNED;
+                InvalidateRect(hwnd, NULL, FALSE);
+                ShowEntryMenu(s, s->sectionEntries[hsec][hpos], screenPt);
+                return 0;
+            }
+            int htitle = HitSectionTitle(s, pt);
+            if (htitle >= 0) {
+                ShowSectionMenu(s, htitle, screenPt);
+                return 0;
             }
         } else if (s->page == PAGE_ALL) {
             int ha = HitAll(s, pt);
-            if (ha >= 0) entryIdx = s->allRows[ha].entry;
+            if (ha >= 0) {
+                ShowEntryMenu(s, s->allRows[ha].entry, screenPt);
+                return 0;
+            }
         } else {
             int hs = HitSearch(s, pt);
-            if (hs >= 0 && s->searchHits[hs] >= 0) entryIdx = s->searchHits[hs];
+            if (hs >= 0) {
+                ShowEntryMenu(s, s->searchHits[hs], screenPt);
+                return 0;
+            }
         }
-        if (entryIdx >= 0)
-            ShowEntryMenu(s, entryIdx, screenPt);
         return 0;
     }
     }

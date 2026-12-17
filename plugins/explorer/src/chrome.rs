@@ -597,13 +597,52 @@ fn glyph_fluent(glyph: i32) -> Option<u16> {
     })
 }
 
-/// Glyph in `rc`: the built-in Fluent mask first (regular variant, the
-/// caller's colour — navigation selection passes the accent colour and
-/// keeps it), the GDI-stroke shapes below as the fallback when a mask
-/// cannot be drawn. `G_SHORTCUT` shares the file mask shape, so it is
-/// always tinted accent blue to stay distinct from `G_FILE` (no arrow
-/// overlay).
+/// The shell_icon::known name for a place glyph (navigation pane
+/// entries, breadcrumb folders): these are shell places, not UI
+/// chrome, so v0.7.3 takes their system icons by default. Action
+/// glyphs (back/cut/copy/chevrons/...) stay tinted Fluent masks,
+/// matching Win11's monochrome command glyphs.
+fn place_known(glyph: i32) -> Option<&'static str> {
+    Some(match glyph {
+        G_FOLDER => "folder",
+        G_DRIVE => "drive",
+        G_RECYCLE => "recycle",
+        G_HOME => "home",
+        G_DESKTOP => "desktop",
+        G_DOC => "documents",
+        G_DOWNLOAD => "downloads",
+        G_PICTURE => "pictures",
+        G_MUSIC => "music",
+        G_VIDEO => "videos",
+        _ => return None,
+    })
+}
+
+/// Glyph in `rc`. Place glyphs (see `place_known`) draw the system
+/// icon first — registry CLSID/DefaultIcon and system resources via
+/// shell_icon, pixel-checked — and only fall through to the tinted
+/// mask when the system chain has nothing usable (the tinted route
+/// keeps the caller's colour, e.g. accent on the selected nav row).
+/// All other glyphs: the built-in Fluent mask first (regular
+/// variant, the caller's colour), the GDI-stroke shapes below as
+/// the fallback when a mask cannot be drawn. `G_SHORTCUT` shares
+/// the file mask shape, so it is always tinted accent blue to stay
+/// distinct from `G_FILE` (no arrow overlay).
 pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
+    if let Some(name) = place_known(glyph) {
+        let px = (rc.right - rc.left).min(rc.bottom - rc.top);
+        if px > 0 {
+            let (ic, src) = unsafe { winrust_common::shell_icon::known_with_source(name, px) };
+            let system_route = matches!(src, winrust_common::shell_icon::IconSource::Registry | winrust_common::shell_icon::IconSource::System);
+            if system_route && ic != 0 {
+                let x = rc.left + ((rc.right - rc.left) - px) / 2;
+                let y = rc.top + ((rc.bottom - rc.top) - px) / 2;
+                if unsafe { winrust_common::shell_icon::draw(hdc as isize, ic, x, y, px) } {
+                    return;
+                }
+            }
+        }
+    }
     if let Some(id) = glyph_fluent(glyph) {
         let px = (rc.right - rc.left).min(rc.bottom - rc.top);
         if px > 0 {

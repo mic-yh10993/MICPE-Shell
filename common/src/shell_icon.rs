@@ -1,10 +1,19 @@
 //! Runtime Windows shell icons, taken from the running Windows at draw time (nothing is bundled).
-//! The chain is PE-reliable: icon resources extracted by size from imageres.dll / shell32.dll / the
-//! native exe (PrivateExtractIconsW, then ExtractIconExW), then SHGetFileInfoW, then stock icons.
+//! v0.7.3 (user directive): the system icon chain is the default everywhere — navigation pane,
+//! settings, task manager, explorer windows and file types alike. File-type icons resolve
+//! generically through the registry (extension -> ProgID -> DefaultIcon, plus the direct
+//! extension and SystemFileAssociations DefaultIcon keys); namespace and known-folder icons
+//! resolve through their CLSID DefaultIcon registrations; software icons through the
+//! imageres/shell32/stock resource chain. The built-in Fluent masks are the fallback only when
+//! the system chain returns nothing usable, and the self-drawn glyph is the last resort.
 //! Every candidate is checked for actual pixels: in a PE image the shell icon services can hand
-//! back a non-null but blank HICON, which must not count as success. Returns an HICON as isize
-//! (0 = none); cached icons live for the process, callers must not destroy them (use `copy` when
-//! the caller owns the result).
+//! back a non-null but blank HICON, which must not count as success, and a generic placeholder
+//! (the system document/app artwork) counts as "system could not provide one". Returns an HICON
+//! as isize (0 = none); cached icons live for the process, callers must not destroy them (use
+//! `copy` when the caller owns the result). `known_with_source` / `file_with_source` report
+//! where an icon came from (registry / system / built-in / glyph) for CI evidence; each
+//! resolution is also logged once to %TEMP%\micpe-open.log. MICPE_ICON_FORCE_FALLBACK=1 forces
+//! the built-in fallback everywhere (CI evidence switch).
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows_sys::Win32::{
@@ -16,6 +25,64 @@ use windows_sys::Win32::{
 
 thread_local! {
     static CACHE: std::cell::RefCell<HashMap<String, isize>> = std::cell::RefCell::new(HashMap::new());
+    static SOURCES: std::cell::RefCell<HashMap<String, IconSource>> = std::cell::RefCell::new(HashMap::new());
+}
+
+/// Where a resolved icon came from, so CI can assert the system route
+/// and the built-in fallback route separately.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconSource {
+    /// A registry DefaultIcon registration (extension/ProgID/CLSID).
+    Registry,
+    /// The system chain: SHGetFileInfo, stock icons, system exe/dll
+    /// resources, or the file's own icon resource.
+    System,
+    /// A built-in Fluent mask (or a seeded built-in ICO reached
+    /// through the registry).
+    Builtin,
+    /// The self-drawn GDI glyph (last resort).
+    Glyph,
+    /// No icon at all.
+    None,
+}
+
+impl IconSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            IconSource::Registry => "registry",
+            IconSource::System => "system",
+            IconSource::Builtin => "builtin",
+            IconSource::Glyph => "glyph",
+            IconSource::None => "none",
+        }
+    }
+}
+
+/// One diagnostic line per icon resolution into %TEMP%\micpe-open.log
+/// (the log the core's seed and open chains already write; CI greps
+/// it). Best-effort only.
+fn icon_log(line: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("micpe-open.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// `cached` plus source bookkeeping: the first resolution of a key
+/// runs `make`, records where the icon came from, and logs it once.
+fn cached_with_source(key: String, make: impl FnOnce() -> (isize, IconSource, String)) -> (isize, IconSource) {
+    if let Some(v) = CACHE.with_borrow(|c| c.get(&key).copied()) {
+        let src = SOURCES.with_borrow(|c| c.get(&key).copied()).unwrap_or(IconSource::None);
+        return (v, src);
+    }
+    let (v, src, detail) = make();
+    icon_log(&format!("icon {key} source={} detail={detail}", src.name()));
+    CACHE.with_borrow_mut(|c| *c.entry(key.clone()).or_insert(v));
+    SOURCES.with_borrow_mut(|c| {
+        c.insert(key, src);
+    });
+    (v, src)
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -238,11 +305,233 @@ fn file_shget_icon(path: &str, px: i32, use_attrs: bool) -> isize {
     }
 }
 
-/// v0.7.1 CI evidence switch: force every file icon to the built-in
-/// fallback (MICPE_ICON_FORCE_FALLBACK=1).
+/// CI evidence switch: force every icon to the built-in fallback
+/// (MICPE_ICON_FORCE_FALLBACK=1). v0.7.1 applied it to file icons;
+/// v0.7.3 extends it to `known()` so both routes can be evidenced on
+/// every surface.
 fn icon_force_fallback() -> bool {
     static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.3: registry-driven generic icon resolution
+// ---------------------------------------------------------------------------
+// File types are never hardcoded per extension: the registry decides.
+//   HKCU\...\Explorer\FileExts\<ext>\UserChoice ProgId
+//   HKCR\<ext> (default) ProgID -> HKCR\<ProgID>\DefaultIcon
+//   HKCR\<ext>\DefaultIcon
+//   HKCR\SystemFileAssociations\<ext>\DefaultIcon
+// Namespace / known-folder icons come from CLSID DefaultIcon keys
+// (Explorer\CLSID first for desktop namespace items, then
+// HKCR\CLSID). Every extracted icon is pixel-checked with `accept`.
+
+/// A registry string value, trimmed; None when missing or empty.
+/// `name` "" reads the key's default value.
+fn reg_text(path: &str, name: &str) -> Option<String> {
+    crate::reg::get_text(path, name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Expand %VAR% references from the process environment; unknown
+/// variables are left as-is (the file-existence check then rejects).
+fn expand_env(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i + 1..];
+        match tail.find('%') {
+            Some(j) => {
+                let var = &tail[..j];
+                match std::env::var(var) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => {
+                        out.push('%');
+                        out.push_str(var);
+                        out.push('%');
+                    }
+                }
+                rest = &tail[j + 1..];
+            }
+            None => {
+                out.push_str(&rest[i..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parse a DefaultIcon value into (file, index): "path,12",
+/// "path,-109" (negative = resource id), "@path,-109" (indirect
+/// string form), quoted paths, %VARS%, and "%1" (the file itself,
+/// resolved against `self_path`). A bare file name is taken from
+/// System32. None when the value cannot name an icon file.
+fn parse_default_icon(value: &str, self_path: Option<&str>) -> Option<(String, i32)> {
+    let mut v = value.trim().to_string();
+    if v.is_empty() {
+        return None;
+    }
+    if let Some(stripped) = v.strip_prefix('@') {
+        v = stripped.trim().to_string();
+    }
+    if v.trim_matches('"') == "%1" {
+        return self_path.map(|p| (p.to_string(), 0));
+    }
+    let (path_part, index) = if let Some(rest) = v.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let tail = rest[end + 1..].trim().trim_start_matches(',').trim();
+        let idx = if tail.is_empty() { 0 } else { tail.parse::<i32>().ok()? };
+        (rest[..end].to_string(), idx)
+    } else {
+        match v.rsplit_once(',') {
+            Some((p, tail)) if tail.trim().parse::<i32>().is_ok() => {
+                (p.trim().trim_matches('"').to_string(), tail.trim().parse::<i32>().unwrap())
+            }
+            _ => (v.trim().trim_matches('"').to_string(), 0),
+        }
+    };
+    let mut path = expand_env(&path_part);
+    if path == "%1" {
+        return self_path.map(|p| (p.to_string(), index));
+    }
+    if !path.contains('\\') && !path.contains('/') {
+        path = sys32(&path);
+    }
+    if path.is_empty() {
+        return None;
+    }
+    Some((path, index))
+}
+
+/// True when `path` is our own core exe: a DefaultIcon pointing at
+/// MICPE-Shell.exe is a seeded built-in ICO, not a system icon, and
+/// is labelled Builtin so CI can tell the routes apart.
+fn is_our_core_icon(path: &str) -> bool {
+    std::path::Path::new(path).file_name().is_some_and(|n| n.eq_ignore_ascii_case("MICPE-Shell.exe"))
+}
+
+/// Extract + pixel-check the icon a DefaultIcon value names.
+fn icon_from_value(value: &str, px: i32, self_path: Option<&str>) -> (isize, IconSource) {
+    let Some((path, index)) = parse_default_icon(value, self_path) else {
+        return (0, IconSource::None);
+    };
+    if !std::path::Path::new(&path).is_file() {
+        return (0, IconSource::None);
+    }
+    let ic = resource_uncached(&path, index, px);
+    if ic == 0 {
+        return (0, IconSource::None);
+    }
+    let src = if is_our_core_icon(&path) { IconSource::Builtin } else { IconSource::Registry };
+    (ic, src)
+}
+
+/// The icon registered at `<key_path>` value `value_name` ("" = the
+/// default value), e.g. HKCR\.txt\DefaultIcon.
+fn registry_icon_at(key_path: &str, value_name: &str, px: i32, self_path: Option<&str>) -> (isize, IconSource) {
+    match reg_text(key_path, value_name) {
+        Some(v) => icon_from_value(&v, px, self_path),
+        None => (0, IconSource::None),
+    }
+}
+
+/// A CLSID's DefaultIcon. Desktop namespace items resolve through
+/// Explorer\CLSID\<clsid>\DefaultIcon (HKCU, then HKLM); everything
+/// else through HKCR\CLSID\<clsid>\DefaultIcon. `value_name` picks a
+/// named value first (the Recycle Bin's "empty"/"full"), then the
+/// default value.
+fn clsid_icon(clsid: &str, value_name: Option<&str>, px: i32) -> (isize, IconSource) {
+    let names: Vec<&str> = match value_name {
+        Some(n) => vec![n, ""],
+        None => vec![""],
+    };
+    for root in ["HKCU", "HKLM"] {
+        for n in &names {
+            let (ic, src) = registry_icon_at(&format!(r"{root}\Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{clsid}\DefaultIcon"), n, px, None);
+            if ic != 0 {
+                return (ic, src);
+            }
+        }
+    }
+    for n in &names {
+        let (ic, src) = registry_icon_at(&format!(r"HKCR\CLSID\{clsid}\DefaultIcon"), n, px, None);
+        if ic != 0 {
+            return (ic, src);
+        }
+    }
+    (0, IconSource::None)
+}
+
+/// HKCR\<key>\DefaultIcon for the plain class keys (Folder,
+/// Directory, Drive, Unknown, lnkfile, ...).
+fn classes_icon(key: &str, px: i32) -> (isize, IconSource) {
+    registry_icon_at(&format!(r"HKCR\{key}\DefaultIcon"), "", px, None)
+}
+
+/// A ProgID's DefaultIcon. The executable ProgIDs (exefile, dllfile,
+/// ...) mean "%1": the file's own icon resource wins, exactly as
+/// the shell resolves them; the registered generic icon is only
+/// used when the file carries no usable icon of its own. A ProgID
+/// without a DefaultIcon hops through its CLSID registration.
+fn progid_icon(progid: &str, px: i32, self_path: Option<&str>) -> (isize, IconSource, String) {
+    let low = progid.to_lowercase();
+    if matches!(low.as_str(), "exefile" | "dllfile" | "comfile" | "scrfile" | "cplfile" | "ocxfile") {
+        if let Some(p) = self_path {
+            let ic = resource_uncached(p, 0, px);
+            if ic != 0 {
+                return (ic, IconSource::System, format!("progid {progid} %1 own-resource"));
+            }
+        }
+    }
+    let (ic, src) = registry_icon_at(&format!(r"HKCR\{progid}\DefaultIcon"), "", px, self_path);
+    if ic != 0 {
+        return (ic, src, format!(r"HKCR\{progid}\DefaultIcon"));
+    }
+    if let Some(clsid) = reg_text(&format!(r"HKCR\{progid}\CLSID"), "") {
+        let (ic, src) = clsid_icon(&clsid, None, px);
+        if ic != 0 {
+            return (ic, src, format!(r"HKCR\{progid}\CLSID->{clsid}"));
+        }
+    }
+    (0, IconSource::None, String::new())
+}
+
+/// The registry icon for a file extension (no dot, any case):
+/// UserChoice ProgID, then HKCR\<ext> ProgID, then the direct
+/// extension DefaultIcon, then SystemFileAssociations.
+fn registry_icon_for_ext(ext: &str, px: i32, self_path: &str) -> (isize, IconSource, String) {
+    let extd = format!(".{}", ext.to_lowercase());
+    if let Some(progid) = reg_text(&format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extd}\UserChoice"), "ProgId") {
+        let r = progid_icon(&progid, px, Some(self_path));
+        if r.0 != 0 {
+            return (r.0, r.1, format!("UserChoice {}", r.2));
+        }
+    }
+    if let Some(progid) = reg_text(&format!(r"HKCR\{extd}"), "") {
+        let r = progid_icon(&progid, px, Some(self_path));
+        if r.0 != 0 {
+            return r;
+        }
+    }
+    let (ic, src) = registry_icon_at(&format!(r"HKCR\{extd}\DefaultIcon"), "", px, Some(self_path));
+    if ic != 0 {
+        return (ic, src, format!(r"HKCR\{extd}\DefaultIcon"));
+    }
+    let (ic, src) = registry_icon_at(&format!(r"HKCR\SystemFileAssociations\{extd}\DefaultIcon"), "", px, Some(self_path));
+    if ic != 0 {
+        return (ic, src, format!(r"HKCR\SystemFileAssociations\{extd}\DefaultIcon"));
+    }
+    (0, IconSource::None, String::new())
+}
+
+/// The first {CLSID} in a parsing name ("::{20D04FE0-...}"), braces
+/// included, upper-cased for registry use.
+fn extract_clsid(path: &str) -> Option<String> {
+    let start = path.find('{')?;
+    let end = path[start..].find('}')? + start;
+    Some(path[start..=end].to_uppercase())
 }
 
 fn is_drive_root(path: &str) -> bool {
@@ -260,12 +549,32 @@ fn drive_resource(path: &str, px: i32) -> isize {
     unsafe { dll(&sys32("shell32.dll"), index, px) }
 }
 
-fn file_uncached(path: &str, px: i32) -> isize {
+fn file_uncached(path: &str, px: i32) -> (isize, IconSource, String) {
     let low = path.to_lowercase();
     if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
-        return unsafe { known("thispc", px) };
+        let (ic, src) = unsafe { known_with_source("thispc", px) };
+        return (ic, src, "namespace thispc".into());
+    }
+    if low.contains("645ff040-5081-101b-9f08-00aa002f954e") {
+        let (ic, src) = unsafe { known_with_source("recycle", px) };
+        return (ic, src, "namespace recycle".into());
+    }
+    if low.starts_with("shell:") || low.starts_with("::{") {
+        let ic = shget_icon(path, px, false);
+        if ic != 0 {
+            return (ic, IconSource::System, "SHGetFileInfo parsing-name".into());
+        }
+        if let Some(clsid) = extract_clsid(path) {
+            let (ic, src) = clsid_icon(&clsid, None, px);
+            if ic != 0 {
+                return (ic, src, format!("CLSID {clsid} DefaultIcon"));
+            }
+        }
+        return builtin_known("file", px);
     }
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    // The kind table is only the built-in fallback classifier now;
+    // the system route above it is registry-driven and generic.
     let kind = match ext.as_str() {
         "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tif" | "tiff" | "webp" | "heic" | "avif" => "image",
         "txt" | "md" | "log" | "ini" | "rtf" => "text",
@@ -276,65 +585,101 @@ fn file_uncached(path: &str, px: i32) -> isize {
         "exe" | "dll" | "com" | "scr" | "msi" => "app",
         _ => "file",
     };
-    // v0.7.1: system chain first; blank or generic-placeholder
-    // results fall through to the built-in icon for the type.
     if icon_force_fallback() {
-        if is_drive_root(path) {
-            return unsafe { glyph_icon("drive", px) };
-        }
-        if std::path::Path::new(path).is_dir() {
-            return unsafe { glyph_icon("folder", px) };
-        }
-        return unsafe { glyph_icon(kind, px) };
+        let name = if is_drive_root(path) {
+            "drive"
+        } else if std::path::Path::new(path).is_dir() {
+            "folder"
+        } else {
+            kind
+        };
+        let (ic, src, d) = builtin_known(name, px);
+        return (ic, src, format!("forced-fallback {d}"));
     }
     if is_drive_root(path) {
-        let ic = drive_resource(path, px);
+        let (ic, src) = classes_icon("Drive", px);
         if ic != 0 {
-            return ic;
+            return (ic, src, r"HKCR\Drive\DefaultIcon".into());
         }
         let ic = file_shget_icon(path, px, false);
         if ic != 0 {
-            return ic;
+            return (ic, IconSource::System, "SHGetFileInfo drive".into());
+        }
+        let ic = drive_resource(path, px);
+        if ic != 0 {
+            return (ic, IconSource::System, "shell32 drive resource".into());
         }
         let ic = unsafe { stock(SIID_DRIVEFIXED as u32, px) };
         if ic != 0 {
-            return ic;
+            return (ic, IconSource::System, "stock drive".into());
         }
-        return unsafe { glyph_icon("drive", px) };
+        return builtin_known("drive", px);
     }
-    if matches!(ext.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
-        let ic = resource_uncached(path, 0, px);
+    if std::path::Path::new(path).is_dir() {
+        for key in ["Folder", "Directory"] {
+            let (ic, src) = classes_icon(key, px);
+            if ic != 0 {
+                return (ic, src, format!(r"HKCR\{key}\DefaultIcon"));
+            }
+        }
+        let ic = file_shget_icon(path, px, false);
         if ic != 0 {
-            return ic;
+            return (ic, IconSource::System, "SHGetFileInfo folder".into());
+        }
+        let ic = unsafe { dll(&sys32("imageres.dll"), -3, px) };
+        if ic != 0 {
+            return (ic, IconSource::System, "imageres -3".into());
+        }
+        let ic = file_shget_icon(path, px, true);
+        if ic != 0 {
+            return (ic, IconSource::System, "SHGetFileInfo folder attrs".into());
+        }
+        let ic = unsafe { dll(&sys32("shell32.dll"), 3, px) };
+        if ic != 0 {
+            return (ic, IconSource::System, "shell32 3".into());
+        }
+        return builtin_known("folder", px);
+    }
+    // Regular files: registry DefaultIcon (generic, per extension)
+    // -> SHGetFileInfo (generic placeholders rejected) -> the file's
+    // own icon resource for executables -> built-in fallback.
+    if !ext.is_empty() {
+        let (ic, src, d) = registry_icon_for_ext(&ext, px, path);
+        if ic != 0 {
+            return (ic, src, d);
         }
     }
     let ic = file_shget_icon(path, px, false);
     if ic != 0 {
-        return ic;
+        return (ic, IconSource::System, "SHGetFileInfo".into());
     }
-    if std::path::Path::new(path).is_dir() {
-        let ic = unsafe { dll(&sys32("imageres.dll"), -3, px) };
+    if matches!(ext.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
+        let ic = resource_uncached(path, 0, px);
         if ic != 0 {
-            return ic;
+            return (ic, IconSource::System, "own-resource".into());
         }
     }
     let ic = file_shget_icon(path, px, true);
     if ic != 0 {
-        return ic;
+        return (ic, IconSource::System, "SHGetFileInfo attrs".into());
     }
-    if std::path::Path::new(path).is_dir() {
-        let ic = unsafe { dll(&sys32("shell32.dll"), 3, px) };
-        if ic != 0 {
-            return ic;
-        }
-        return unsafe { glyph_icon("folder", px) };
-    }
-    unsafe { glyph_icon(kind, px) }
+    builtin_known(kind, px)
+}
+
+/// The shell's icon for a real path (file, folder, drive root, exe, shell parsing name),
+/// with where it came from.
+pub unsafe fn file_with_source(path: &str, px: i32) -> (isize, IconSource) {
+    cached_with_source(format!("file:{}:{px}", path.to_lowercase()), || file_uncached(path, px))
 }
 
 /// The shell's icon for a real path (file, folder, drive root, exe, shell parsing name).
 pub unsafe fn file(path: &str, px: i32) -> isize {
-    cached(format!("file:{}:{px}", path.to_lowercase()), || file_uncached(path, px))
+    unsafe { file_with_source(path, px).0 }
+}
+
+/// Where `file(path, px)`'s icon came from (resolves it if needed).
+pub fn file_source(path: &str, px: i32) -> IconSource {
+    unsafe { file_with_source(path, px).1 }
 }
 
 /// System32\Taskmgr.exe is our own MICPE-TaskMgr behind PECMD's hard link (same size as the
@@ -397,65 +742,183 @@ fn fluent_known(name: &str) -> Option<(u16, u32)> {
     })
 }
 
-/// A named Windows icon for our own components and settings categories, aligned with the originals.
-/// Own-component icons come from imageres/shell32 resources, never from explorer.exe/taskmgr.exe:
-/// in PE those names are PECMD links to our own exes and would yield generic icons.
-/// Built-in Fluent masks come first (pixel-checked at build time inside
-/// `fluent::icon`); a name without a mask, or a mask that fails the
-/// pixel check, falls through to the system chain and finally to the
-/// self-drawn glyph, so no surface ever ends up blank.
-pub unsafe fn known(name: &str, px: i32) -> isize {
-    if let Some((id, color)) = fluent_known(name) {
-        let ic = crate::fluent::icon(id, true, px, color);
+/// The system route for a `known` name: registry CLSID/class
+/// DefaultIcon registrations first for namespace and known-folder
+/// icons, then the imageres/shell32/stock resource chain, then
+/// SHGetFileInfo parsing names. Own-component icons come from
+/// imageres/shell32 resources, never from explorer.exe/taskmgr.exe:
+/// in PE those names are PECMD links to our own exes and would yield
+/// generic icons (the taskmgr_native guard is retained). Returns
+/// (0, None, "") when the system chain has nothing usable.
+fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
+    fn sys(ic: isize, detail: &str) -> (isize, IconSource, String) {
         if ic != 0 {
-            return ic;
+            (ic, IconSource::System, detail.to_string())
+        } else {
+            (0, IconSource::None, String::new())
         }
+    }
+    fn reg(r: (isize, IconSource), detail: &str) -> (isize, IconSource, String) {
+        if r.0 != 0 {
+            (r.0, r.1, detail.to_string())
+        } else {
+            (0, IconSource::None, String::new())
+        }
+    }
+    fn or(a: (isize, IconSource, String), b: (isize, IconSource, String)) -> (isize, IconSource, String) {
+        if a.0 != 0 { a } else { b }
     }
     unsafe {
         let imageres = sys32("imageres.dll");
         let shell32 = sys32("shell32.dll");
-        let ic = match name {
-            "explorer" => first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))),
-            "thispc" => first(shget_icon("shell:MyComputerFolder", px, false), first(dll(&imageres, -109, px), first(dll(&shell32, 15, px), stock(SIID_DESKTOPPC as u32, px)))),
-            "settings" => first(dll(&imageres, -27, px), first(dll(&sys32("control.exe"), 0, px), stock(SIID_SETTINGS as u32, px))),
+        match name {
+            "thispc" => or(
+                reg(clsid_icon("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", None, px), "CLSID ThisPC DefaultIcon"),
+                or(
+                    sys(shget_icon("shell:MyComputerFolder", px, false), "SHGetFileInfo shell:MyComputerFolder"),
+                    sys(first(dll(&imageres, -109, px), first(dll(&shell32, 15, px), stock(SIID_DESKTOPPC as u32, px))), "imageres/shell32/stock thispc"),
+                ),
+            ),
+            "recycle" => or(
+                reg(clsid_icon("{645FF040-5081-101B-9F08-00AA002F954E}", Some("empty"), px), "CLSID RecycleBin DefaultIcon empty"),
+                sys(first(dll(&imageres, -55, px), first(dll(&shell32, 31, px), stock(SIID_RECYCLER as u32, px))), "imageres/shell32/stock recycle"),
+            ),
+            "recycle_full" => or(
+                reg(clsid_icon("{645FF040-5081-101B-9F08-00AA002F954E}", Some("full"), px), "CLSID RecycleBin DefaultIcon full"),
+                sys(first(dll(&imageres, -54, px), first(dll(&shell32, 32, px), stock(SIID_RECYCLERFULL as u32, px))), "imageres/shell32/stock recycle-full"),
+            ),
+            "desktop" => or(
+                reg(clsid_icon("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", None, px), "CLSID Desktop DefaultIcon"),
+                sys(first(dll(&imageres, -183, px), shell_folder("Desktop", px)), "imageres -183 / Desktop folder"),
+            ),
+            "downloads" => or(
+                reg(clsid_icon("{374DE290-123F-4565-9164-39C4925E467B}", None, px), "CLSID Downloads DefaultIcon"),
+                sys(first(dll(&imageres, -184, px), shell_folder("Downloads", px)), "imageres -184 / Downloads folder"),
+            ),
+            "documents" => or(
+                reg(clsid_icon("{FDD39AD0-238F-46AF-9275-6C95439B08C1}", None, px), "CLSID Documents DefaultIcon"),
+                sys(first(dll(&imageres, -112, px), shell_folder("Personal", px)), "imageres -112 / Documents folder"),
+            ),
+            "pictures" => or(
+                reg(clsid_icon("{33E28130-4E1E-4676-835A-98395C3BC3BB}", None, px), "CLSID Pictures DefaultIcon"),
+                sys(first(dll(&imageres, -113, px), shell_folder("My Pictures", px)), "imageres -113 / Pictures folder"),
+            ),
+            "music" => or(
+                reg(clsid_icon("{4BD8D571-6D19-48D3-BE97-422220080E43}", None, px), "CLSID Music DefaultIcon"),
+                sys(first(dll(&imageres, -108, px), shell_folder("My Music", px)), "imageres -108 / Music folder"),
+            ),
+            "videos" => or(
+                reg(clsid_icon("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}", None, px), "CLSID Videos DefaultIcon"),
+                sys(first(dll(&imageres, -189, px), shell_folder("My Video", px)), "imageres -189 / Videos folder"),
+            ),
+            "home" => or(
+                reg(clsid_icon("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", None, px), "CLSID UserFiles DefaultIcon"),
+                sys(first(shell_folder("Profile", px), first(dll(&imageres, -3, px), stock(SIID_FOLDER as u32, px))), "Profile folder / imageres -3"),
+            ),
+            "folder" | "explorer" => or(
+                reg(classes_icon("Folder", px), r"HKCR\Folder\DefaultIcon"),
+                or(
+                    reg(classes_icon("Directory", px), r"HKCR\Directory\DefaultIcon"),
+                    sys(first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))), "imageres -3 / shell32 3 / stock folder"),
+                ),
+            ),
+            "drive" => or(
+                reg(classes_icon("Drive", px), r"HKCR\Drive\DefaultIcon"),
+                sys(first(dll(&shell32, 8, px), stock(SIID_DRIVEFIXED as u32, px)), "shell32 8 / stock drive"),
+            ),
+            "settings" => or(
+                reg(clsid_icon("{26EE0668-A00A-44D7-9371-BEB064C98683}", None, px), "CLSID ControlPanel DefaultIcon"),
+                sys(first(dll(&imageres, -27, px), first(dll(&sys32("control.exe"), 0, px), stock(SIID_SETTINGS as u32, px))), "imageres -27 / control.exe / stock settings"),
+            ),
             "taskmgr" => match taskmgr_native() {
-                Some(native) => first(dll(&native, 0, px), stock(SIID_APPLICATION as u32, px)),
-                None => 0, // no unpolluted native source: the caller draws its glyph fallback
+                Some(native) => sys(first(dll(&native, 0, px), stock(SIID_APPLICATION as u32, px)), "native Taskmgr.exe / stock application"),
+                None => (0, IconSource::None, String::new()), // no unpolluted native source: built-in fallback
             },
-            "cmd" => first(dll(&sys32("cmd.exe"), 0, px), file(&sys32("cmd.exe"), px)),
-            "regedit" => first(dll(&win_dir("regedit.exe"), 0, px), file(&win_dir("regedit.exe"), px)),
-            "photo" => first(dll(&imageres, -70, px), dll(&imageres, -113, px)),
-            "recycle" => first(dll(&imageres, -55, px), first(dll(&shell32, 31, px), stock(SIID_RECYCLER as u32, px))),
-            "recycle_full" => first(dll(&imageres, -54, px), first(dll(&shell32, 32, px), stock(SIID_RECYCLERFULL as u32, px))),
-            "folder" | "home" => first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))),
-            "desktop" => first(dll(&imageres, -183, px), shell_folder("Desktop", px)),
-            "downloads" => first(dll(&imageres, -184, px), shell_folder("Downloads", px)),
-            "documents" => first(dll(&imageres, -112, px), shell_folder("Personal", px)),
-            "pictures" => first(dll(&imageres, -113, px), shell_folder("My Pictures", px)),
-            "music" => first(dll(&imageres, -108, px), shell_folder("My Music", px)),
-            "videos" => first(dll(&imageres, -189, px), shell_folder("My Video", px)),
-            "drive" => first(dll(&shell32, 8, px), stock(SIID_DRIVEFIXED as u32, px)),
-            "display" => first(dll(&shell32, 15, px), first(dll(&imageres, -109, px), stock(SIID_DESKTOPPC as u32, px))),
-            "sound" => first(dll(&sys32("mmres.dll"), -3010, px), first(dll(&shell32, 40, px), stock(SIID_AUDIOFILES as u32, px))),
-            "network" => first(dll(&imageres, -25, px), first(dll(&shell32, 17, px), stock(SIID_NETWORKCONNECT as u32, px))),
-            "bluetooth" => first(dll(&sys32("fsquirt.exe"), 0, px), first(dll(&shell32, 13, px), stock(SIID_INTERNET as u32, px))),
-            "personalization" => first(dll(&imageres, -113, px), dll(&imageres, -70, px)),
-            "taskbar" => first(dll(&imageres, -183, px), first(dll(&shell32, 3, px), stock(SIID_SETTINGS as u32, px))),
-            "about" => first(stock(SIID_INFO as u32, px), dll(&shell32, 23, px)),
-            "language" => first(dll(&shell32, 13, px), stock(SIID_WORLD as u32, px)),
-            // the personalization rows: distinct Windows resources, 0 (glyph fallback) rather than
+            "cmd" => sys(first(dll(&sys32("cmd.exe"), 0, px), file(&sys32("cmd.exe"), px)), "cmd.exe resource"),
+            "regedit" => sys(first(dll(&win_dir("regedit.exe"), 0, px), file(&win_dir("regedit.exe"), px)), "regedit.exe resource"),
+            "photo" => sys(first(dll(&imageres, -70, px), dll(&imageres, -113, px)), "imageres -70/-113"),
+            "display" => sys(first(dll(&shell32, 15, px), first(dll(&imageres, -109, px), stock(SIID_DESKTOPPC as u32, px))), "shell32 15 / imageres -109 / stock"),
+            "sound" => sys(first(dll(&sys32("mmres.dll"), -3010, px), first(dll(&shell32, 40, px), stock(SIID_AUDIOFILES as u32, px))), "mmres -3010 / shell32 40 / stock"),
+            "network" => or(
+                reg(clsid_icon("{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", None, px), "CLSID Network DefaultIcon"),
+                sys(first(dll(&imageres, -25, px), first(dll(&shell32, 17, px), stock(SIID_NETWORKCONNECT as u32, px))), "imageres -25 / shell32 17 / stock"),
+            ),
+            "bluetooth" => sys(first(dll(&sys32("fsquirt.exe"), 0, px), first(dll(&shell32, 13, px), stock(SIID_INTERNET as u32, px))), "fsquirt.exe / shell32 13 / stock"),
+            "personalization" => sys(first(dll(&imageres, -113, px), dll(&imageres, -70, px)), "imageres -113/-70"),
+            "taskbar" => sys(first(dll(&imageres, -183, px), first(dll(&shell32, 3, px), stock(SIID_SETTINGS as u32, px))), "imageres -183 / shell32 3 / stock"),
+            "about" => sys(first(stock(SIID_INFO as u32, px), dll(&shell32, 23, px)), "stock info / shell32 23"),
+            "language" => sys(first(dll(&shell32, 13, px), stock(SIID_WORLD as u32, px)), "shell32 13 / stock world"),
+            // the personalization rows: distinct Windows resources, 0 (built-in fallback) rather than
             // one shared generic document icon when the resources are missing
-            "theme" => first(dll(&imageres, -183, px), dll(&shell32, 15, px)),
-            "accent" => dll(&imageres, -115, px),
-            "accent_custom" => 0, // no distinct Windows resource: the row's edit glyph is the visible fallback
-            "wallpaper" => first(dll(&imageres, -113, px), dll(&imageres, -70, px)),
-            "app" => first(dll(&shell32, 2, px), stock(SIID_APPLICATION as u32, px)),
-            _ => 0,
-        };
-        // Extreme-slim PE: imageres/shell32 resources and stock icons may all be missing or blank.
-        // Core icons must still be visible, so the last resort is our own drawn glyph icon.
-        if ic != 0 { ic } else { glyph_icon(name, px) }
+            "theme" => sys(first(dll(&imageres, -183, px), dll(&shell32, 15, px)), "imageres -183 / shell32 15"),
+            "accent" => sys(dll(&imageres, -115, px), "imageres -115"),
+            "accent_custom" => (0, IconSource::None, String::new()), // no distinct Windows resource: built-in edit glyph
+            "wallpaper" => sys(first(dll(&imageres, -113, px), dll(&imageres, -70, px)), "imageres -113/-70"),
+            "app" => sys(first(dll(&shell32, 2, px), stock(SIID_APPLICATION as u32, px)), "shell32 2 / stock application"),
+            "file" => or(
+                reg(classes_icon("Unknown", px), r"HKCR\Unknown\DefaultIcon"),
+                sys(first(stock(SIID_DOCNOASSOC as u32, px), dll(&shell32, 0, px)), "stock docnoassoc / shell32 0"),
+            ),
+            // File-kind names reached through known(): the registry
+            // route for a representative extension, generic as ever.
+            "text" => registry_icon_for_ext("txt", px, "micpe-probe.txt"),
+            "image" => registry_icon_for_ext("png", px, "micpe-probe.png"),
+            "archive" => registry_icon_for_ext("zip", px, "micpe-probe.zip"),
+            // lnkfile's DefaultIcon is "%1" (the target's icon): no
+            // standalone system shortcut icon exists, so this stays
+            // on the built-in route (accent-blue document, no arrow).
+            "shortcut" => reg(classes_icon("lnkfile", px), r"HKCR\lnkfile\DefaultIcon"),
+            _ => (0, IconSource::None, String::new()),
+        }
     }
+}
+
+/// The built-in route for a `known` name: the Fluent mask first
+/// (pixel-checked inside `fluent::icon`), then the self-drawn GDI
+/// glyph, so no surface ever ends up blank.
+fn builtin_known(name: &str, px: i32) -> (isize, IconSource, String) {
+    if let Some((id, color)) = fluent_known(name) {
+        let ic = crate::fluent::icon(id, true, px, color);
+        if ic != 0 {
+            return (ic, IconSource::Builtin, "fluent-mask".into());
+        }
+    }
+    let ic = unsafe { glyph_icon(name, px) };
+    if ic != 0 {
+        (ic, IconSource::Glyph, "gdi-glyph".into())
+    } else {
+        (0, IconSource::None, String::new())
+    }
+}
+
+/// A named Windows icon for our own components and settings categories, aligned with the
+/// originals, with where it came from. v0.7.3: the system chain is the default on every
+/// surface (registry DefaultIcon registrations, then imageres/shell32/stock resources);
+/// the built-in Fluent mask is the fallback when the system chain returns nothing usable,
+/// and the self-drawn glyph is the last resort. MICPE_ICON_FORCE_FALLBACK=1 skips straight
+/// to the built-in route for CI evidence.
+pub unsafe fn known_with_source(name: &str, px: i32) -> (isize, IconSource) {
+    cached_with_source(format!("known:{name}:{px}"), || {
+        if icon_force_fallback() {
+            let (ic, src, d) = builtin_known(name, px);
+            return (ic, src, format!("forced-fallback {d}"));
+        }
+        let (ic, src, d) = system_known(name, px);
+        if ic != 0 {
+            return (ic, src, d);
+        }
+        builtin_known(name, px)
+    })
+}
+
+/// A named Windows icon for our own components and settings categories (see `known_with_source`).
+pub unsafe fn known(name: &str, px: i32) -> isize {
+    unsafe { known_with_source(name, px).0 }
+}
+
+/// Where `known(name, px)`'s icon came from (resolves it if needed).
+pub fn known_source(name: &str, px: i32) -> IconSource {
+    unsafe { known_with_source(name, px).1 }
 }
 
 /// A known folder's own shell icon (Desktop, Downloads, ...), by its real path.
@@ -467,6 +930,7 @@ unsafe fn shell_folder(name: &str, px: i32) -> isize {
         "Personal" => GUID { data1: 0xFDD39AD0, data2: 0x238F, data3: 0x46AF, data4: [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7] },
         "My Pictures" => GUID { data1: 0x33E28130, data2: 0x4E1E, data3: 0x4676, data4: [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB] },
         "My Music" => GUID { data1: 0x4BD8D571, data2: 0x6D19, data3: 0x48D3, data4: [0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43] },
+        "Profile" => GUID { data1: 0x5E6C858F, data2: 0x0E22, data3: 0x4760, data4: [0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73] },
         _ => GUID { data1: 0x18989B1D, data2: 0x99B5, data3: 0x455B, data4: [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC] },
     };
     unsafe {

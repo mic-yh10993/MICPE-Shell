@@ -744,10 +744,15 @@ unsafe extern "system" {
 // v0.7.1: file-icon fallback. File icons come from the system chain
 // first (DefView's image list); an icon that draws nothing (blank) or
 // is the generic placeholder (pixel-identical to the system's generic
-// document/app icon) counts as "system could not provide one" and the
-// built-in Fluent icon for the item type is drawn instead. Verdicts
-// are cached per (image list, index). MICPE_ICON_FORCE_FALLBACK=1
-// forces the fallback path for CI evidence.
+// document/app icon) counts as "system could not provide one" and a
+// replacement icon is drawn instead. Verdicts are cached per (image
+// list, index). MICPE_ICON_FORCE_FALLBACK=1 forces the fallback path
+// for CI evidence.
+// v0.7.3: the replacement is itself system-first — shell_icon::file
+// resolves the item's registry DefaultIcon (extension -> ProgID ->
+// DefaultIcon) and system resources with pixel checks before any
+// built-in Fluent icon, so a PE image list failure no longer drops
+// straight to built-in artwork when the registry route works.
 // ---------------------------------------------------------------------------
 
 fn icon_force_fallback() -> bool {
@@ -876,8 +881,11 @@ unsafe fn list_icon_bad(s: &State, himl: isize, i: i32, item: i32) -> bool {
     bad
 }
 
-/// Built-in icon kind for one list item (folder / drive / by extension).
-fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
+/// One list item's path for icon resolution: the filesystem path
+/// when it has one, else its desktop parsing name ("::{CLSID}" for
+/// namespace items like This PC / Recycle Bin), which
+/// shell_icon::file resolves through the registry CLSID route.
+fn item_path(s: &State, item: i32) -> (String, bool) {
     let mut is_folder = false;
     let mut path = String::new();
     if let Some(fv) = commands::folder_view2(s) {
@@ -887,14 +895,25 @@ fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
                     if let Ok(attrs) = it.GetAttributes(windows::Win32::System::SystemServices::SFGAO_FOLDER) {
                         is_folder = attrs.0 & windows::Win32::System::SystemServices::SFGAO_FOLDER.0 != 0;
                     }
-                    if let Ok(p) = it.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) {
-                        path = p.to_string().unwrap_or_default();
-                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                    for sigdn in [windows::Win32::UI::Shell::SIGDN_FILESYSPATH, windows::Win32::UI::Shell::SIGDN_DESKTOPABSOLUTEPARSING] {
+                        if let Ok(p) = it.GetDisplayName(sigdn) {
+                            path = p.to_string().unwrap_or_default();
+                            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                            if !path.is_empty() {
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
     }
+    (path, is_folder)
+}
+
+/// Built-in icon kind for one list item (folder / drive / by extension).
+fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
+    let (path, is_folder) = item_path(s, item);
     let low = path.to_lowercase();
     let b = path.as_bytes();
     if b.len() >= 2 && b[1] == b':' && b.len() <= 3 {
@@ -931,13 +950,24 @@ fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
     }
 }
 
-/// Draw the built-in fallback icon for `item` centred in `rc`.
+/// Draw the replacement icon for `item` centred in `rc`, used when
+/// DefView's image-list icon is blank or generic. v0.7.3: the
+/// replacement itself is system-first — shell_icon::file resolves
+/// the item's registry DefaultIcon / system chain with pixel checks
+/// (DefView's list can be broken in PE while direct extraction
+/// works), and only its built-in fallback draws the Fluent icon.
+/// MICPE_ICON_FORCE_FALLBACK=1 forces the built-in route inside
+/// shell_icon, matching list_icon_bad's forced verdict.
 unsafe fn draw_fallback_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) {
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
     let px = w.min(h).clamp(12, 64);
-    let kind = fallback_kind(s, item, text);
-    let icon = winrust_common::shell_icon::glyph_icon(kind, px);
+    let (path, _) = item_path(s, item);
+    let icon = if !path.is_empty() {
+        winrust_common::shell_icon::file(&path, px)
+    } else {
+        winrust_common::shell_icon::known(fallback_kind(s, item, text), px)
+    };
     if icon != 0 {
         DrawIconEx(hdc, rc.left + (w - px) / 2, rc.top + (h - px) / 2, icon as HICON, px, px, 0, null_mut(), DI_NORMAL);
     }

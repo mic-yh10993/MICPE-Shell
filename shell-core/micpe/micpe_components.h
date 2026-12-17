@@ -50,9 +50,10 @@ UINT MicpeReloadConfigMessage();
 // a desktop "此电脑" fallback shortcut when the namespace registration is
 // missing, and HKCU archive/ISO context-menu verbs for MICPE-Archive.exe.
 void MicpeSeedFirstRun();
-// v0.6.1: built-in Fluent DefaultIcon seeds, callable before the
-// desktop view is created so its image list picks the Fluent icons
-// on first boot (the view caches namespace icons at creation).
+// v0.7.3: probe-driven icon seeds, callable before the desktop
+// view is created: usable system icons are kept, built-in
+// DefaultIcons fill only the gaps, and the Recycle Bin desktop
+// icon is hidden (the view caches namespace icons at creation).
 void MicpeSeedBuiltinIcons();
 
 // Best-effort Ctrl+Alt+Del capture via a WH_KEYBOARD_LL hook that opens the
