@@ -2130,6 +2130,13 @@ public static class U32D {
   [U32]::RightClickAt($row0x, $row0y)
   $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
+  # FindByClass can return a hover-opened submenu (topmost);
+  # the root menu is the one containing the right-click point
+  foreach ($h in [U32]::FindAllByClass('MicpeContextMenu')) {
+    $hr = New-Object U32+RECT
+    [U32]::GetWindowRect($h, [ref]$hr) | Out-Null
+    if ($row0x -ge $hr.Left -and $row0x -lt $hr.Right -and $row0y -ge $hr.Top -and $row0y -lt $hr.Bottom) { $allCtx = $h; break }
+  }
   [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
   Log "unpin-restore menu rect=$($allCtxRect.Left),$($allCtxRect.Top)-$($allCtxRect.Right),$($allCtxRect.Bottom)"
   # park the cursor on the unpin row first: the tall menu opens
