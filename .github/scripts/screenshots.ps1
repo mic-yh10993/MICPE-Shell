@@ -2077,6 +2077,23 @@ public static class U32D {
   Assert (WaitLogMatch 'desktop-shortcut .* result=created' 6) 'desktop shortcut creation logged (log)'
   CaptureScreen 'startmenu-allapps-drag.png'
   foreach ($n in $newLnk) { Remove-Item (Join-Path $deskPath $n) -Force -ErrorAction SilentlyContinue }
+  # a stray runner dialog (System Properties paging notice) can
+  # steal activation and hide the menu mid-gate; close it and
+  # reopen the menu on the all-apps page if it went away
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    if ([U32]::TitleOf($h) -match 'System Properties') { [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  }
+  Start-Sleep -Milliseconds 500
+  if ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) {
+    $sc = GetStartCentre
+    [U32]::ClickAt($sc.x, $sc.y)
+    $sm = WaitWindow 'start menu reopened (all-apps launch)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+    [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+    [U32]::ClickAt($smRect.Left + [int](560 * $scale), $smRect.Top + [int](86 * $scale))
+    Start-Sleep -Milliseconds 900
+    $row0x = $smRect.Left + [int](120 * $scale)
+    $row0y = $smRect.Top + [int](158 * $scale)
+  }
   # left-click launches (no drag misfire)
   [U32]::ClickAt($row0x, $row0y)
   Assert (WaitLogMatch 'all-click launch row=' 6) 'all-apps left-click launches (log)'
