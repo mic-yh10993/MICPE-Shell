@@ -2165,6 +2165,11 @@ public static class U32D {
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'labels=titled') 'show_labels=true applies titled buttons (log)'
   $titledWidth = (GetTaskFirstCentre).width
+  $titledDeadline = (Get-Date).AddSeconds(10)
+  while ($titledWidth -le ($mergedWidth + [int](60 * $scale)) -and (Get-Date) -lt $titledDeadline) {
+    Start-Sleep -Seconds 1
+    $titledWidth = (GetTaskFirstCentre).width
+  }
   Log "task area width titled=$titledWidth"
   Assert ($titledWidth -gt ($mergedWidth + [int](60 * $scale))) 'titled buttons widen the task area'
   CaptureWindow $tray 'taskbar-titled.png'
