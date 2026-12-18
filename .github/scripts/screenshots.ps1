@@ -2095,11 +2095,38 @@ public static class U32D {
     $row0y = $smRect.Top + [int](158 * $scale)
   }
   # left-click launches (no drag misfire)
+  $pidsBefore = @(Get-Process | Select-Object -ExpandProperty Id)
   [U32]::ClickAt($row0x, $row0y)
   Assert (WaitLogMatch 'all-click launch row=' 6) 'all-apps left-click launches (log)'
-  Start-Sleep -Milliseconds 800
+  Start-Sleep -Milliseconds 1500
   Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) 'start menu hides after all-apps launch'
   Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  # restore the pre-gate taskbar population: close the launched
+  # app window and unpin it again. A fifth task group makes the
+  # titled-button layout legitimately not fit the 1024px runner
+  # (needTitled > availWidth), which would fail the labels gate
+  # for an environmental reason, not a product one.
+  foreach ($np in @(Get-Process | Where-Object { $pidsBefore -notcontains $_.Id -and $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+    [U32]::PostMessage($np.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Milliseconds 800
+  foreach ($np in @(Get-Process | Where-Object { $pidsBefore -notcontains $_.Id -and $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+    Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  }
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
+  $sm = WaitWindow 'start menu reopened (all-apps unpin)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+  [U32]::ClickAt($smRect.Left + [int](560 * $scale), $smRect.Top + [int](86 * $scale))
+  Start-Sleep -Milliseconds 900
+  $row0x = $smRect.Left + [int](120 * $scale)
+  $row0y = $smRect.Top + [int](158 * $scale)
+  [U32]::RightClickAt($row0x, $row0y)
+  $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
+  [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
+  [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](84 * $scale))
+  Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin restores pinned set (log)'
   Start-Sleep -Milliseconds 500
   Esc
   Start-Sleep -Seconds 1
