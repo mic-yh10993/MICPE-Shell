@@ -2130,9 +2130,22 @@ public static class U32D {
   [U32]::RightClickAt($row0x, $row0y)
   $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
-  foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
-    [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
-    Start-Sleep -Milliseconds 80
+  [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
+  Log "unpin-restore menu rect=$($allCtxRect.Left),$($allCtxRect.Top)-$($allCtxRect.Right),$($allCtxRect.Bottom)"
+  # park the cursor on the unpin row first: the tall menu opens
+  # upward and the right-click point lands on a submenu row,
+  # whose hover timer would otherwise steal the selection
+  $unpinX = $allCtxRect.Left + [int](100 * $scale)
+  $unpinY = $allCtxRect.Top + [int](116 * $scale)
+  [U32]::SetCursorPos($unpinX, $unpinY) | Out-Null
+  Start-Sleep -Milliseconds 500
+  CaptureScreen 'startmenu-allapps-unpin.png'
+  [U32]::ClickAt($unpinX, $unpinY)
+  if (-not (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 4)) {
+    foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
+      [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 80
+    }
   }
   Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin restores pinned set (log)'
   Start-Sleep -Milliseconds 500
