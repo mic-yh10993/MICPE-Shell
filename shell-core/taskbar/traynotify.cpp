@@ -874,6 +874,146 @@ void NotifyArea::UpdateIcons()
 #endif
 #endif
 
+// v0.7.5: tray status-icon contrast. Monochrome tray icons drawn
+// for the opposite taskbar shade (white glyphs on the light bar,
+// black glyphs on the dark bar) are invisible; recolor their
+// near-white / near-black pixels to the taskbar text colour,
+// preserving alpha. Colourful icons keep their artwork untouched:
+// recoloring applies only when at least 85% of the opaque pixels
+// are near-white (light bar) or near-black (dark bar). Returns a
+// new HICON the caller destroys, or NULL when no recolor is
+// needed (draw the original).
+static HICON MicpeTrayContrastIcon(HICON src, int size)
+{
+    if (!src || size <= 0)
+        return NULL;
+    COLORREF bk = TASKBAR_BKCOLOR();
+    COLORREF fg = TASKBAR_TEXTCOLOR();
+    int bkLum = (GetRValue(bk) * 299 + GetGValue(bk) * 587 + GetBValue(bk) * 114) / 1000;
+    bool lightBar = bkLum > 150;
+
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    HDC screenDc = GetDC(NULL);
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp)
+            DeleteObject(bmp);
+        ReleaseDC(NULL, screenDc);
+        return NULL;
+    }
+    HDC memDc = CreateCompatibleDC(screenDc);
+    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
+    DrawIconEx(memDc, 0, 0, src, size, size, 0, NULL, DI_NORMAL);
+    SelectObject(memDc, oldBmp);
+    DeleteDC(memDc);
+    ReleaseDC(NULL, screenDc);
+
+    DWORD *px = (DWORD *)bits;
+    int total = size * size;
+    int opaque = 0, nearWhite = 0, nearBlack = 0;
+    for (int i = 0; i < total; ++i) {
+        if ((BYTE)(px[i] >> 24) >= 200)
+            ++opaque;
+    }
+    if (opaque == 0) {
+        // Mask-based icon (no alpha channel): opacity comes from
+        // the 1bpp mask (0 = opaque). Stamp alpha so the recolor
+        // and the created icon keep the shape.
+        ICONINFO srcInfo;
+        ZeroMemory(&srcInfo, sizeof(srcInfo));
+        if (GetIconInfo(src, &srcInfo) && srcInfo.hbmMask) {
+            BITMAP mbm;
+            if (GetObject(srcInfo.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0) {
+                int rowBytes = ((mbm.bmWidth + 15) / 16) * 2;
+                BYTE *maskBits = (BYTE *)malloc((size_t)rowBytes * mbm.bmHeight);
+                if (maskBits && GetBitmapBits(srcInfo.hbmMask, (LONG)rowBytes * mbm.bmHeight, maskBits)) {
+                    for (int y = 0; y < size && y < mbm.bmHeight; ++y) {
+                        for (int x = 0; x < size && x < mbm.bmWidth; ++x) {
+                            BYTE mb = maskBits[y * rowBytes + x / 8];
+                            if (!(mb & (0x80 >> (x % 8))))
+                                px[y * size + x] |= 0xFF000000;
+                        }
+                    }
+                }
+                free(maskBits);
+            }
+        }
+        if (srcInfo.hbmMask)
+            DeleteObject(srcInfo.hbmMask);
+        if (srcInfo.hbmColor)
+            DeleteObject(srcInfo.hbmColor);
+        opaque = 0;
+    }
+    for (int i = 0; i < total; ++i) {
+        BYTE a = (BYTE)(px[i] >> 24);
+        if (a < 200)
+            continue;
+        ++opaque;
+        BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
+        if (r >= 235 && g >= 235 && b >= 235)
+            ++nearWhite;
+        if (r <= 20 && g <= 20 && b <= 20)
+            ++nearBlack;
+    }
+    bool recolor = opaque > 0 &&
+                   ((lightBar && nearWhite * 100 >= opaque * 85) ||
+                    (!lightBar && nearBlack * 100 >= opaque * 85));
+    if (!recolor) {
+        DeleteObject(bmp);
+        return NULL;
+    }
+    BYTE fr = GetRValue(fg), fgc = GetGValue(fg), fb = GetBValue(fg);
+    for (int i = 0; i < total; ++i) {
+        BYTE a = (BYTE)(px[i] >> 24);
+        if (a < 200)
+            continue;
+        BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
+        bool hit = lightBar ? (r >= 235 && g >= 235 && b >= 235)
+                            : (r <= 20 && g <= 20 && b <= 20);
+        if (hit)
+            px[i] = ((DWORD)a << 24) | ((DWORD)fr << 16) | ((DWORD)fgc << 8) | fb;
+    }
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = bmp;
+    ii.hbmMask = mask;
+    HICON out = CreateIconIndirect(&ii);
+    if (mask)
+        DeleteObject(mask);
+    DeleteObject(bmp);
+    if (out) {
+        static HICON loggedFor = NULL;
+        if (loggedFor != src) {
+            loggedFor = src;
+            MicpeTaskbarLog(TEXT("tray contrast recolor lightBar=%d opaque=%d nearWhite=%d nearBlack=%d"),
+                            (int)lightBar, opaque, nearWhite, nearBlack);
+        }
+    }
+    return out;
+}
+
+// Draw one tray icon, contrast-recolored when its monochrome
+// artwork would vanish against the taskbar background.
+static void MicpeDrawTrayIcon(HDC dc, int x, int y, HICON icon, int size)
+{
+    if (!icon)
+        return;
+    HICON recolored = MicpeTrayContrastIcon(icon, size);
+    DrawIconEx(dc, x, y, recolored ? recolored : icon, size, size, 0, NULL, DI_NORMAL);
+    if (recolored)
+        DestroyIcon(recolored);
+}
+
 void NotifyArea::Paint()
 {
     if (_win11) {
@@ -891,17 +1031,15 @@ void NotifyArea::Paint()
     int y = NOTIFYICON_Y;
 
     if (_show_button) {
-        static int initIcon = 0;
-        static SizeIcon leftArrowIcon(IDI_NOTIFY_L_B, NOTIFYICON_SIZE);
-        static SizeIcon rightArrowIcon(IDI_NOTIFY_R_B, NOTIFYICON_SIZE);
-        if (initIcon == 0) {
-            initIcon = 1;
-            if (THEME_DARK()) {
-                leftArrowIcon = SizeIcon(IDI_NOTIFY_L_W, NOTIFYICON_SIZE);
-                rightArrowIcon = SizeIcon(IDI_NOTIFY_R_W, NOTIFYICON_SIZE);
-            }
-        }
-        DrawIconEx(canvas, x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2, y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2, _show_hidden ? rightArrowIcon : leftArrowIcon, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
+        // v0.7.5: pick the arrow shade per paint (the old static
+        // one-time init kept the startup theme's arrows after a
+        // theme switch, white-on-white included).
+        static SizeIcon leftArrowIconB(IDI_NOTIFY_L_B, NOTIFYICON_SIZE);
+        static SizeIcon rightArrowIconB(IDI_NOTIFY_R_B, NOTIFYICON_SIZE);
+        static SizeIcon leftArrowIconW(IDI_NOTIFY_L_W, NOTIFYICON_SIZE);
+        static SizeIcon rightArrowIconW(IDI_NOTIFY_R_W, NOTIFYICON_SIZE);
+        bool dark = THEME_DARK();
+        DrawIconEx(canvas, x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2, y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2, _show_hidden ? (dark ? rightArrowIconW : rightArrowIconB) : (dark ? leftArrowIconW : leftArrowIconB), NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
         // Record the show-hidden button rectangle for GetRect
         // answers about hidden icons (classic style included).
         POINT origin = {0, 0};
@@ -922,8 +1060,8 @@ void NotifyArea::Paint()
     for (NotifyIconSet::const_iterator it = _sorted_icons.begin(); it != _sorted_icons.end(); ++it) {
 #ifndef _NO_ALPHABLEND
         if (it->_dwState & NIS_HIDDEN) {
-            FillRect(mem_dc, &rect, GetSysColorBrush(COLOR_BTNFACE));
-            DrawIconEx(mem_dc, 0, 0, it->_hIcon, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
+            FillRect(mem_dc, &rect, TASKBAR_BRUSH());
+            MicpeDrawTrayIcon(mem_dc, 0, 0, it->_hIcon, NOTIFYICON_SIZE);
             AlphaBlend(canvas, x, y, NOTIFYICON_SIZE, NOTIFYICON_SIZE, mem_dc, 0, 0, NOTIFYICON_SIZE, NOTIFYICON_SIZE, blend);
         }
         else
@@ -931,7 +1069,7 @@ void NotifyArea::Paint()
         {
             int left = x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2;
             int top = y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2;
-            DrawIconEx(canvas, left, top, it->_hIcon, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0, 0, DI_NORMAL);
+            MicpeDrawTrayIcon(canvas, left, top, it->_hIcon, NOTIFYICON_SIZE);
         }
         // Record the real screen rectangle for GetRect (v0.7.0;
         // classic style answers from the same records).
@@ -1903,7 +2041,7 @@ void NotifyArea::PaintWin11()
         int ix = cr.left + (cr.right - cr.left - iconSz) / 2;
         int iy = cr.top + (cr.bottom - cr.top - iconSz) / 2;
         if (e->_hIcon)
-            DrawIconEx(canvas, ix, iy, e->_hIcon, iconSz, iconSz, 0, NULL, DI_NORMAL);
+            MicpeDrawTrayIcon(canvas, ix, iy, e->_hIcon, iconSz);
     }
 }
 
@@ -2302,7 +2440,7 @@ void TrayOverflowWindow::Paint()
         if (e && e->_hIcon) {
             int ix = r.left + (r.right - r.left - iconSz) / 2;
             int iy = r.top + (r.bottom - r.top - iconSz) / 2;
-            DrawIconEx(canvas, ix, iy, e->_hIcon, iconSz, iconSz, 0, NULL, DI_NORMAL);
+            MicpeDrawTrayIcon(canvas, ix, iy, e->_hIcon, iconSz);
         }
     }
 

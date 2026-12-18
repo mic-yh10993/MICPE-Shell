@@ -2,7 +2,8 @@
 //! Use it with `#[macro_use] extern crate winrust_common;` at the crate root.
 //!
 //! The language of %ProgramData%\MICPE-Shell\lang.txt ("en", "ru", "ja", "pt" or "zh", written by the language list in the
-//! installer and in rust-settings); until one is picked, the Windows display language (English if untranslated).
+//! installer and in rust-settings); until one is picked, Chinese (a detected Russian/Japanese/Portuguese
+//! display language is kept).
 //! Every program follows a switch live: the file is read again at most once a second, and the switch broadcasts the
 //! "style changed" message (`style::msg()`, which makes windows repaint and re-read it at once).
 use std::{
@@ -204,19 +205,22 @@ pub fn lang() -> Lang {
     }
 }
 
-/// Until a language is picked (no lang.txt yet): the Windows display language, Chinese when we have no
-/// translation for it (MICPE is a zh-CN image).
+/// Until a language is picked (no lang.txt yet): Chinese by default
+/// (MICPE is a zh-CN image and its PE session often reports an
+/// English UI language), keeping a detected Russian/Japanese/
+/// Portuguese display language when the system reports one.
 fn system_lang() -> Lang {
     lang_of_langid(unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() })
 }
 
 /// The language of a Windows LANGID, by its primary language (the low 10 bits).
+/// English maps to Chinese: with no lang.txt the MICPE default is zh-CN,
+/// not the PE session's fallback English.
 fn lang_of_langid(id: u16) -> Lang {
     match id & 0x3FF {
         0x19 => Lang::Ru,
         0x11 => Lang::Ja,
         0x16 => Lang::Pt,
-        0x09 => Lang::En,
         _ => Lang::Zh,
     }
 }
@@ -228,7 +232,7 @@ fn langid_maps_to_ui_language() {
     assert_eq!(lang_of_langid(0x0416), Lang::Pt); // pt-BR
     assert_eq!(lang_of_langid(0x0816), Lang::Pt); // pt-PT
     assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
-    assert_eq!(lang_of_langid(0x0409), Lang::En);
+    assert_eq!(lang_of_langid(0x0409), Lang::Zh); // en-US: MICPE defaults to Chinese without lang.txt
     assert_eq!(lang_of_langid(0x0405), Lang::Zh); // cs-CZ: no translation, MICPE falls back to Chinese
 }
 

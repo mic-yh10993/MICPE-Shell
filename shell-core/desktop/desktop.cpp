@@ -1501,6 +1501,29 @@ static const POINTS s_align_dir2[] = {
 typedef pair<int, int> IconPos;
 typedef map<IconPos, int> IconMap;
 
+// v0.7.5: vertical room a two-line desktop label needs under its
+// icon, measured from the ListView font. The old fixed 75x75 cell
+// left only 27px under a 48px icon, so two-line titles overflowed
+// onto the icon below and titles covered icons.
+static int MicpeDesktopLabelReserve(HWND hwndListView)
+{
+    int lineH = 15;
+    HFONT font = (HFONT)SendMessage(hwndListView, WM_GETFONT, 0, 0);
+    HDC dc = GetDC(hwndListView);
+    if (dc) {
+        HGDIOBJ oldFont = font ? SelectObject(dc, font) : NULL;
+        TEXTMETRIC tm;
+        if (GetTextMetrics(dc, &tm) && tm.tmHeight > 0)
+            lineH = tm.tmHeight + tm.tmExternalLeading;
+        if (oldFont)
+            SelectObject(dc, oldFont);
+        ReleaseDC(hwndListView, dc);
+    }
+    if (lineH < 10)
+        lineH = 10;
+    return 2 * lineH + DPI_SY(6);
+}
+
 void DesktopShellView::ArrangeIcons()
 {
     if (!_hwndListView)
@@ -1508,9 +1531,11 @@ void DesktopShellView::ArrangeIcons()
     int iconSize = JCFG2_DEF("JS_DESKTOP", "iconsize", 48).ToInt();
     if (iconSize <= 0)
         iconSize = 48;
-    // Win11 desktop grid cell: icon + ~27px padding (48 -> 75x75)
-    int cx = iconSize + 27;
-    int cy = iconSize + 27;
+    // Win11 desktop grid cell: icon + ~27px side padding wide
+    // (48 -> 75), and icon + two label lines tall so titles sit
+    // under their icon without covering the next row.
+    int cx = iconSize + DPI_SX(27);
+    int cy = iconSize + MicpeDesktopLabelReserve(_hwndListView);
     ListView_SetIconSpacing(_hwndListView, cx, cy);
     ListView_SetExtendedListViewStyleEx(_hwndListView, LVS_EX_SNAPTOGRID, LVS_EX_SNAPTOGRID);
     ListView_Arrange(_hwndListView, LVA_ALIGNLEFT);
@@ -1533,7 +1558,11 @@ POINT DesktopShellView::SnapToGrid(POINT pt)
     if (himl)
         ImageList_GetIconSize(himl, &iconW, &iconH);
     int xoffset = (cx - iconW) / 2;
-    int yoffset = (cy - iconH) / 2;
+    // v0.7.5: centre icon+label in the cell, not the icon alone,
+    // so the two-line title stays inside its own cell.
+    int yoffset = (cy - iconH - MicpeDesktopLabelReserve(_hwndListView)) / 2;
+    if (yoffset < 0)
+        yoffset = 0;
     int col = (pt.x - xoffset + cx / 2) / cx;
     int row = (pt.y - yoffset + cy / 2) / cy;
     if (col < 0)
@@ -1578,7 +1607,10 @@ void DesktopShellView::PositionIcons(int dir)
     if (himl)
         ImageList_GetIconSize(himl, &iconW, &iconH);
     int xoffset = (cx - iconW) / 2;
-    int yoffset = (cy - iconH) / 2;
+    // v0.7.5: centre icon+label in the cell (see SnapToGrid).
+    int yoffset = (cy - iconH - MicpeDesktopLabelReserve(_hwndListView)) / 2;
+    if (yoffset < 0)
+        yoffset = 0;
 
     int start_x = start_pos.x * (work_area.right - cx) + xoffset;
     int start_y = start_pos.y * (work_area.bottom - cy) + yoffset;

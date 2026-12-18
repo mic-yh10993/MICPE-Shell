@@ -193,6 +193,22 @@ public static class U32 {
       return s;
     } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
   }
+  public static int[] LvItemLabelRect(IntPtr lv, int index) {
+    IntPtr proc; IntPtr mem = LvRemoteAlloc(lv, out proc);
+    if (mem == IntPtr.Zero) return null;
+    try {
+      byte[] rc = new byte[16];
+      BitConverter.GetBytes(2).CopyTo(rc, 0); // rect.left = LVIR_LABEL
+      UIntPtr w; WriteProcessMemory(proc, mem, rc, (UIntPtr)16, out w);
+      SendMessageW(lv, 0x100E, (IntPtr)index, mem); // LVM_GETITEMRECT
+      byte[] buf = new byte[16];
+      UIntPtr r; ReadProcessMemory(proc, mem, buf, (UIntPtr)16, out r);
+      POINT p1 = new POINT { X = BitConverter.ToInt32(buf, 0), Y = BitConverter.ToInt32(buf, 4) };
+      POINT p2 = new POINT { X = BitConverter.ToInt32(buf, 8), Y = BitConverter.ToInt32(buf, 12) };
+      ClientToScreen(lv, ref p1); ClientToScreen(lv, ref p2);
+      return new int[] { p1.X, p1.Y, p2.X, p2.Y };
+    } finally { VirtualFreeEx(proc, mem, UIntPtr.Zero, 0x8000); CloseHandle(proc); }
+  }
   public static int[] LvItemIconRect(IntPtr lv, int index) {
     IntPtr proc; IntPtr mem = LvRemoteAlloc(lv, out proc);
     if (mem == IntPtr.Zero) return null;
@@ -575,7 +591,9 @@ public static class IconLoc {
   $spx = [int]($spacing.ToInt64() -band 0xFFFF)
   $spy = [int](($spacing.ToInt64() -shr 16) -band 0xFFFF)
   Log "desktop icon spacing: ${spx}x${spy}"
-  Assert ($spx -ge 70 -and $spx -le 85 -and $spy -ge 70 -and $spy -le 85) 'desktop icon spacing pinned to 75px grid (48px icons)'
+  # v0.7.5: the cell is label-aware: 75px wide, icon + two label
+  # lines tall (the old 75x75 cell let two-line titles cover icons).
+  Assert ($spx -ge 70 -and $spx -le 85 -and $spy -ge 80 -and $spy -le 115) 'desktop icon spacing is label-aware (75 wide, two label lines tall)'
   $count0 = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()  # LVM_GETITEMCOUNT
   Log "desktop item count before: $count0"
   $gridDir = Join-Path ([Environment]::GetFolderPath('Desktop')) 'micpe-grid-test'
@@ -586,6 +604,35 @@ public static class IconLoc {
   Assert ($count1 -gt $count0) 'new desktop folder appears in the view'
   CaptureScreen 'desktop-newfolder.png'
   Remove-Item $gridDir -Force -Recurse
+  Start-Sleep -Seconds 1
+  # v0.7.5: a long desktop title wraps to two lines and must stay
+  # inside its own cell: label below its icon, not covering it and
+  # not reaching the icon below.
+  $longDir = Join-Path ([Environment]::GetFolderPath('Desktop')) 'micpe-very-long-desktop-label-test'
+  New-Item -ItemType Directory -Force $longDir | Out-Null
+  $deadline = (Get-Date).AddSeconds(15); $longIdx = -1
+  while ((Get-Date) -lt $deadline -and $longIdx -lt 0) {
+    $longIdx = Find-LvItem $lv0 @('micpe-very-long-desktop-label-test*')
+    if ($longIdx -lt 0) { Start-Sleep -Milliseconds 500 }
+  }
+  Assert ($longIdx -ge 0) 'long-label desktop folder appears'
+  Start-Sleep -Seconds 1
+  $liRect = [U32]::LvItemIconRect($lv0, $longIdx)
+  $llRect = [U32]::LvItemLabelRect($lv0, $longIdx)
+  Log "long-label icon rect: $($liRect -join ',') label rect: $($llRect -join ',')"
+  Assert ($llRect[1] -ge $liRect[3] - 2) 'desktop label sits below its icon (no overlap)'
+  Assert (($llRect[3] - $llRect[1]) -gt 20) 'long desktop label wraps to two lines'
+  Assert ($llRect[3] -le $liRect[1] + $spy + 4) 'desktop label stays inside its grid cell'
+  $lvCount2 = [U32]::SendMessage($lv0, 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64()
+  $overlapBelow = $false
+  for ($i=0; $i -lt $lvCount2; $i++) {
+    if ($i -eq $longIdx) { continue }
+    $oRect = [U32]::LvItemIconRect($lv0, $i)
+    if ([Math]::Abs($oRect[0] - $liRect[0]) -le 10 -and $oRect[1] -gt $liRect[1] -and $llRect[3] -gt $oRect[1] + 2) { $overlapBelow = $true }
+  }
+  Assert (-not $overlapBelow) 'desktop label does not cover the icon below'
+  CaptureScreen 'desktop-longlabel.png'
+  Remove-Item $longDir -Force -Recurse
   Start-Sleep -Seconds 1
 
   # ---- v0.7.2: no shortcut arrow overlay on the desktop ----
@@ -1292,6 +1339,10 @@ public static class U32C {
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
   # caption) is the system Explorer icon, not the generic app icon.
   Assert ($logNow -match 'icon known:explorer:\d+ source=(registry|system)') 'explorer window icon resolves from system chain (log)'
+  # v0.7.5: the Explorer icon is the explorer.exe app icon, never
+  # the plain Folder icon route.
+  Assert ($logNow -match 'icon known:explorer:\d+ source=system detail=app:explorer\.exe,0') 'explorer icon is the explorer.exe app icon (log)'
+  Assert ($logNow -notmatch 'icon known:explorer:\d+ [^\r\n]*Folder/DefaultIcon') 'explorer icon does not use the Folder icon route (log)'
   Assert ($logNow -match 'icon file:[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(builtin|glyph)') 'unknown type icon fell back to built-in (log)'
   $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
   $redPx = 0
@@ -1346,6 +1397,19 @@ public static class U32C {
   [U32]::PostMessage($tmZhWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   Remove-Item (Join-Path $langDir 'lang.txt') -Force -ErrorAction SilentlyContinue
+  # v0.7.5: with no lang.txt the MICPE default is Chinese (the
+  # runner reports an English UI language; settings must still
+  # open in Chinese on first run).
+  $stDef = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
+  $stDefWin = WaitWindow 'settings window (default language)' 20 { [U32]::FindMainWindow([uint32]$stDef.Id) }
+  Assert ($stDefWin -ne [IntPtr]::Zero) 'settings opens (default language)'
+  Start-Sleep -Seconds 1
+  $stDefTitle = [U32]::TitleOf($stDefWin)
+  Log "settings title (default)=$stDefTitle"
+  Assert ($stDefTitle.Contains('设置')) 'settings defaults to Chinese without lang.txt'
+  CaptureWindow $stDefWin 'settings-default-zh.png'
+  [U32]::PostMessage($stDefWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
 
   # ---- task manager closes directly, no tray dialog (acceptance 4) ----
   $tm = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
@@ -1395,6 +1459,10 @@ public static class U32C {
   # self-drawn caption via WM_GETICON) is the system Settings icon.
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon known:settings:\d+ source=(registry|system)') 'settings window icon resolves from system chain (log)'
+  # v0.7.5: the Settings icon is the Settings app icon, never the
+  # classic Control Panel icon route.
+  Assert ($logNow -match 'icon known:settings:\d+ source=(registry|system) detail=(.*60632754.*|app:SystemSettings\.exe,0|stock:SIID_SETTINGS)') 'settings icon is the Settings app icon (log)'
+  Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*(21EC2020|26EE0668|control\.exe)') 'settings icon does not use the Control Panel route (log)'
   # v0.5.1: hover the close button — the capture must show the painted
   # Win11 red hover, not a classic themed button drawn over it
   $stRect = New-Object U32+RECT
@@ -1642,6 +1710,11 @@ public static class U32D {
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
   Log "section0 title pixels=$titlePx"
   Assert ($titlePx -gt 30) 'section title row renders'
+  # v0.7.5: no rename pencil button on the section title row
+  # (rename runs from the title click, F2 or the right-click menu).
+  $pencilPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](588 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](616 * $scale)) ($smRect.Top + [int](132 * $scale))
+  Log "section title pencil-zone pixels=$pencilPx"
+  Assert ($pencilPx -lt 5) 'no rename pencil button on section title row'
   # v0.7.4: no new-section button on the header row any more; the
   # old button band (x384..496, y72..100) must be empty header bg.
   $addPx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](384 * $scale)) ($smRect.Top + [int](72 * $scale)) ($smRect.Left + [int](496 * $scale)) ($smRect.Top + [int](100 * $scale))
@@ -1731,8 +1804,13 @@ public static class U32D {
   Assert (WaitLogMatch 'section-rename old=新分区 new=工具 index=1' 6) 'section renamed (log)'
   $themes = ReadThemes
   Assert ($themes.JS_STARTMENU.sections[1].name -eq '工具') 'renamed section persisted (themes file)'
-  # Esc cancels a rename
-  SmClick 602 118
+  # Esc cancels a rename. v0.7.5: rename opens from the title
+  # right-click menu (the pencil button is gone).
+  $escMenu = OpenSectionAreaMenu 100 118
+  Assert ($escMenu -ne [IntPtr]::Zero) 'section title menu opens for rename'
+  $escRect = New-Object U32+RECT
+  [U32]::GetWindowRect($escMenu, [ref]$escRect) | Out-Null
+  [U32]::ClickAt($escRect.Left + [int](80 * $scale), $escRect.Top + [int](16 * $scale))  # 重命名分区 row 0
   Start-Sleep -Milliseconds 600
   $renameEdit = [IntPtr]::Zero
   foreach ($e in [U32]::FindVisibleChildrenByClass($sm, 'Edit')) {
@@ -1740,7 +1818,7 @@ public static class U32D {
     [U32]::GetWindowRect($e, [ref]$er) | Out-Null
     if ($er.Top -gt ($smRect.Top + [int](100 * $scale))) { $renameEdit = $e }
   }
-  Assert ($renameEdit -ne [IntPtr]::Zero) 'rename edit box appears from pencil'
+  Assert ($renameEdit -ne [IntPtr]::Zero) 'rename edit box appears from title menu'
   $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalUni('x')
   [U32]::SendMessageW($renameEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
@@ -1953,6 +2031,42 @@ public static class U32D {
   # the true rect sits in the tray zone (right side), not the cursor fallback
   Assert ($gr.Left -gt ($trayRect.Right - [int](220 * $scale))) 'tray GetRect rect is in the tray zone (not cursor fallback)'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null  # NIM_DELETE
+  # v0.7.5: a white monochrome tray icon must stay visible on the
+  # light taskbar: the core recolors near-white glyphs to the
+  # taskbar text colour. Register a solid-white icon and count
+  # dark pixels inside its true rect.
+  $whiteBmp = New-Object System.Drawing.Bitmap(32, 32)
+  $wg = [System.Drawing.Graphics]::FromImage($whiteBmp)
+  $wg.Clear([System.Drawing.Color]::White)
+  $wg.Dispose()
+  $whiteIco = [System.Drawing.Icon]::FromHandle($whiteBmp.GetHicon())
+  $nid.hIcon = $whiteIco.Handle
+  $nid.uID = 43
+  $nid.szTip = 'MICPE white tray probe'
+  $addedW = [U32D]::Shell_NotifyIcon(0, [ref]$nid)
+  Assert ($addedW) 'white tray icon registration accepted'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-white.png'
+  $identW = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identW.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identW)
+  $identW.hWnd = $probeForm.Handle; $identW.uID = 43; $identW.guidItem = [Guid]::Empty
+  $grW = New-Object U32D+RECT
+  $grcW = [U32D]::Shell_NotifyIconGetRect([ref]$identW, [ref]$grW)
+  Assert ($grcW -eq 0) 'white tray icon GetRect ok'
+  $wbmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'taskbar-tray-white.png'))
+  $darkPx = 0
+  for ($y = [Math]::Max(0, $grW.Top - $trayRect.Top + 4); $y -lt [Math]::Min($wbmp.Height, $grW.Bottom - $trayRect.Top - 4); $y++) {
+    for ($x = [Math]::Max(0, $grW.Left - $trayRect.Left + 4); $x -lt [Math]::Min($wbmp.Width, $grW.Right - $trayRect.Left - 4); $x++) {
+      $c = $wbmp.GetPixel($x, $y)
+      if ($c.R -lt 80 -and $c.G -lt 80 -and $c.B -lt 80) { $darkPx++ }
+    }
+  }
+  $wbmp.Dispose()
+  Log "white tray icon dark pixels on light bar=$darkPx"
+  Assert ($darkPx -gt 40) 'white tray icon recolored visible on light taskbar'
+  Assert (WaitLogMatch 'tray contrast recolor lightBar=1' 6) 'tray contrast recolor logged (log)'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
+  $whiteIco.Dispose(); $whiteBmp.Dispose()
   $probeForm.Close(); $probeForm.Dispose(); $probeIco.Dispose()
   # clock click opens quick settings
   [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
@@ -1983,6 +2097,46 @@ public static class U32D {
   Log "dark power glyph stem=$dStem arcL=$dArcL arcR=$dArcR"
   Assert ($dStem -gt 2 -and $dArcL -gt 2 -and $dArcR -gt 2) 'dark power glyph has stem and arc pixels'
   Esc
+  Start-Sleep -Milliseconds 500
+  # v0.7.5: on the dark bar the same white icon keeps its artwork
+  # (light pixels inside its rect, no recolor to dark).
+  $probeForm2 = New-Object System.Windows.Forms.Form
+  $probeForm2.ShowInTaskbar = $false
+  $probeForm2.WindowState = 'Minimized'
+  $probeForm2.Show()
+  $whiteBmp2 = New-Object System.Drawing.Bitmap(32, 32)
+  $wg2 = [System.Drawing.Graphics]::FromImage($whiteBmp2)
+  $wg2.Clear([System.Drawing.Color]::White)
+  $wg2.Dispose()
+  $whiteIco2 = [System.Drawing.Icon]::FromHandle($whiteBmp2.GetHicon())
+  $nid.hWnd = $probeForm2.Handle
+  $nid.hIcon = $whiteIco2.Handle
+  $nid.uID = 44
+  $nid.szTip = 'MICPE white tray probe dark'
+  $addedW2 = [U32D]::Shell_NotifyIcon(0, [ref]$nid)
+  Assert ($addedW2) 'white tray icon registration accepted (dark)'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-white-dark.png'
+  $identW2 = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identW2.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identW2)
+  $identW2.hWnd = $probeForm2.Handle; $identW2.uID = 44; $identW2.guidItem = [Guid]::Empty
+  $grW2 = New-Object U32D+RECT
+  $grcW2 = [U32D]::Shell_NotifyIconGetRect([ref]$identW2, [ref]$grW2)
+  Assert ($grcW2 -eq 0) 'white tray icon GetRect ok (dark)'
+  $wbmp2 = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'taskbar-tray-white-dark.png'))
+  $lightPx = 0
+  for ($y = [Math]::Max(0, $grW2.Top - $trayRect.Top + 4); $y -lt [Math]::Min($wbmp2.Height, $grW2.Bottom - $trayRect.Top - 4); $y++) {
+    for ($x = [Math]::Max(0, $grW2.Left - $trayRect.Left + 4); $x -lt [Math]::Min($wbmp2.Width, $grW2.Right - $trayRect.Left - 4); $x++) {
+      $c = $wbmp2.GetPixel($x, $y)
+      if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lightPx++ }
+    }
+  }
+  $wbmp2.Dispose()
+  Log "white tray icon light pixels on dark bar=$lightPx"
+  Assert ($lightPx -gt 40) 'white tray icon stays visible on dark taskbar'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
+  $whiteIco2.Dispose(); $whiteBmp2.Dispose()
+  $probeForm2.Close(); $probeForm2.Dispose()
   Set-Content $jcfgPath $themeCfg -NoNewline
   [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

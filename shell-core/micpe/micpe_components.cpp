@@ -703,12 +703,16 @@ static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
 }
 
 // ---------------------------------------------------------------------------
-// v0.7.4 system-known icons (explorer / settings). The File Explorer
-// seed target is the core exe itself and the Settings component exe
-// carries only a generic app icon, so their surfaces must not show
-// the target's own icon: the system folder / Control Panel icon is
-// resolved explicitly here and shared by the start menu, the
-// taskbar pinned icons and the seeded shortcuts.
+// v0.7.4 system-known icons (explorer / settings), v0.7.5 corrected
+// to the app icons: File Explorer takes the genuine explorer.exe
+// app icon (not the plain Folder icon) and Settings takes the
+// Settings app icon (immersive control panel CLSID /
+// SystemSettings.exe / stock gear, not the classic Control Panel
+// icon). The File Explorer seed target is the core exe itself and
+// the Settings component exe carries only a generic app icon, so
+// their surfaces must not show the target's own icon: the system
+// app icon is resolved explicitly here and shared by the start
+// menu, the taskbar pinned icons and the seeded shortcuts.
 // ---------------------------------------------------------------------------
 
 // Extract one icon resource at exactly `size` px and keep it only
@@ -750,22 +754,17 @@ static int MicpeKnownRoutes(LPCTSTR name, const MicpeKnownRoute **routesOut)
         *routesOut = NULL;
         return 0;
     }
-    static const MicpeKnownRoute explorerRoutes[] = {
-        { TEXT("Software\\Classes\\Folder\\DefaultIcon"),
-          TEXT("Classes/Folder/DefaultIcon") },
-        { TEXT("Software\\Classes\\Directory\\DefaultIcon"),
-          TEXT("Classes/Directory/DefaultIcon") },
-    };
+    // v0.7.5: explorer has no registry route (the Folder/Directory
+    // DefaultIcon chain yields the plain folder icon, not the File
+    // Explorer app icon); it resolves through the genuine
+    // explorer.exe app file below. Settings resolves through the
+    // immersive Settings CLSID, not the classic Control Panel CLSID.
     static const MicpeKnownRoute settingsRoutes[] = {
-        { TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\DefaultIcon"),
-          TEXT("Explorer/CLSID/{21EC2020-3AEA-1069-A2DD-08002B30309D}/DefaultIcon") },
-        { TEXT("Software\\Classes\\CLSID\\{21EC2020-3AEA-1069-A2DD-08002B30309D}\\DefaultIcon"),
-          TEXT("Classes/CLSID/{21EC2020-3AEA-1069-A2DD-08002B30309D}/DefaultIcon") },
+        { TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{60632754-C523-4B62-B45C-4172DA012619}\\DefaultIcon"),
+          TEXT("Explorer/CLSID/{60632754-C523-4B62-B45C-4172DA012619}/DefaultIcon") },
+        { TEXT("Software\\Classes\\CLSID\\{60632754-C523-4B62-B45C-4172DA012619}\\DefaultIcon"),
+          TEXT("Classes/CLSID/{60632754-C523-4B62-B45C-4172DA012619}/DefaultIcon") },
     };
-    if (_tcsicmp(name, TEXT("explorer")) == 0) {
-        *routesOut = explorerRoutes;
-        return (int)(sizeof(explorerRoutes) / sizeof(explorerRoutes[0]));
-    }
     if (_tcsicmp(name, TEXT("settings")) == 0) {
         *routesOut = settingsRoutes;
         return (int)(sizeof(settingsRoutes) / sizeof(settingsRoutes[0]));
@@ -870,59 +869,101 @@ static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
     return fi.hIcon;
 }
 
-// Fixed system-file fallbacks, tried after the registry and shell
-// routes: explorer -> imageres.dll,-3; settings -> imageres.dll,-27
-// then control.exe,0. With wantIcon set the HICON at `size` is
-// returned; otherwise the probing (path, index) location.
+// Genuine Windows app exe usable as an icon source for `name`, or
+// FALSE when the file is absent or is one of our own components
+// (in PE the explorer.exe / SystemSettings.exe names can resolve
+// to our shims, whose icons are generic). The guard compares file
+// sizes against the core exe and the sibling component exes, the
+// same technique the Rust side uses for Taskmgr.exe.
+static BOOL MicpeKnownAppPath(LPCTSTR name, LPTSTR pathOut, DWORD pathChars)
+{
+    LPCTSTR rel = NULL;
+    if (!name)
+        return FALSE;
+    if (_tcsicmp(name, TEXT("explorer")) == 0)
+        rel = TEXT("explorer.exe");
+    else if (_tcsicmp(name, TEXT("settings")) == 0)
+        rel = TEXT("ImmersiveControlPanel\\SystemSettings.exe");
+    else
+        return FALSE;
+    if (!MicpeSystemToolPath(rel, pathOut, pathChars))
+        return FALSE;
+    WIN32_FILE_ATTRIBUTE_DATA appData;
+    if (!GetFileAttributesEx(pathOut, GetFileExInfoStandard, &appData))
+        return FALSE;
+    TCHAR selfPath[MAX_PATH] = TEXT("");
+    GetModuleFileName(NULL, selfPath, MAX_PATH);
+    LPCTSTR ours[3] = { selfPath, NULL, NULL };
+    TCHAR siblingExplorer[MAX_PATH] = TEXT("");
+    TCHAR siblingSettings[MAX_PATH] = TEXT("");
+    if (MicpeSiblingPath(TEXT("MICPE-Explorer.exe"), siblingExplorer, MAX_PATH))
+        ours[1] = siblingExplorer;
+    if (MicpeSiblingPath(MICPE_EXE_SETTINGS, siblingSettings, MAX_PATH))
+        ours[2] = siblingSettings;
+    for (int i = 0; i < 3; ++i) {
+        if (!ours[i] || !ours[i][0])
+            continue;
+        WIN32_FILE_ATTRIBUTE_DATA ourData;
+        if (GetFileAttributesEx(ours[i], GetFileExInfoStandard, &ourData) &&
+            ourData.nFileSizeHigh == appData.nFileSizeHigh &&
+            ourData.nFileSizeLow == appData.nFileSizeLow &&
+            (appData.nFileSizeHigh != 0 || appData.nFileSizeLow != 0))
+            return FALSE; // our own exe under the app name: generic icon
+    }
+    return TRUE;
+}
+
+// App-exe icon route: explorer -> genuine explorer.exe,0;
+// settings -> genuine SystemSettings.exe,0. With wantIcon set the
+// HICON at `size` is returned; otherwise the probing
+// (path, index) location for shortcut seeding.
 static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
                                      HICON *iconOut,
                                      LPTSTR pathOut, DWORD pathChars, int *indexOut,
                                      LPTSTR detailOut, DWORD detailChars)
 {
-    struct Fallback { LPCTSTR fileName; int index; };
-    static const Fallback explorerFallbacks[] = {
-        { TEXT("imageres.dll"), -3 },
-    };
-    static const Fallback settingsFallbacks[] = {
-        { TEXT("imageres.dll"), -27 },
-        { TEXT("control.exe"), 0 },
-    };
-    const Fallback *fallbacks = NULL;
-    int fallbackCount = 0;
-    if (!name) {
+    TCHAR path[MAX_PATH];
+    if (!MicpeKnownAppPath(name, path, MAX_PATH))
         return FALSE;
-    } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
-        fallbacks = explorerFallbacks;
-        fallbackCount = (int)(sizeof(explorerFallbacks) / sizeof(explorerFallbacks[0]));
-    } else if (_tcsicmp(name, TEXT("settings")) == 0) {
-        fallbacks = settingsFallbacks;
-        fallbackCount = (int)(sizeof(settingsFallbacks) / sizeof(settingsFallbacks[0]));
+    if (wantIcon) {
+        HICON icon = MicpeExtractIconAtSize(path, 0, size);
+        if (!icon)
+            return FALSE;
+        *iconOut = icon;
     } else {
-        return FALSE;
+        if (!MicpeProbeIconResource(path, 0))
+            return FALSE;
+        if (FAILED(StringCchCopy(pathOut, pathChars, path)))
+            return FALSE;
+        *indexOut = 0;
     }
-    for (int i = 0; i < fallbackCount; ++i) {
-        TCHAR rel[MAX_PATH];
-        StringCchPrintf(rel, MAX_PATH, TEXT("System32\\%s"), fallbacks[i].fileName);
-        TCHAR path[MAX_PATH];
-        if (!MicpeSystemToolPath(rel, path, MAX_PATH))
-            continue;
-        if (wantIcon) {
-            HICON icon = MicpeExtractIconAtSize(path, fallbacks[i].index, size);
-            if (!icon)
-                continue;
-            *iconOut = icon;
-        } else {
-            if (!MicpeProbeIconResource(path, fallbacks[i].index))
-                continue;
-            if (FAILED(StringCchCopy(pathOut, pathChars, path)))
-                continue;
-            *indexOut = fallbacks[i].index;
-        }
-        StringCchPrintf(detailOut, detailChars, TEXT("System32/%s,%d"),
-                        fallbacks[i].fileName, fallbacks[i].index);
-        return TRUE;
+    StringCchPrintf(detailOut, detailChars, TEXT("app:%s,0"),
+                    _tcsicmp(name, TEXT("explorer")) == 0
+                        ? TEXT("explorer.exe")
+                        : TEXT("SystemSettings.exe"));
+    return TRUE;
+}
+
+// Stock-icon route (icon only, no file location): the Settings
+// gear from SHGetStockIconInfo, the last system resort before the
+// built-in fallback.
+static HICON MicpeKnownFromStock(LPCTSTR name, int size,
+                                 LPTSTR detailOut, DWORD detailChars)
+{
+    if (!name || _tcsicmp(name, TEXT("settings")) != 0)
+        return NULL;
+    SHSTOCKICONINFO sii;
+    ZeroMemory(&sii, sizeof(sii));
+    sii.cbSize = sizeof(sii);
+    UINT flags = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
+    if (FAILED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) || !sii.hIcon)
+        return NULL;
+    if (!MicpeIconUsable(sii.hIcon, size)) {
+        DestroyIcon(sii.hIcon);
+        return NULL;
     }
-    return FALSE;
+    StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
+    return sii.hIcon;
 }
 
 HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
@@ -938,19 +979,31 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     TCHAR detail[256] = TEXT("no-usable-system-icon");
     if (name && (_tcsicmp(name, TEXT("explorer")) == 0 ||
                  _tcsicmp(name, TEXT("settings")) == 0)) {
-        if (MicpeKnownFromRegistry(name, exePath, size, TRUE, &icon,
-                                   NULL, 0, NULL, detail, 256)) {
+        // v0.7.5 route order: explorer takes the genuine
+        // explorer.exe app icon only (no Folder registry/shell
+        // route); settings takes the Settings CLSID registry
+        // route, then the shell namespace icon, then the genuine
+        // SystemSettings.exe app icon, then the stock gear.
+        if (_tcsicmp(name, TEXT("explorer")) == 0) {
+            if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
+                                         NULL, 0, NULL, detail, 256))
+                source = TEXT("system");
+        } else if (MicpeKnownFromRegistry(name, exePath, size, TRUE, &icon,
+                                          NULL, 0, NULL, detail, 256)) {
             source = TEXT("registry");
         } else {
-            LPCTSTR clsid = _tcsicmp(name, TEXT("explorer")) == 0
-                ? TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
-                : TEXT("{21EC2020-3AEA-1069-A2DD-08002B30309D}");
-            icon = MicpeKnownFromShell(clsid, size, detail, 256);
+            icon = MicpeKnownFromShell(
+                TEXT("{60632754-C523-4B62-B45C-4172DA012619}"),
+                size, detail, 256);
             if (icon) {
                 source = TEXT("system");
             } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
                                                 NULL, 0, NULL, detail, 256)) {
                 source = TEXT("system");
+            } else {
+                icon = MicpeKnownFromStock(name, size, detail, 256);
+                if (icon)
+                    source = TEXT("system");
             }
         }
     } else {
@@ -963,10 +1016,11 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     return icon;
 }
 
-// File+index form of the same routes (registry, then the fixed
-// system files; the shell route has no file location) for seeded
-// shortcut icon locations. TRUE only when the location probes
-// usable, so a shortcut never points at a blank icon.
+// File+index form of the same routes (settings: registry, then
+// the app exe; explorer: the app exe; the shell and stock routes
+// have no file location) for seeded shortcut icon locations. TRUE
+// only when the location probes usable, so a shortcut never
+// points at a blank icon.
 static BOOL MicpeSystemKnownIconLocation(LPCTSTR name,
                                          LPTSTR pathOut, DWORD pathChars,
                                          int *indexOut,
@@ -1071,6 +1125,13 @@ static void MicpeSeedShortcut(LPCTSTR dir, LPCTSTR linkName, LPCTSTR targetPath,
             BOOL stale = curPath[0] == TEXT('\0') ||
                          (targetPath && _tcsicmp(curPath, targetPath) == 0) ||
                          (corePath[0] && _tcsicmp(curPath, corePath) == 0);
+            // v0.7.5: system-known seeds (Settings / File Explorer)
+            // are ours to keep current: when the known route
+            // resolves, refresh the icon location to it so shortcuts
+            // seeded by older versions move off the Folder / Control
+            // Panel locations onto the app icons.
+            if (knownName && iconPath == knownPath)
+                stale = TRUE;
             if (stale) {
                 LPCTSTR wantPath = iconPath ? iconPath : TEXT("");
                 if (_tcsicmp(curPath, wantPath) != 0 || curIndex != iconIndex) {

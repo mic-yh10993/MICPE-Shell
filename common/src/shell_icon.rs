@@ -693,6 +693,31 @@ fn taskmgr_native() -> Option<String> {
     (native_len != ours_len).then_some(native)
 }
 
+/// A genuine Windows app exe usable as an icon source, or None when
+/// the file at `path` is one of our own components (in PE the
+/// explorer.exe / SystemSettings names can resolve to our shims,
+/// whose icons are generic). Same size guard as `taskmgr_native`,
+/// checked against every MICPE exe name that could shadow it.
+fn native_app_exe(path: String) -> Option<String> {
+    let len = std::fs::metadata(&path).ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    for ours_name in ["MICPE-Shell.exe", "MICPE-Explorer.exe", "MICPE-Settings.exe"] {
+        let ours_len = std::fs::metadata(crate::sibling(ours_name)).map(|m| m.len()).unwrap_or(0);
+        if ours_len != 0 && ours_len == len {
+            return None;
+        }
+    }
+    if crate::host::hosted() {
+        let cur_len = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
+        if cur_len != 0 && cur_len == len {
+            return None;
+        }
+    }
+    Some(path)
+}
+
 /// Fluent mask + tint for a `known`/`glyph_icon` name, when the 59-icon
 /// mask set has an equivalent (MIT artwork, provenance in
 /// `third_party/fluentui-system-icons/PROVENANCE.json`). `known` returns
@@ -745,11 +770,12 @@ fn fluent_known(name: &str) -> Option<(u16, u32)> {
 /// The system route for a `known` name: registry CLSID/class
 /// DefaultIcon registrations first for namespace and known-folder
 /// icons, then the imageres/shell32/stock resource chain, then
-/// SHGetFileInfo parsing names. Own-component icons come from
-/// imageres/shell32 resources, never from explorer.exe/taskmgr.exe:
-/// in PE those names are PECMD links to our own exes and would yield
-/// generic icons (the taskmgr_native guard is retained). Returns
-/// (0, None, "") when the system chain has nothing usable.
+/// SHGetFileInfo parsing names. File Explorer and Settings take
+/// their genuine app exe icons (explorer.exe / SystemSettings.exe)
+/// behind the native-exe size guard, so PE shims under those names
+/// never yield generic icons (the taskmgr_native guard is
+/// retained). Returns (0, None, "") when the system chain has
+/// nothing usable.
 fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
     fn sys(ic: isize, detail: &str) -> (isize, IconSource, String) {
         if ic != 0 {
@@ -815,20 +841,37 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                 reg(clsid_icon("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", None, px), "CLSID UserFiles DefaultIcon"),
                 sys(first(shell_folder("Profile", px), first(dll(&imageres, -3, px), stock(SIID_FOLDER as u32, px))), "Profile folder / imageres -3"),
             ),
-            "folder" | "explorer" => or(
+            "folder" => or(
                 reg(classes_icon("Folder", px), r"HKCR\Folder\DefaultIcon"),
                 or(
                     reg(classes_icon("Directory", px), r"HKCR\Directory\DefaultIcon"),
                     sys(first(dll(&imageres, -3, px), first(dll(&shell32, 3, px), stock(SIID_FOLDER as u32, px))), "imageres -3 / shell32 3 / stock folder"),
                 ),
             ),
+            // v0.7.5: File Explorer takes the explorer.exe app icon,
+            // not the plain Folder icon. The native-exe guard keeps
+            // PE shims (our own exes under that name) out; with no
+            // genuine explorer.exe the built-in Fluent folder stands.
+            "explorer" => match native_app_exe(win_dir("explorer.exe")) {
+                Some(app) => sys(first(dll(&app, 0, px), file(&app, px)), "explorer.exe app icon"),
+                None => (0, IconSource::None, String::new()),
+            },
             "drive" => or(
                 reg(classes_icon("Drive", px), r"HKCR\Drive\DefaultIcon"),
                 sys(first(dll(&shell32, 8, px), stock(SIID_DRIVEFIXED as u32, px)), "shell32 8 / stock drive"),
             ),
+            // v0.7.5: Settings takes the Settings app icon (immersive
+            // control panel CLSID / SystemSettings.exe / stock gear),
+            // not the classic Control Panel icon.
             "settings" => or(
-                reg(clsid_icon("{26EE0668-A00A-44D7-9371-BEB064C98683}", None, px), "CLSID ControlPanel DefaultIcon"),
-                sys(first(dll(&imageres, -27, px), first(dll(&sys32("control.exe"), 0, px), stock(SIID_SETTINGS as u32, px))), "imageres -27 / control.exe / stock settings"),
+                reg(clsid_icon("{60632754-C523-4B62-B45C-4172DA012619}", None, px), "CLSID Settings DefaultIcon"),
+                or(
+                    match native_app_exe(win_dir("ImmersiveControlPanel\\SystemSettings.exe")) {
+                        Some(app) => sys(first(dll(&app, 0, px), file(&app, px)), "SystemSettings.exe app icon"),
+                        None => (0, IconSource::None, String::new()),
+                    },
+                    sys(stock(SIID_SETTINGS as u32, px), "stock settings"),
+                ),
             ),
             "taskmgr" => match taskmgr_native() {
                 Some(native) => sys(first(dll(&native, 0, px), stock(SIID_APPLICATION as u32, px)), "native Taskmgr.exe / stock application"),

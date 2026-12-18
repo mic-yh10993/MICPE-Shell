@@ -27,8 +27,9 @@
 //                 right-click menus on section titles and on the
 //                 blank section area, not from a header button)
 //   sections      scroll area top y=104 to footer-12; per section a
-//                 title row h=28 (name left, rename pencil 28x28 at
-//                 the right edge), then a 6-column grid, cell 98x88,
+//                 title row h=28 (name left; rename via title click,
+//                 F2 or the title right-click menu — no pencil
+//                 button), then a 6-column grid, cell 98x88,
 //                 icon 32 centred at cell top+8, name two lines under
 //                 the icon; an empty section shows one hint row h=48;
 //                 section blocks are separated by a 12px gap
@@ -435,6 +436,21 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
     } else if (!entry.linkPath.empty()) {
         String target = ResolveLinkTargetPath(entry.linkPath.c_str());
         if (!target.empty()) {
+            // v0.7.5: the File Explorer entry (MICPE-Explorer.exe or
+            // the core exe seed) falls back to the built-in folder
+            // icon, the closest built-in to the File Explorer app
+            // icon, not the generic app icon.
+            size_t slash = target.rfind(TEXT('\\'));
+            String fileName = slash == String::npos ? target : target.substr(slash + 1);
+            TCHAR selfPath[MAX_PATH] = TEXT("");
+            GetModuleFileName(NULL, selfPath, MAX_PATH);
+            if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
+                (selfPath[0] && _tcsicmp(target.c_str(), selfPath) == 0)) {
+                HICON icon = (HICON)LoadImage(GetModuleHandle(NULL),
+                                              MAKEINTRESOURCE(IDI_MICPE_FOLDER),
+                                              IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+                return icon ? icon : BuiltinAppIcon(size);
+            }
             DWORD attrs = GetFileAttributes(target.c_str());
             if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
                 resId = IDI_MICPE_FOLDER;
@@ -978,7 +994,6 @@ struct SmState {
     int hoverSec;     // hovered cell section, -1 none
     int hoverPos;     // hovered cell index inside hoverSec
     int hoverTitleSec; // hovered section title row, -1 none
-    int hoverEditSec;  // hovered rename pencil, -1 none
     int hoverAll;
     int hoverSearch;
     int hoverFooter;  // 1 power, 2 all-apps button, 3 back, 4 new-section
@@ -1011,7 +1026,7 @@ struct SmState {
           fontTitle(NULL), fontBody(NULL), fontSmall(NULL), fontGroup(NULL),
           page(PAGE_HOME), section(SEC_SEARCH),
           selSec(0), selPos(0), selAll(0), selSearch(0),
-          hoverSec(-1), hoverPos(-1), hoverTitleSec(-1), hoverEditSec(-1),
+          hoverSec(-1), hoverPos(-1), hoverTitleSec(-1),
           hoverAll(-1), hoverSearch(-1),
           hoverFooter(-1), scrollPinned(0), scrollAll(0), scrollSearch(0),
           editSec(-1),
@@ -1286,15 +1301,6 @@ RECT SectionTitleRect(const SmState *s, int sec)
     return r;
 }
 
-// Rename pencil button at the right edge of the title row.
-RECT SectionEditButtonRect(const SmState *s, int sec)
-{
-    RECT title = SectionTitleRect(s, sec);
-    int cy = title.top + SY(SM_SECTION_TITLE_H) / 2;
-    RECT r = {title.right - SX(28), cy - SY(14), title.right, cy + SY(14)};
-    return r;
-}
-
 // Client-space rect of one grid cell (scroll applied).
 RECT SectionCellRect(const SmState *s, int sec, int pos)
 {
@@ -1486,31 +1492,6 @@ void DrawPowerGlyph(HDC dc, RECT r, COLORREF color)
     }
 }
 
-// Rename pencil: a diagonal pencil body with a tip, drawn as lines
-// in the same style as the other glyphs.
-void DrawPencilGlyph(HDC dc, RECT r, COLORREF color)
-{
-    int cx = r.left + (r.right - r.left) / 2;
-    int cy = r.top + (r.bottom - r.top) / 2;
-    int d = (r.bottom - r.top) / 3;
-    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    // body: two parallel diagonals from upper-right to lower-left
-    MoveToEx(dc, cx + d, cy - d, NULL);
-    LineTo(dc, cx - d / 2, cy + d / 2);
-    MoveToEx(dc, cx + d / 2, cy - d, NULL);
-    LineTo(dc, cx - d, cy + d / 2);
-    // tip
-    MoveToEx(dc, cx - d, cy + d / 2, NULL);
-    LineTo(dc, cx - d, cy + d);
-    LineTo(dc, cx - d / 2, cy + d / 2);
-    // cap
-    MoveToEx(dc, cx + d, cy - d, NULL);
-    LineTo(dc, cx + d / 2, cy - d);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-}
-
 void DrawBackGlyph(HDC dc, RECT r, COLORREF color)
 {
     int cx = r.left + (r.right - r.left) / 2;
@@ -1636,7 +1617,7 @@ void DrawHome(HDC dc, SmState *s)
         if (editing) {
             // Input surface behind the rename EDIT child.
             RECT input = {title.left, title.top + SY(2),
-                          title.right - SX(36), title.bottom - SY(2)};
+                          title.right - SX(4), title.bottom - SY(2)};
             FillRoundRect(dc, input, SX(6), t.searchBg);
             HPEN focusPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
             HGDIOBJ op = SelectObject(dc, focusPen);
@@ -1646,16 +1627,15 @@ void DrawHome(HDC dc, SmState *s)
             SelectObject(dc, op);
             DeleteObject(focusPen);
         } else {
+            // v0.7.5: no rename pencil button on the title row;
+            // rename runs from the title click, F2 or the title
+            // right-click menu.
             RECT nameRect = {title.left + SX(4), title.top,
-                             title.right - SX(36), title.bottom};
+                             title.right - SX(4), title.bottom};
             SelectObject(dc, s->fontGroup);
             SetTextColor(dc, t.text);
             DrawText(dc, s->sections[sec].name.c_str(), -1, &nameRect,
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-            RECT editBtn = SectionEditButtonRect(s, (int)sec);
-            if (s->hoverEditSec == (int)sec)
-                FillRoundRect(dc, editBtn, SX(6), t.pressed);
-            DrawPencilGlyph(dc, editBtn, s->hoverTitleSec == (int)sec ? t.text : t.textDim);
         }
         int count = SectionCellCount(s, (int)sec);
         if (count <= 0) {
@@ -1973,8 +1953,7 @@ bool HitSectionCell(SmState *s, POINT pt, int *secOut, int *posOut)
     return false;
 }
 
-// Section title row under the pointer (rename pencil excluded by
-// HitSectionEditBtn taking precedence at the call sites).
+// Section title row under the pointer.
 int HitSectionTitle(SmState *s, POINT pt)
 {
     RECT area = SectionsAreaRect(s);
@@ -1984,19 +1963,6 @@ int HitSectionTitle(SmState *s, POINT pt)
     for (size_t sec = 0; sec < s->sections.size(); ++sec) {
         int top = SectionBlockTop(s, (int)sec);
         if (contentY >= top && contentY < top + SY(SM_SECTION_TITLE_H))
-            return (int)sec;
-    }
-    return -1;
-}
-
-int HitSectionEditBtn(SmState *s, POINT pt)
-{
-    // Scrolled-out title rows can project onto the search box /
-    // header band; only points inside the scroll area count.
-    if (!PtIn(SectionsAreaRect(s), pt))
-        return -1;
-    for (size_t sec = 0; sec < s->sections.size(); ++sec) {
-        if (PtIn(SectionEditButtonRect(s, (int)sec), pt))
             return (int)sec;
     }
     return -1;
@@ -2532,7 +2498,7 @@ void LayoutSectionEdit(SmState *s)
         return;
     RECT title = SectionTitleRect(s, s->editSec);
     RECT input = {title.left + SX(6), title.top + SY(4),
-                  title.right - SX(38), title.bottom - SY(4)};
+                  title.right - SX(6), title.bottom - SY(4)};
     SetWindowPos(s->hwndSecEdit, NULL, input.left, input.top,
                  input.right - input.left, input.bottom - input.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2926,7 +2892,7 @@ void ShowMenu(SmState *s)
     s->selPos = 0;
     ClampSelection(s);
     s->selSearch = 0;
-    s->hoverSec = s->hoverPos = s->hoverTitleSec = s->hoverEditSec = -1;
+    s->hoverSec = s->hoverPos = s->hoverTitleSec = -1;
     s->hoverAll = s->hoverSearch = s->hoverFooter = -1;
     s->editSec = -1;
     if (s->hwndSecEdit)
@@ -3469,19 +3435,17 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (s->page == PAGE_HOME)
             HitSectionCell(s, pt, &hsec, &hpos);
         int htitle = s->page == PAGE_HOME ? HitSectionTitle(s, pt) : -1;
-        int hedit = s->page == PAGE_HOME ? HitSectionEditBtn(s, pt) : -1;
         int ha = s->page == PAGE_ALL ? HitAll(s, pt) : -1;
         int hs = s->page == PAGE_SEARCH ? HitSearch(s, pt) : -1;
         int hf = HitFooter(s, pt);
-        bool hand = hf == 1 || hf == 2 || hf == 3 || hedit >= 0 || htitle >= 0;
+        bool hand = hf == 1 || hf == 2 || hf == 3 || htitle >= 0;
         SetCursor(LoadCursor(NULL, hand ? IDC_HAND : IDC_ARROW));
         if (hsec != s->hoverSec || hpos != s->hoverPos ||
-            htitle != s->hoverTitleSec || hedit != s->hoverEditSec ||
+            htitle != s->hoverTitleSec ||
             ha != s->hoverAll || hs != s->hoverSearch || hf != s->hoverFooter) {
             s->hoverSec = hsec;
             s->hoverPos = hpos;
             s->hoverTitleSec = htitle;
-            s->hoverEditSec = hedit;
             s->hoverAll = ha;
             s->hoverSearch = hs;
             s->hoverFooter = hf;
@@ -3491,7 +3455,7 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_MOUSELEAVE:
         if (!s->dragging) {
-            s->hoverSec = s->hoverPos = s->hoverTitleSec = s->hoverEditSec = -1;
+            s->hoverSec = s->hoverPos = s->hoverTitleSec = -1;
             s->hoverAll = s->hoverSearch = s->hoverFooter = -1;
             InvalidateRect(hwnd, NULL, FALSE);
         }
@@ -3535,11 +3499,6 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (s->page == PAGE_HOME) {
-            int hedit = HitSectionEditBtn(s, pt);
-            if (hedit >= 0) {
-                BeginSectionEdit(s, hedit);
-                return 0;
-            }
             int hsec = -1, hpos = -1;
             if (HitSectionCell(s, pt, &hsec, &hpos)) {
                 // Arm a possible drag; the launch happens on
