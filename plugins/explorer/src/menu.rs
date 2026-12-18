@@ -551,10 +551,10 @@ fn menu_bg(s: &MenuState) -> u32 {
 fn opening_ignore_up() -> u32 {
     unsafe {
         let mut bits = 0u32;
-        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+        if GetAsyncKeyState(VK_LBUTTON as i32) < 0 {
             bits |= 1;
         }
-        if GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 {
+        if GetAsyncKeyState(VK_RBUTTON as i32) < 0 {
             bits |= 2;
         }
         bits
