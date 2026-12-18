@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // Win11-style context menu surface; see win11menu.h.
 
 #include <precomp.h>
@@ -1190,7 +1190,7 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
             if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
                 fprintf(f, "win11menu shown items=%d\n", (int)root.items.size());
                 for (auto &it : root.items)
-                    fprintf(f, "win11menu item id=%u access=%c submenu=%d disabled=%d icon=%s\n", it.id, it.access ? (char)it.access : '-', it.submenu ? 1 : 0, it.disabled ? 1 : 0, IconSourceName(it));
+                    fprintf(f, "win11menu item id=%u access=%c submenu=%d disabled=%d icon=%s glyph=%d\n", it.id, it.access ? (char)it.access : '-', it.submenu ? 1 : 0, it.disabled ? 1 : 0, IconSourceName(it), it.glyph);
                 fclose(f);
             }
         }

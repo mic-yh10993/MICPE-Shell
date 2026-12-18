@@ -713,8 +713,13 @@ public static class IconLoc {
   $deskIconPx = NonBgPixels (Join-Path $shots 'desktop-menu.png') ($mr.Left + 10) ($mr.Top + 10) ($mr.Left + 28) ($mr.Bottom - 10)
   Log "desktop menu icon column non-bg pixels=$deskIconPx"
   Assert ($deskIconPx -gt 200) 'desktop menu verb icons render (non-blank icon column)'
-  MenuChar $menu 'w'
+  Assert (WaitLogMatch 'win11menu item .* glyph=24' 6) 'desktop Display settings entry uses display glyph (log)'
+  Assert (WaitLogMatch 'win11menu item .* glyph=21' 6) 'desktop Personalize entry uses personalize glyph (log)'
+  # New sits above sep + Display settings + Personalize (4 pad +
+  # 32 + 32 + 9 sep + half item = 93 from the menu bottom)
+  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 93)
   $sub = MenuSubmenu $menu
+  if ($sub -eq [IntPtr]::Zero) { MenuChar $menu 'w'; $sub = MenuSubmenu $menu }
   Assert ($sub -ne [IntPtr]::Zero) 'desktop menu New submenu opens'
   CaptureScreen 'desktop-menu-new.png'
   $sr = New-Object U32+RECT
