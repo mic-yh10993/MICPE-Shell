@@ -2049,8 +2049,13 @@ public static class U32D {
   [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
   if (@($themesNow.JS_STARTMENU.pinned) -contains $allApp) {
     # already pinned: unpin is row 3 (below the pin submenu);
-    # unpin first, then pin again
-    [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](116 * $scale))
+    # unpin first, then pin again. Keyboard (Home, Down x3,
+    # Enter): a coordinate click can land on a submenu row when
+    # the tall menu flips upward.
+    foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
+      [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 80
+    }
     Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin via context menu (log)'
     Start-Sleep -Milliseconds 600
     [U32]::RightClickAt($row0x, $row0y)
@@ -2125,8 +2130,10 @@ public static class U32D {
   [U32]::RightClickAt($row0x, $row0y)
   $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
-  [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
-  [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](116 * $scale))
+  foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
+    [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 80
+  }
   Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin restores pinned set (log)'
   Start-Sleep -Milliseconds 500
   Esc
