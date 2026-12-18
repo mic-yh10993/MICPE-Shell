@@ -2221,7 +2221,8 @@ public static class U32D {
   # normalize ambient task groups: titled layout legitimately
   # falls back to icons when titled buttons cannot fit, so
   # close stray windows leaked by earlier gates first
-  foreach ($p in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $corePid })) {
+  $keepProcs = @('pwsh', 'powershell', 'conhost', 'WindowsTerminal', 'explorer')
+  foreach ($p in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $corePid -and $_.Id -ne $PID -and $keepProcs -notcontains $_.ProcessName })) {
     if ($p.MainWindowHandle -eq $pcWin) { continue }
     [U32]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   }
