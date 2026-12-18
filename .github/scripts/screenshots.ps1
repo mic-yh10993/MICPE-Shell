@@ -608,15 +608,16 @@ public static class IconLoc {
   # v0.7.5: a long desktop title wraps to two lines and must stay
   # inside its own cell: label below its icon, not covering it and
   # not reaching the icon below.
-  $longDir = Join-Path ([Environment]::GetFolderPath('Desktop')) 'micpe-very-long-desktop-label-test'
+  $longDir = Join-Path ([Environment]::GetFolderPath('Desktop')) 'micpe very long desktop label test folder'
   New-Item -ItemType Directory -Force $longDir | Out-Null
   $deadline = (Get-Date).AddSeconds(15); $longIdx = -1
   while ((Get-Date) -lt $deadline -and $longIdx -lt 0) {
-    $longIdx = Find-LvItem $lv0 @('micpe-very-long-desktop-label-test*')
+    $longIdx = Find-LvItem $lv0 @('micpe very long desktop label test folder*')
     if ($longIdx -lt 0) { Start-Sleep -Milliseconds 500 }
   }
   Assert ($longIdx -ge 0) 'long-label desktop folder appears'
-  Start-Sleep -Seconds 1
+  Start-Sleep -Seconds 2
+  CaptureScreen 'desktop-longlabel.png'
   $liRect = [U32]::LvItemIconRect($lv0, $longIdx)
   $llRect = [U32]::LvItemLabelRect($lv0, $longIdx)
   Log "long-label icon rect: $($liRect -join ',') label rect: $($llRect -join ',')"
@@ -631,7 +632,6 @@ public static class IconLoc {
     if ([Math]::Abs($oRect[0] - $liRect[0]) -le 10 -and $oRect[1] -gt $liRect[1] -and $llRect[3] -gt $oRect[1] + 2) { $overlapBelow = $true }
   }
   Assert (-not $overlapBelow) 'desktop label does not cover the icon below'
-  CaptureScreen 'desktop-longlabel.png'
   Remove-Item $longDir -Force -Recurse
   Start-Sleep -Seconds 1
 
