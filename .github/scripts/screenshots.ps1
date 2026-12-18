@@ -2210,6 +2210,17 @@ public static class U32D {
   # ---- v0.7.1: merged task buttons by default, labels switchable ----
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'labels=merged') 'taskbar defaults to merged buttons (log)'
+  # normalize ambient task groups: titled layout legitimately
+  # falls back to icons when titled buttons cannot fit, so
+  # close stray windows leaked by earlier gates first
+  foreach ($p in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $corePid })) {
+    if ($p.MainWindowHandle -eq $pcWin) { continue }
+    [U32]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  $settleDeadline = (Get-Date).AddSeconds(8)
+  while ((GetTaskFirstCentre).width -gt [int](180 * $scale) -and (Get-Date) -lt $settleDeadline) {
+    Start-Sleep -Seconds 1
+  }
   $mergedWidth = (GetTaskFirstCentre).width
   Log "task area width merged=$mergedWidth"
   $labelsCfg = $themeCfg -replace '"show_labels":false', '"show_labels":true'
