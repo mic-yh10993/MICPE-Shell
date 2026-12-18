@@ -696,6 +696,14 @@ public static class IconLoc {
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null  # WM_CONTEXTMENU
   $menu = WaitWindow 'desktop Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
+  Start-Sleep -Milliseconds 400
+  if (-not [U32]::IsWindowVisible($menu)) {
+    # menu closed under us (activation race); reopen once
+    [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
+    $menu = WaitWindow 'desktop Win11 context menu (reopen)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+    Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens'
+    Start-Sleep -Milliseconds 400
+  }
   CaptureScreen 'desktop-menu.png'
   # New submenu creates a folder on the desktop. Click New by its
   # distance from the menu bottom (sep, Display settings, Personalize,
