@@ -295,6 +295,20 @@ function Esc() {
   [U32]::keybd_event(0x1B, 0, 2, [IntPtr]::Zero)
   Start-Sleep -Milliseconds 400
 }
+Add-Type -AssemblyName System.Drawing
+function NonBgPixels($path, $x0, $y0, $x1, $y1) {
+  $bmp = [System.Drawing.Bitmap]::FromFile($path)
+  $bg = $bmp.GetPixel($x0, $y0)
+  $bgLum = 0.299 * $bg.R + 0.587 * $bg.G + 0.114 * $bg.B
+  $n = 0
+  for ($y = $y0; $y -le $y1; $y += 1) { for ($x = $x0; $x -le $x1; $x += 1) {
+    $c = $bmp.GetPixel($x, $y)
+    $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+    if ([Math]::Abs($lum - $bgLum) -gt 28) { $n++ }
+  } }
+  $bmp.Dispose()
+  return $n
+}
 # ---- v0.7.2: shortcut arrow overlay gates ----
 # A shortcut whose icon is a solid red square: the arrow overlay, if
 # drawn, covers the icon's bottom-left zone with a white badge, so
@@ -682,6 +696,14 @@ public static class IconLoc {
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null  # WM_CONTEXTMENU
   $menu = WaitWindow 'desktop Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu opens'
+  Start-Sleep -Milliseconds 400
+  if (-not [U32]::IsWindowVisible($menu)) {
+    # menu closed under us (activation race); reopen once
+    [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
+    $menu = WaitWindow 'desktop Win11 context menu (reopen)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+    Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens'
+    Start-Sleep -Milliseconds 400
+  }
   CaptureScreen 'desktop-menu.png'
   # New submenu creates a folder on the desktop. Click New by its
   # distance from the menu bottom (sep, Display settings, Personalize,
@@ -689,8 +711,23 @@ public static class IconLoc {
   # extension items above New come and go between runs.
   $mr = New-Object U32+RECT
   [U32]::GetWindowRect($menu, [ref]$mr) | Out-Null
-  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 134)
+  # v0.7.6: system Display/Personalize verbs removed, verb icons
+  # pixel-validated with Fluent fallback (log + icon column pixels)
+  Assert (WaitLogMatch 'desktop-menu removed system display/personalize items=[1-9]' 6) 'system Display/Personalize verbs removed from desktop menu (log)'
+  Assert (WaitLogMatch 'menu-icons surface=cpp items=' 6) 'desktop menu verb icons logged (log)'
+  $logNow = Get-Content $openLog -Raw
+  $miMatches = [regex]::Matches($logNow, 'menu-icons surface=cpp items=\d+ system=\d+ fluent=(\d+)')
+  Assert ($miMatches.Count -ge 1 -and [int]$miMatches[$miMatches.Count - 1].Groups[1].Value -ge 2) 'desktop menu Fluent verb icons used (log)'
+  $deskIconPx = NonBgPixels (Join-Path $shots 'desktop-menu.png') ($mr.Left + 10) ($mr.Top + 10) ($mr.Left + 28) ($mr.Bottom - 10)
+  Log "desktop menu icon column non-bg pixels=$deskIconPx"
+  Assert ($deskIconPx -gt 200) 'desktop menu verb icons render (non-blank icon column)'
+  Assert (WaitLogMatch 'win11menu item .* glyph=24' 6) 'desktop Display settings entry uses display glyph (log)'
+  Assert (WaitLogMatch 'win11menu item .* glyph=21' 6) 'desktop Personalize entry uses personalize glyph (log)'
+  # New sits above sep + Display settings + Personalize (4 pad +
+  # 32 + 32 + 9 sep + half item = 93 from the menu bottom)
+  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 93)
   $sub = MenuSubmenu $menu
+  if ($sub -eq [IntPtr]::Zero) { MenuChar $menu 'w'; $sub = MenuSubmenu $menu }
   Assert ($sub -ne [IntPtr]::Zero) 'desktop menu New submenu opens'
   CaptureScreen 'desktop-menu-new.png'
   $sr = New-Object U32+RECT
@@ -732,6 +769,29 @@ public static class IconLoc {
   CaptureScreen 'desktop-menu-personalize.png'
   Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
   Start-Sleep -Seconds 1
+  # v0.7.6: own Display settings entry (second to last) opens Settings
+  [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
+  $menu = WaitWindow 'desktop Win11 context menu (display)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($menu -ne [IntPtr]::Zero) 'desktop Win11 context menu reopens (display)'
+  $mr = New-Object U32+RECT
+  [U32]::GetWindowRect($menu, [ref]$mr) | Out-Null
+  [U32]::ClickAt($mr.Left + 100, $mr.Bottom - 52)
+  $stDisplay = WaitWindow 'settings from desktop display entry' 15 { [U32]::FindByClass('MicpeSettings') }
+  Assert ($stDisplay -ne [IntPtr]::Zero) 'desktop menu Display settings opens Settings'
+  CaptureScreen 'desktop-menu-display.png'
+  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  # v0.7.6 stress: rapid open/Esc rounds leave no menu and no crash
+  foreach ($round in 1..3) {
+    [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
+    $mStress = WaitWindow "desktop menu stress round $round" 8 { [U32]::FindByClass('MicpeContextMenu') }
+    Assert ($mStress -ne [IntPtr]::Zero) "desktop menu stress round $round opens"
+    [U32]::PostMessage($mStress, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 500
+    Assert ([U32]::FindByClass('MicpeContextMenu') -eq [IntPtr]::Zero) "desktop menu stress round $round closes clean"
+  }
+  CaptureScreen 'desktop-menu-closed.png'
+  Assert ((Get-Process MICPE-Shell -ErrorAction SilentlyContinue) -ne $null) 'core alive after desktop menu stress'
 
   # ---- start menu + seeded standard apps (acceptance 6) ----
   # v0.7.0: Win11 taskbar is the default. The start button is the
@@ -1124,6 +1184,13 @@ public static class U32C {
   $cm = RightClickLv $rwLv $c[0] $c[1]
   Assert ($cm -ne [IntPtr]::Zero) 'Win11 context menu opens on file'
   CaptureScreen 'context-menu.png'
+  # v0.7.6: verb icons pixel-validated; icon column must be non-blank
+  Assert (WaitLogMatch 'menu-icons surface=rust items=' 6) 'explorer menu verb icons logged (log)'
+  $cmr0 = New-Object U32+RECT
+  [U32]::GetWindowRect($cm, [ref]$cmr0) | Out-Null
+  $cmIconPx = NonBgPixels (Join-Path $shots 'context-menu.png') ($cmr0.Left + 10) ($cmr0.Top + 10) ($cmr0.Left + 28) ($cmr0.Bottom - 10)
+  Log "explorer menu icon column non-bg pixels=$cmIconPx"
+  Assert ($cmIconPx -gt 200) 'explorer menu verb icons render (non-blank icon column)'
   MenuChar $cm 'c'
   Start-Sleep -Seconds 1
   $cmGone = [U32]::FindByClass('MicpeContextMenu')
@@ -1185,6 +1252,29 @@ public static class U32C {
   $newDirs = @(Get-ChildItem $testDir -Directory | Where-Object { $_.Name -like '*新建文件夹*' -or $_.Name -like '*New folder*' })
   Assert ($newDirs.Count -ge 1) 'context menu New > Folder creates folder'
   foreach ($d in $newDirs) { Remove-Item $d.FullName -Force -Recurse }
+  # v0.7.6: submenu interior rendered (not blank fragments)
+  $subPx = NonBgPixels (Join-Path $shots 'context-menu-new.png') ($sr.Left + 10) ($sr.Top + 10) ($sr.Right - 10) ($sr.Bottom - 10)
+  Log "explorer submenu interior non-bg pixels=$subPx"
+  Assert ($subPx -gt 150) 'explorer submenu renders content (non-blank)'
+  # v0.7.6 stress: immediate right-click rounds right after open
+  $idx = [U32B]::LvFind($rwLv, 'hello')
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  foreach ($round in 1..5) {
+    $cmS = RightClickLv $rwLv $c[0] $c[1]
+    Assert ($cmS -ne [IntPtr]::Zero) "explorer menu stress round $round (file) opens"
+    [U32]::PostMessage($cmS, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 400
+    Assert ([U32]::FindByClass('MicpeContextMenu') -eq [IntPtr]::Zero) "explorer menu stress round $round (file) closes"
+    $cmS = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
+    Assert ($cmS -ne [IntPtr]::Zero) "explorer menu stress round $round (background) opens"
+    [U32]::PostMessage($cmS, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 400
+    Assert ([U32]::FindByClass('MicpeContextMenu') -eq [IntPtr]::Zero) "explorer menu stress round $round (background) closes"
+  }
+  CaptureScreen 'context-menu-closed.png'
+  Assert ((Get-Process MICPE-Explorer -ErrorAction SilentlyContinue) -ne $null) 'explorer alive after menu stress'
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -notmatch 'crash (context menu|invoke|panic)') 'no menu crash in log after stress'
 
   # navigation pane: Desktop, then Alt+D back to the test folder
   ClickClient $rw 120 178
@@ -1365,7 +1455,30 @@ public static class U32C {
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9][0-9]* forced=true') 'forced icon fallback active (log)'
   Assert ($logNow -match 'icon (known|file):[^\r\n]*source=(builtin|glyph) detail=forced-fallback') 'forced fallback covers known icons too (log)'
+  # v0.7.6: forced verb icons are all built-in Fluent, non-blank
+  $lv2 = [U32]::FindChildByClass($fw2, 'SysListView32')
+  $idx2 = [U32B]::LvFind($lv2, 'hello')
+  $c2 = [U32B]::LvItemCenter($lv2, $idx2)
+  $cmF = RightClickLv $lv2 $c2[0] $c2[1]
+  Assert ($cmF -ne [IntPtr]::Zero) 'forced-fallback context menu opens'
+  CaptureScreen 'context-menu-fallback.png'
+  Assert (WaitLogMatch 'menu-icons surface=rust items=\d+ system=0 fluent=[1-9][0-9]* owner=\d+ forced=true' 6) 'forced menu verb icons all Fluent (log)'
+  $cmrF = New-Object U32+RECT
+  [U32]::GetWindowRect($cmF, [ref]$cmrF) | Out-Null
+  $cmFPx = NonBgPixels (Join-Path $shots 'context-menu-fallback.png') ($cmrF.Left + 10) ($cmrF.Top + 10) ($cmrF.Left + 28) ($cmrF.Bottom - 10)
+  Log "forced menu icon column non-bg pixels=$cmFPx"
+  Assert ($cmFPx -gt 200) 'forced menu verb icons render (non-blank icon column)'
+  [U32]::PostMessage($cmF, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
   [U32]::PostMessage($fw2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  # v0.7.6: settings window icon falls back to built-in gear
+  $stF = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
+  $stFw = WaitWindow 'settings window (forced icon fallback)' 20 { [U32]::FindMainWindow([uint32]$stF.Id) }
+  Assert ($stFw -ne [IntPtr]::Zero) 'settings opens with forced icon fallback'
+  Assert (WaitLogMatch 'icon known:settings:\d+ source=builtin' 8) 'settings icon built-in fallback (log)'
+  CaptureWindow $stFw 'settings-icons-fallback.png'
+  [U32]::PostMessage($stFw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   Remove-Item Env:MICPE_ICON_FORCE_FALLBACK
 
@@ -1759,6 +1872,7 @@ public static class U32D {
     }
     $lp = [IntPtr](([int]($cy * $scale) -shl 16) -bor ([int]($cx * $scale) -band 0xFFFF))
     [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONDOWN
+    [U32]::PostMessage($sm, 0x0205, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONUP (v0.7.6: menu opens on up)
     $deadline = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $deadline) {
       $m = [U32]::FindByClass('MicpeContextMenu')
@@ -1862,6 +1976,7 @@ public static class U32D {
     }
     $lp = [IntPtr](([int]($cy * $scale) -shl 16) -bor ([int]($cx * $scale) -band 0xFFFF))
     [U32]::PostMessage($sm, 0x0204, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONDOWN
+    [U32]::PostMessage($sm, 0x0205, [IntPtr]::Zero, $lp) | Out-Null  # WM_RBUTTONUP (v0.7.6: menu opens on up)
     $deadline = (Get-Date).AddSeconds(5)
     while ((Get-Date) -lt $deadline) {
       $m = [U32]::FindByClass('MicpeContextMenu')
@@ -1913,6 +2028,142 @@ public static class U32D {
   Assert ($themesText -notmatch '推荐') 'no recommended section in themes file'
   $logNow = Get-Content $openLog -Raw -Encoding UTF8
   Assert ($logNow -notmatch 'recents shown|recentEntries') 'no recommended rendering in log'
+  # ---- v0.7.6: all-apps right-click stays, drag creates shortcut ----
+  [U32]::ClickAt($smRect.Left + [int](560 * $scale), $smRect.Top + [int](86 * $scale))
+  Start-Sleep -Milliseconds 900
+  CaptureScreen 'startmenu-allapps.png'
+  $allPx = NonBgPixels (Join-Path $shots 'startmenu-allapps.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](112 * $scale)) ($smRect.Left + [int](320 * $scale)) ($smRect.Top + [int](220 * $scale))
+  Log "all-apps list non-bg pixels=$allPx"
+  Assert ($allPx -gt 200) 'all-apps list renders'
+  $lnkBefore = @(Get-ChildItem $deskPath -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+  $row0x = $smRect.Left + [int](120 * $scale)
+  $row0y = $smRect.Top + [int](158 * $scale)
+  [U32]::RightClickAt($row0x, $row0y)
+  $allCtx = WaitWindow 'all-apps entry context menu' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps right-click opens entry menu'
+  Start-Sleep -Milliseconds 1200
+  Assert ([U32]::FindByClass('MicpeContextMenu') -ne [IntPtr]::Zero) 'all-apps entry menu stays open after right-click'
+  CaptureScreen 'startmenu-allapps-rclick.png'
+  $lnkAfter = @(Get-ChildItem $deskPath -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+  Assert (($lnkAfter -join '|') -eq ($lnkBefore -join '|')) 'right-click creates no desktop shortcut'
+  Assert (WaitLogMatch 'rclick menu all row=' 6) 'all-apps right-click menu logged (log)'
+  $logNow = Get-Content $openLog -Raw -Encoding UTF8
+  $allM = [regex]::Matches($logNow, 'rclick menu all row=\d+ name=([^\r\n]+)')
+  Assert ($allM.Count -ge 1) 'all-apps right-click app name logged'
+  $allApp = $allM[$allM.Count - 1].Groups[1].Value.Trim()
+  Log "all-apps first row app=$allApp"
+  $themesNow = ReadThemes
+  $allCtxRect = New-Object U32+RECT
+  [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
+  if (@($themesNow.JS_STARTMENU.pinned) -contains $allApp) {
+    # already pinned: unpin is row 3 (below the pin submenu);
+    # unpin first, then pin again. Keyboard (Home, Down x3,
+    # Enter): a coordinate click can land on a submenu row when
+    # the tall menu flips upward.
+    foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
+      [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 80
+    }
+    Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin via context menu (log)'
+    Start-Sleep -Milliseconds 600
+    [U32]::RightClickAt($row0x, $row0y)
+    $allCtx = WaitWindow 'all-apps entry context menu (pin)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+    Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for pin'
+    [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
+  }
+  [U32]::SetCursorPos($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](84 * $scale)) | Out-Null
+  [U32]::PostMessage($allCtx, 0x0200, [IntPtr]::Zero, [IntPtr](([int](84 * $scale) -shl 16) -bor [int](100 * $scale))) | Out-Null
+  $pinSub = MenuSubmenu $allCtx
+  Assert ($pinSub -ne [IntPtr]::Zero) 'all-apps pin submenu opens'
+  CaptureScreen 'startmenu-allapps-pin-sub.png'
+  $pinSubRect = New-Object U32+RECT
+  [U32]::GetWindowRect($pinSub, [ref]$pinSubRect) | Out-Null
+  [U32]::ClickAt($pinSubRect.Left + [int](100 * $scale), $pinSubRect.Top + [int](20 * $scale))
+  Assert (WaitLogMatch "pin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps pin via context menu (log)'
+  $themesNow = ReadThemes
+  Assert (@($themesNow.JS_STARTMENU.pinned) -contains $allApp) 'pinned app recorded in themes'
+  # left-drag the row to the desktop: shortcut created only on drop
+  [U32]::DragAt($row0x, $row0y, 120, 120)
+  Start-Sleep -Milliseconds 900
+  $lnkDrag = @(Get-ChildItem $deskPath -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+  $newLnk = @($lnkDrag | Where-Object { $lnkBefore -notcontains $_ })
+  Assert ($newLnk.Count -ge 1) 'left-drag to desktop creates shortcut'
+  Assert (WaitLogMatch 'desktop-shortcut .* result=created' 6) 'desktop shortcut creation logged (log)'
+  CaptureScreen 'startmenu-allapps-drag.png'
+  foreach ($n in $newLnk) { Remove-Item (Join-Path $deskPath $n) -Force -ErrorAction SilentlyContinue }
+  # a stray runner dialog (System Properties paging notice) can
+  # steal activation and hide the menu mid-gate; close it and
+  # reopen the menu on the all-apps page if it went away
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    if ([U32]::TitleOf($h) -match 'System Properties') { [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+  }
+  Start-Sleep -Milliseconds 500
+  if ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) {
+    $sc = GetStartCentre
+    [U32]::ClickAt($sc.x, $sc.y)
+    $sm = WaitWindow 'start menu reopened (all-apps launch)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+    [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+    [U32]::ClickAt($smRect.Left + [int](560 * $scale), $smRect.Top + [int](86 * $scale))
+    Start-Sleep -Milliseconds 900
+    $row0x = $smRect.Left + [int](120 * $scale)
+    $row0y = $smRect.Top + [int](158 * $scale)
+  }
+  # left-click launches (no drag misfire)
+  $pidsBefore = @(Get-Process | Select-Object -ExpandProperty Id)
+  [U32]::ClickAt($row0x, $row0y)
+  Assert (WaitLogMatch 'all-click launch row=' 6) 'all-apps left-click launches (log)'
+  Start-Sleep -Milliseconds 1500
+  Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) 'start menu hides after all-apps launch'
+  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  # restore the pre-gate taskbar population: close the launched
+  # app window and unpin it again. A fifth task group makes the
+  # titled-button layout legitimately not fit the 1024px runner
+  # (needTitled > availWidth), which would fail the labels gate
+  # for an environmental reason, not a product one.
+  foreach ($np in @(Get-Process | Where-Object { $pidsBefore -notcontains $_.Id -and $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+    [U32]::PostMessage($np.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Milliseconds 800
+  foreach ($np in @(Get-Process | Where-Object { $pidsBefore -notcontains $_.Id -and $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+    Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+  }
+  $sc = GetStartCentre
+  [U32]::ClickAt($sc.x, $sc.y)
+  $sm = WaitWindow 'start menu reopened (all-apps unpin)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
+  [U32]::ClickAt($smRect.Left + [int](560 * $scale), $smRect.Top + [int](86 * $scale))
+  Start-Sleep -Milliseconds 900
+  $row0x = $smRect.Left + [int](120 * $scale)
+  $row0y = $smRect.Top + [int](158 * $scale)
+  [U32]::RightClickAt($row0x, $row0y)
+  $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
+  # FindByClass can return a hover-opened submenu (topmost);
+  # the root menu is the one containing the right-click point
+  foreach ($h in [U32]::FindAllByClass('MicpeContextMenu')) {
+    $hr = New-Object U32+RECT
+    [U32]::GetWindowRect($h, [ref]$hr) | Out-Null
+    if ($row0x -ge $hr.Left -and $row0x -lt $hr.Right -and $row0y -ge $hr.Top -and $row0y -lt $hr.Bottom) { $allCtx = $h; break }
+  }
+  [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
+  Log "unpin-restore menu rect=$($allCtxRect.Left),$($allCtxRect.Top)-$($allCtxRect.Right),$($allCtxRect.Bottom)"
+  # park the cursor on the unpin row first: the tall menu opens
+  # upward and the right-click point lands on a submenu row,
+  # whose hover timer would otherwise steal the selection
+  $unpinX = $allCtxRect.Left + [int](100 * $scale)
+  $unpinY = $allCtxRect.Top + [int](116 * $scale)
+  [U32]::SetCursorPos($unpinX, $unpinY) | Out-Null
+  Start-Sleep -Milliseconds 500
+  CaptureScreen 'startmenu-allapps-unpin.png'
+  [U32]::ClickAt($unpinX, $unpinY)
+  if (-not (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 4)) {
+    foreach ($vk in @(0x24, 0x28, 0x28, 0x28, 0x0D)) {
+      [U32]::PostMessage($allCtx, 0x0100, [IntPtr]$vk, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 80
+    }
+  }
+  Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin restores pinned set (log)'
+  Start-Sleep -Milliseconds 500
   Esc
   Start-Sleep -Seconds 1
   # task button: first pinned (explorer) opens This PC, second click minimizes
@@ -1967,6 +2218,18 @@ public static class U32D {
   # ---- v0.7.1: merged task buttons by default, labels switchable ----
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'labels=merged') 'taskbar defaults to merged buttons (log)'
+  # normalize ambient task groups: titled layout legitimately
+  # falls back to icons when titled buttons cannot fit, so
+  # close stray windows leaked by earlier gates first
+  $keepProcs = @('pwsh', 'powershell', 'conhost', 'WindowsTerminal', 'explorer')
+  foreach ($p in (Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Id -ne $corePid -and $_.Id -ne $PID -and $keepProcs -notcontains $_.ProcessName })) {
+    if ($p.MainWindowHandle -eq $pcWin) { continue }
+    [U32]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  $settleDeadline = (Get-Date).AddSeconds(8)
+  while ((GetTaskFirstCentre).width -gt [int](180 * $scale) -and (Get-Date) -lt $settleDeadline) {
+    Start-Sleep -Seconds 1
+  }
   $mergedWidth = (GetTaskFirstCentre).width
   Log "task area width merged=$mergedWidth"
   $labelsCfg = $themeCfg -replace '"show_labels":false', '"show_labels":true'
@@ -1977,6 +2240,11 @@ public static class U32D {
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'labels=titled') 'show_labels=true applies titled buttons (log)'
   $titledWidth = (GetTaskFirstCentre).width
+  $titledDeadline = (Get-Date).AddSeconds(10)
+  while ($titledWidth -le ($mergedWidth + [int](60 * $scale)) -and (Get-Date) -lt $titledDeadline) {
+    Start-Sleep -Seconds 1
+    $titledWidth = (GetTaskFirstCentre).width
+  }
   Log "task area width titled=$titledWidth"
   Assert ($titledWidth -gt ($mergedWidth + [int](60 * $scale))) 'titled buttons widen the task area'
   CaptureWindow $tray 'taskbar-titled.png'
@@ -2164,6 +2432,52 @@ public static class U32D {
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'style=win11') 'win11 style restored after fallback (log)'
 
+  # ---- v0.7.6: C++ surfaces with forced icon fallback ----
+  Get-Process MICPE-Shell -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  $env:MICPE_ICON_FORCE_FALLBACK = '1'
+  $coreF = Start-Process $core -PassThru
+  $trayF = WaitWindow 'taskbar (forced fallback core)' 20 { [U32]::FindByClassPidVisible('Shell_TrayWnd', [uint32]$coreF.Id) }
+  Assert ($trayF -ne [IntPtr]::Zero) 'core restarts with forced icon fallback'
+  Start-Sleep -Seconds 3
+  $progF = [U32]::FindByClassPidVisible('Progman', [uint32]$coreF.Id)
+  $defF = [U32]::FindChildByClass($progF, 'SHELLDLL_DefView')
+  Assert ($defF -ne [IntPtr]::Zero) 'desktop view present (forced core)'
+  [U32]::PostMessage($defF, 0x007B, $defF, $lp) | Out-Null
+  $menuF = WaitWindow 'desktop menu (forced fallback)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+  Assert ($menuF -ne [IntPtr]::Zero) 'desktop menu opens with forced fallback'
+  CaptureScreen 'desktop-menu-fallback.png'
+  Assert (WaitLogMatch 'menu-icons surface=cpp items=\d+ system=0 fluent=([3-9]|\d{2,})' 6) 'forced desktop verb icons all Fluent (log)'
+  $mrF = New-Object U32+RECT
+  [U32]::GetWindowRect($menuF, [ref]$mrF) | Out-Null
+  $menuFPx = NonBgPixels (Join-Path $shots 'desktop-menu-fallback.png') ($mrF.Left + 10) ($mrF.Top + 10) ($mrF.Left + 28) ($mrF.Bottom - 10)
+  Log "forced desktop menu icon column non-bg pixels=$menuFPx"
+  Assert ($menuFPx -gt 200) 'forced desktop verb icons render (non-blank icon column)'
+  [U32]::PostMessage($menuF, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+  $startBtnF = [U32]::FindChildByClass($trayF, 'MicpeTaskbarButton')
+  $btnRectF = New-Object U32+RECT
+  [U32]::GetWindowRect($startBtnF, [ref]$btnRectF) | Out-Null
+  [U32]::ClickAt([int](($btnRectF.Left + $btnRectF.Right) / 2), [int](($btnRectF.Top + $btnRectF.Bottom) / 2))
+  $smF = WaitWindow 'start menu (forced fallback)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', [uint32]$coreF.Id) }
+  Assert ($smF -ne [IntPtr]::Zero) 'start menu opens with forced fallback'
+  Start-Sleep -Milliseconds 600
+  CaptureScreen 'startmenu-settings-fallback.png'
+  Assert (WaitLogMatch 'icon startmenu:settings source=builtin' 8) 'settings gear built-in fallback (log)'
+  Assert (WaitLogMatch 'icon startmenu:.* source=builtin-settings' 8) 'start menu settings entry built-in gear (log)'
+  CaptureWindow $trayF 'taskbar-settings-fallback.png'
+  Esc
+  Start-Sleep -Milliseconds 500
+  Remove-Item Env:MICPE_ICON_FORCE_FALLBACK
+  Get-Process MICPE-Shell -ErrorAction SilentlyContinue | Stop-Process -Force
+  Start-Sleep -Seconds 1
+  $coreR = Start-Process $core -PassThru
+  $tray = WaitWindow 'taskbar (core restored)' 20 { [U32]::FindByClassPidVisible('Shell_TrayWnd', [uint32]$coreR.Id) }
+  Assert ($tray -ne [IntPtr]::Zero) 'core restored after forced fallback gate'
+  $corePid = [uint32]$coreR.Id
+  $progman = [U32]::FindByClassPidVisible('Progman', $corePid)
+  Start-Sleep -Seconds 2
+
   # ---- photoview opens an image ----
   $pv = Start-Process (Join-Path $install 'MICPE-PhotoView.exe') -ArgumentList "`"$(Join-Path $install 'wallpaper.jpg')`"" -PassThru
   $pvWin = WaitWindow 'photoview window' 20 { [U32]::FindMainWindow([uint32]$pv.Id) }
@@ -2195,6 +2509,11 @@ public static class U32D {
   $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains('micpe-test', 0) }
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+
+  # v0.7.6: no crash was logged anywhere in the run
+  Assert (-not (Test-Path (Join-Path $env:TEMP 'micpe-crash.log'))) 'no crash log produced'
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -notmatch 'crash (context menu|invoke|panic)') 'no crash lines in open log'
 
   # v0.5.1: keep the open-chain log with the evidence
   if (Test-Path $openLog) { Copy-Item $openLog (Join-Path $shots 'micpe-open.log') -Force }

@@ -41,6 +41,20 @@ pub fn wide(s: &str) -> Vec<u16> {
     OsString::from(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Crash evidence (v0.7.6): panics and guarded context-menu
+/// failures land in %TEMP%\micpe-crash.log with the fault site, so
+/// a field crash leaves a module/line trail instead of silence.
+/// The open log gets a `crash` line too (CI asserts its absence).
+pub fn crash_log(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("TEMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("micpe-crash.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "rust-explorer crash: {msg}");
+    }
+    log(&format!("crash {msg}"));
+}
+
 pub fn log(msg: &str) {
     use std::io::Write;
     let dir = std::env::var_os("TEMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -379,6 +393,13 @@ fn make_font(px: i32) -> HFONT {
 // entry
 // ---------------------------------------------------------------------------
 pub fn run() {
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+        let payload = info.payload().downcast_ref::<&str>().map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        crash_log(&format!("panic at {loc}: {payload}"));
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if std::env::var("MICPE_EXPLORER_FORCE_FAIL").map(|v| v.trim() == "1").unwrap_or(false) {
         log("MICPE_EXPLORER_FORCE_FAIL=1: exiting 3 (fallback gate)");
@@ -1200,7 +1221,19 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                 return false;
             }
         }
-        let Some(folder) = s.folder.clone() else { return false };
+        // v0.7.6 readiness gate: a right-click that lands while
+        // the window is still navigating (folder/view/listview
+        // not all live yet) must degrade to the DefView menu,
+        // never walk a half-built context-menu chain. The field
+        // crash was right-click immediately after open.
+        if s.view.is_none() || s.view_hwnd.is_null() || s.h_listview.is_null() || IsWindow(s.h_listview) == 0 || IsWindow(s.view_hwnd) == 0 {
+            log("context menu: view not ready, falling back to DefView menu");
+            return false;
+        }
+        let Some(folder) = s.folder.clone() else {
+            log("context menu: folder not ready, falling back to DefView menu");
+            return false;
+        };
         // hit test
         let mut cpt = pt;
         ScreenToClient(lv, &mut cpt);
@@ -1216,10 +1249,20 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                 }
             }
             let sel = commands::selection_pidls(s);
+            // Drop empty/degenerate PIDLs (size <= 2 is just the
+            // terminator): ILFindLastID on one yields the
+            // terminator itself, and handing that to
+            // GetUIObjectOf as a child is undefined.
+            let sel: Vec<Pidl> = sel.into_iter().filter(|p| p.size() > 2).collect();
             if sel.is_empty() {
+                log("context menu: empty selection pidls, falling back");
                 return false;
             }
             let rel: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = sel.iter().map(|p| ILFindLastID(p.as_ptr()) as *const _).collect();
+            if rel.iter().any(|r| r.is_null()) {
+                log("context menu: null child pidl, falling back");
+                return false;
+            }
             match folder.GetUIObjectOf(WHWND(s.hwnd as *mut _), &rel, None) {
                 Ok(cm) => cm,
                 Err(e) => {
@@ -1249,7 +1292,17 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             DestroyMenu(hmenu);
             return false;
         }
-        let id = menu::track(s, hmenu, &pcm, pt);
+        // Guard the whole menu chain: a panic or a faulting shell
+        // extension callback must degrade to the DefView menu
+        // with a crash-log trail, not take the window down.
+        let id = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| menu::track(s, hmenu, &pcm, pt))) {
+            Ok(id) => id,
+            Err(_) => {
+                crash_log("context menu track panicked; falling back to DefView menu");
+                DestroyMenu(hmenu);
+                return false;
+            }
+        };
         if id >= 1 {
             let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
             ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
@@ -1259,7 +1312,14 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             ici.lpVerbW = windows::core::PCWSTR((id - 1) as usize as *const u16);
             ici.nShow = SW_SHOWNORMAL as i32;
             ici.ptInvoke = windows::Win32::Foundation::POINT { x: pt.x, y: pt.y };
-            let r = pcm.InvokeCommand(&ici as *const _ as *const _);
+            let r = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pcm.InvokeCommand(&ici as *const _ as *const _))) {
+                Ok(r) => r,
+                Err(_) => {
+                    crash_log(&format!("context menu InvokeCommand panicked id={id}"));
+                    DestroyMenu(hmenu);
+                    return true;
+                }
+            };
             log(&format!("context menu invoke id={id} hr={:?}", r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
             // DefView's New>Folder starts its rename edit off shell
             // notifications, which do not flow in this process (register

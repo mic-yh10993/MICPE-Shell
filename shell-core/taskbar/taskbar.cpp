@@ -1028,6 +1028,15 @@ static HICON MicpeFallbackAppIcon()
                             IMAGE_ICON, sz, sz, LR_SHARED);
 }
 
+// v0.7.6: built-in Fluent Settings gear (resource 320), shared.
+static HICON MicpeFallbackSettingsIcon()
+{
+    int sz = MicpeTaskIconSize();
+    HICON icon = (HICON)LoadImage(g_Globals._hInstance, MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                                  IMAGE_ICON, sz, sz, LR_SHARED);
+    return icon ? icon : MicpeFallbackAppIcon();
+}
+
 // v0.7.1: a task icon that is the system's generic placeholder
 // (pixel-identical to the generic app/document icon at 32px) counts
 // as "system could not provide one" and falls back to the built-in
@@ -1198,6 +1207,21 @@ static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
                 // keep going so the exe's own icon chain gets its
                 // chance before the built-in is used.
             }
+            // v0.7.6: Settings with an empty system chain (PE
+            // without SystemSettings.exe) takes the built-in
+            // Fluent gear, never the generic exe icon chain.
+            if (_tcscmp(knownName, TEXT("settings")) == 0) {
+                owned = false;
+                return MicpeFallbackSettingsIcon();
+            }
+        }
+    }
+    if (MicpeIconForceFallback() && !exePath.empty()) {
+        size_t slash = exePath.rfind(TEXT('\\'));
+        String fileName = slash == String::npos ? exePath : exePath.substr(slash + 1);
+        if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0) {
+            owned = false;
+            return MicpeFallbackSettingsIcon();
         }
     }
     if (!exePath.empty()) {

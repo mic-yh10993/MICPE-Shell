@@ -322,15 +322,25 @@ bool IconHasVisiblePixels(HICON icon)
             if (GetDIBits(dc, ii.hbmColor, 0, bm.bmHeight, &pixels[0], &bi, DIB_RGB_COLORS)) {
                 bool anyAlpha = false;
                 bool anyNonWhite = false;
+                int ink = 0;
                 for (size_t i = 0; i < pixels.size(); ++i) {
                     DWORD px = pixels[i];
-                    if ((px >> 24) >= 16)
+                    if ((px >> 24) >= 16) {
                         anyAlpha = true;
+                        // v0.7.6: count real ink (non-near-white
+                        // alpha pixels); one stray alpha pixel in
+                        // an otherwise blank PE icon must not pass.
+                        BYTE r = (BYTE)(px >> 16), g = (BYTE)(px >> 8), b = (BYTE)px;
+                        if (r < 242 || g < 242 || b < 242)
+                            ++ink;
+                    }
                     if ((px & 0x00FFFFFF) != 0x00FFFFFF)
                         anyNonWhite = true;
-                    if (anyAlpha && anyNonWhite)
-                        break;
                 }
+                int inkNeed = (int)pixels.size() / 50;
+                if (inkNeed < 6) inkNeed = 6;
+                if (anyAlpha && ink < inkNeed)
+                    anyAlpha = false;
                 // 32bpp icons: need alpha pixels. Icons without an
                 // alpha channel report alpha 0 everywhere; then the
                 // colour content decides (blank white is rejected).
@@ -451,6 +461,12 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
                                               IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
                 return icon ? icon : BuiltinAppIcon(size);
             }
+            if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0) {
+                HICON icon = (HICON)LoadImage(GetModuleHandle(NULL),
+                                              MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                                              IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+                return icon ? icon : BuiltinAppIcon(size);
+            }
             DWORD attrs = GetFileAttributes(target.c_str());
             if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
                 resId = IDI_MICPE_FOLDER;
@@ -538,6 +554,15 @@ HICON LoadSettingsPrototypeIcon(int size)
         return icon;
     }
     SmLog(TEXT("icon startmenu:settings source=builtin"));
+    // v0.7.6: the built-in Fluent Settings gear (resource 320)
+    // is the PE fallback when SystemSettings.exe is absent; the
+    // old IDI_CONFIG gear stays as the next resort.
+    icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                            IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    if (icon && IconHasVisiblePixels(icon))
+        return icon;
+    if (icon)
+        DestroyIcon(icon);
     icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_CONFIG),
                             IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
     return icon ? icon : BuiltinAppIcon(size);
@@ -548,8 +573,8 @@ HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
     // v0.7.4: system-known icon first for Settings / File Explorer
     // targets; the existing SHGetFileInfo -> built-in chain below
     // stays as the fallback when no system icon is usable.
+    LPCTSTR knownName = KnownIconNameForEntry(entry);
     if (!IconForceFallback()) {
-        LPCTSTR knownName = KnownIconNameForEntry(entry);
         if (knownName) {
             HICON known = MicpeSystemKnownIcon(knownName, size);
             if (known) {
@@ -558,6 +583,14 @@ HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
                 return known;
             }
         }
+    }
+    // v0.7.6: the Settings entry must never fall through to the
+    // generic SHGetFileInfo chain when the system chain is empty
+    // (PE without SystemSettings.exe rendered it blank); the
+    // built-in Fluent gear is its fallback.
+    if (knownName && _tcscmp(knownName, TEXT("settings")) == 0) {
+        SmLog(TEXT("icon startmenu:%s source=builtin-settings"), entry.name.c_str());
+        return LoadSettingsPrototypeIcon(size);
     }
     SHFILEINFO sfi = {0};
     UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
@@ -1014,6 +1047,16 @@ struct SmState {
     int dropSec;      // drop target section, -1 none
     int dropPos;      // insertion index inside dropSec (0..size)
     bool dropOnTitle; // drop target is the section title row (append)
+    // v0.7.6 press tracking: right-click opens its menu on
+    // button-UP (never on down, so the release cannot select a
+    // menu item); All-Apps / search rows arm a left press that
+    // launches on up, or drags to the desktop past the threshold.
+    POINT rbtnPt;
+    bool rbtnArmed;
+    int pressPage;    // 0 none, 1 all-apps row, 2 search hit
+    int pressRow;     // allRows index or searchHits index
+    POINT pressPt;
+    bool pressDragging;
     bool menuOpen;    // a Win11 menu surface is tracking above us
     DWORD menuCloseTick; // last menu-surface close (activation grace)
     DWORD hideTick;   // last activation-loss hide (start-button race)
@@ -1032,11 +1075,14 @@ struct SmState {
           editSec(-1),
           dragCandidate(false), dragging(false), dragSec(-1), dragPos(-1),
           dropSec(-1), dropPos(0), dropOnTitle(false),
+          rbtnArmed(false), pressPage(0), pressRow(-1), pressDragging(false),
           menuOpen(false), menuCloseTick(0), hideTick(0), showTick(0),
           winW(0), winH(0)
     {
         dragStart.x = dragStart.y = 0;
         dragPt.x = dragPt.y = 0;
+        rbtnPt.x = rbtnPt.y = 0;
+        pressPt.x = pressPt.y = 0;
     }
 };
 
@@ -1910,6 +1956,31 @@ void PaintWindow(HDC dc, SmState *s)
         DrawAllApps(dc, s);
     else
         DrawSearch(dc, s);
+    // press-drag ghost (All-Apps / search rows dragged toward
+    // the desktop): icon + name pill following the pointer.
+    if (s->pressDragging && s->pressPage != 0) {
+        int code = s->pressPage == 1 ? s->allRows[s->pressRow].entry : s->searchHits[s->pressRow];
+        const SmEntry &e = CellEntry(s, code);
+        RECT ghost = {s->dragPt.x - SX(90), s->dragPt.y - SY(18),
+                      s->dragPt.x + SX(90), s->dragPt.y + SY(18)};
+        FillRoundRect(dc, ghost, SX(8), t.hover);
+        HPEN ghostPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
+        HGDIOBJ op = SelectObject(dc, ghostPen);
+        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, ghost.left, ghost.top, ghost.right, ghost.bottom, SX(16), SY(16));
+        SelectObject(dc, ob);
+        SelectObject(dc, op);
+        DeleteObject(ghostPen);
+        int iconSize = SX(SM_ALL_ICON);
+        if (e.icon24)
+            DrawIconEx(dc, ghost.left + SX(8), ghost.top + (SY(36) - iconSize) / 2,
+                       e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+        SelectObject(dc, s->fontBody);
+        SetTextColor(dc, t.text);
+        RECT nameRect = {ghost.left + SX(40), ghost.top, ghost.right - SX(6), ghost.bottom};
+        DrawText(dc, e.name.c_str(), -1, &nameRect,
+                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
     DrawFooter(dc, s);
 }
 
@@ -2102,6 +2173,10 @@ void HideMenu(SmState *s, bool fromActivationLoss)
     s->dragCandidate = false;
     s->dragging = false;
     s->dropSec = -1;
+    s->pressPage = 0;
+    s->pressRow = -1;
+    s->pressDragging = false;
+    s->rbtnArmed = false;
     if (GetCapture() == s->hwnd)
         ReleaseCapture();
     ShowWindow(s->hwnd, SW_HIDE);
@@ -2573,6 +2648,119 @@ void OpenFileLocation(SmState *s, const SmEntry &entry)
     }
     ILFree(pidl);
     HideMenu(s, false);
+}
+
+
+// ---------------------------------------------------------------------------
+// v0.7.6: left-drag to the desktop creates a shortcut. A drop is
+// valid only over the desktop surface itself (Progman / DefView /
+// its listview) -- never over the taskbar, another window, or the
+// start menu -- and only a completed LEFT drag creates anything.
+// ---------------------------------------------------------------------------
+
+bool IsDesktopPoint(POINT screenPt)
+{
+    HWND w = WindowFromPoint(screenPt);
+    for (int depth = 0; w && depth < 6; ++depth) {
+        TCHAR cls[64] = TEXT("");
+        GetClassName(w, cls, 64);
+        if (!_tcscmp(cls, TEXT("Progman")) || !_tcscmp(cls, TEXT("SHELLDLL_DefView")))
+            return true;
+        if (!_tcscmp(cls, TEXT("Shell_TrayWnd")) || !_tcscmp(cls, MICPE_STARTMENU_CLASS) ||
+            !_tcscmp(cls, TEXT("MicpeContextMenu")))
+            return false;
+        w = GetParent(w);
+    }
+    return false;
+}
+
+bool CreateDesktopShortcut(SmState *s, int code)
+{
+    const SmEntry &entry = CellEntry(s, code);
+    String name = entry.name;
+    String target;
+    String iconPath;
+    int iconIndex = 0;
+    if (!entry.linkPath.empty()) {
+        target = ResolveLinkTargetPath(entry.linkPath.c_str());
+        if (target.empty())
+            target = entry.linkPath;
+        // keep the source shortcut's icon location when it has one
+        IShellLink *link = NULL;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                       IID_IShellLink, (void **)&link)) && link) {
+            IPersistFile *persist = NULL;
+            if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+                if (SUCCEEDED(persist->Load(entry.linkPath.c_str(), STGM_READ))) {
+                    TCHAR ip[MAX_PATH] = TEXT("");
+                    int idx = 0;
+                    if (SUCCEEDED(link->GetIconLocation(ip, MAX_PATH, &idx)) && ip[0]) {
+                        iconPath = ip;
+                        iconIndex = idx;
+                    }
+                }
+                persist->Release();
+            }
+            link->Release();
+        }
+    }
+    if (target.empty()) {
+        SmLog(TEXT("desktop-shortcut name=%s result=no-target"), name.c_str());
+        return false;
+    }
+    TCHAR desktopDir[MAX_PATH] = TEXT("");
+    if (!SHGetSpecialFolderPath(NULL, desktopDir, CSIDL_DESKTOPDIRECTORY, FALSE)) {
+        SmLog(TEXT("desktop-shortcut name=%s result=no-desktop-dir"), name.c_str());
+        return false;
+    }
+    String linkPath;
+    for (int n = 1; n < 100; ++n) {
+        TCHAR buf[MAX_PATH];
+        if (n == 1)
+            _sntprintf_s(buf, MAX_PATH, _TRUNCATE, TEXT("%s\\%s.lnk"), desktopDir, name.c_str());
+        else
+            _sntprintf_s(buf, MAX_PATH, _TRUNCATE, TEXT("%s\\%s (%d).lnk"), desktopDir, name.c_str(), n);
+        if (GetFileAttributes(buf) == INVALID_FILE_ATTRIBUTES) {
+            linkPath = buf;
+            break;
+        }
+    }
+    if (linkPath.empty())
+        return false;
+    IShellLink *link = NULL;
+    bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   IID_IShellLink, (void **)&link)) && link) {
+        link->SetPath(target.c_str());
+        String workDir = target;
+        size_t slash = workDir.rfind(TEXT('\\'));
+        if (slash != String::npos)
+            link->SetWorkingDirectory(workDir.substr(0, slash).c_str());
+        if (!iconPath.empty())
+            link->SetIconLocation(iconPath.c_str(), iconIndex);
+        IPersistFile *persist = NULL;
+        if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+            ok = SUCCEEDED(persist->Save(linkPath.c_str(), TRUE));
+            persist->Release();
+        }
+        link->Release();
+    }
+    SmLog(TEXT("desktop-shortcut name=%s result=%s path=%s"), name.c_str(),
+          ok ? TEXT("created") : TEXT("failed"), linkPath.c_str());
+    if (ok)
+        SHChangeNotify(SHCNE_CREATE, SHCNF_PATH, linkPath.c_str(), NULL);
+    return ok;
+}
+
+// Drop completion for a left drag that ended outside the menu:
+// create the desktop shortcut only over the desktop itself.
+bool FinishDesktopDrop(SmState *s, int code, POINT screenPt)
+{
+    if (!IsDesktopPoint(screenPt)) {
+        SmLog(TEXT("desktop-drop code=%d result=invalid-target"), code);
+        return false;
+    }
+    return CreateDesktopShortcut(s, code);
 }
 
 // Right-click menu: our verbs on top (open / open file location /
@@ -3396,6 +3584,23 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&tme);
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (s->pressPage != 0) {
+            s->dragPt = pt;
+            if (!s->pressDragging) {
+                int dx = pt.x - s->pressPt.x;
+                int dy = pt.y - s->pressPt.y;
+                if (dx < 0) dx = -dx;
+                if (dy < 0) dy = -dy;
+                if (dx > SX(6) || dy > SY(6)) {
+                    s->pressDragging = true;
+                    SmLog(TEXT("press-drag start page=%d row=%d"), s->pressPage, s->pressRow);
+                }
+            }
+            if (s->pressDragging) {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+        }
         if (s->dragCandidate && s->page == PAGE_HOME) {
             s->dragPt = pt;
             if (!s->dragging) {
@@ -3411,6 +3616,15 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 }
             }
             if (s->dragging) {
+                // Dragging outside the menu window: no section
+                // target; the drop completes on the desktop.
+                RECT client;
+                GetClientRect(hwnd, &client);
+                if (!PtIn(client, pt)) {
+                    s->dropSec = -1;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
                 // Edge auto-scroll while dragging.
                 RECT area = SectionsAreaRect(s);
                 int viewH = area.bottom - area.top;
@@ -3529,13 +3743,40 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         } else if (s->page == PAGE_ALL) {
             int ha = HitAll(s, pt);
             if (ha >= 0) {
-                LaunchEntry(s, s->entries[s->allRows[ha].entry]);
+                // Arm a press: launch on button-up (a plain
+                // click), or drag to the desktop past the
+                // threshold. Launching on button-down made
+                // every press a launch and left no room for a
+                // drag (v0.7.6).
+                if (s->editSec >= 0)
+                    CommitSectionEdit(s, true);
+                s->pressPage = 1;
+                s->pressRow = ha;
+                s->pressPt = pt;
+                s->dragPt = pt;
+                s->pressDragging = false;
+                s->selAll = ha;
+                s->section = SEC_ALL;
+                SetCapture(hwnd);
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
         } else {
             int hs = HitSearch(s, pt);
             if (hs >= 0) {
-                LaunchHit(s, s->searchHits[hs]);
+                if (s->editSec >= 0)
+                    CommitSectionEdit(s, true);
+                s->pressPage = 2;
+                s->pressRow = hs;
+                s->pressPt = pt;
+                s->dragPt = pt;
+                s->pressDragging = false;
+                s->selSearch = hs;
+                s->section = SEC_RESULTS;
+                SetCapture(hwnd);
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
         }
@@ -3546,6 +3787,40 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_LBUTTONUP: {
+        POINT upPt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        if (s->pressPage != 0) {
+            int page = s->pressPage, row = s->pressRow;
+            bool wasDragging = s->pressDragging;
+            s->pressPage = 0;
+            s->pressRow = -1;
+            s->pressDragging = false;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+            POINT screenPt = upPt;
+            ClientToScreen(hwnd, &screenPt);
+            RECT client;
+            GetClientRect(hwnd, &client);
+            if (wasDragging && !PtIn(client, upPt)) {
+                int code = page == 1 ? s->allRows[row].entry : s->searchHits[row];
+                FinishDesktopDrop(s, code, screenPt);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (page == 1) {
+                if (HitAll(s, upPt) == row) {
+                    SmLog(TEXT("all-click launch row=%d"), row);
+                    LaunchEntry(s, s->entries[s->allRows[row].entry]);
+                } else {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            } else {
+                if (HitSearch(s, upPt) == row) {
+                    SmLog(TEXT("search-click launch row=%d"), row);
+                    LaunchHit(s, s->searchHits[row]);
+                } else {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
+            return 0;
+        }
         if (s->dragCandidate) {
             bool wasDragging = s->dragging;
             int fromSec = s->dragSec, fromPos = s->dragPos;
@@ -3556,10 +3831,18 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (GetCapture() == hwnd)
                 ReleaseCapture();
             if (wasDragging) {
-                if (toSec >= 0)
-                    MoveApp(s, fromSec, fromPos, toSec, toPos);
-                else
+                RECT client;
+                GetClientRect(hwnd, &client);
+                if (!PtIn(client, upPt)) {
+                    POINT screenPt = upPt;
+                    ClientToScreen(hwnd, &screenPt);
+                    FinishDesktopDrop(s, s->sectionEntries[fromSec][fromPos], screenPt);
                     InvalidateRect(hwnd, NULL, FALSE);
+                } else if (toSec >= 0) {
+                    MoveApp(s, fromSec, fromPos, toSec, toPos);
+                } else {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
             } else {
                 LaunchCell(s, fromSec, fromPos);
             }
@@ -3569,27 +3852,58 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_CAPTURECHANGED:
     case WM_CANCELMODE:
-        if (s->dragCandidate || s->dragging) {
+        if (s->dragCandidate || s->dragging || s->pressPage != 0) {
             s->dragCandidate = false;
             s->dragging = false;
             s->dropSec = -1;
+            s->pressPage = 0;
+            s->pressRow = -1;
+            s->pressDragging = false;
+            s->rbtnArmed = false;
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
     case WM_RBUTTONDOWN: {
+        // v0.7.6: a right press only arms the menu; it opens on
+        // button-UP. Opening on down let the matching release
+        // land on the menu surface and instantly invoke the
+        // verb under the cursor (field report: All-Apps
+        // right-click flashed the menu away and created a
+        // shortcut). A right press never arms a drag either.
         POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
-        POINT screenPt = pt;
-        ClientToScreen(hwnd, &screenPt);
-        // A right-click supersedes an armed/dragging left press.
-        if (s->dragCandidate || s->dragging) {
+        if (s->dragCandidate || s->dragging || s->pressPage != 0) {
             s->dragCandidate = false;
             s->dragging = false;
             s->dropSec = -1;
+            s->pressPage = 0;
+            s->pressRow = -1;
+            s->pressDragging = false;
             if (GetCapture() == hwnd)
                 ReleaseCapture();
         }
         if (s->editSec >= 0)
             CommitSectionEdit(s, true);
+        s->rbtnPt = pt;
+        s->rbtnArmed = true;
+        return 0;
+    }
+    case WM_RBUTTONUP: {
+        if (!s->rbtnArmed)
+            return 0;
+        s->rbtnArmed = false;
+        POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+        POINT screenPt = pt;
+        ClientToScreen(hwnd, &screenPt);
+        // A right-drag (moved past the threshold) is not a
+        // menu click and creates nothing.
+        int dx = pt.x - s->rbtnPt.x;
+        int dy = pt.y - s->rbtnPt.y;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dx > SX(6) || dy > SY(6)) {
+            SmLog(TEXT("rclick cancelled: right-drag"));
+            return 0;
+        }
         if (s->page == PAGE_HOME) {
             int hsec = -1, hpos = -1;
             if (HitSectionCell(s, pt, &hsec, &hpos)) {
@@ -3597,6 +3911,7 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 s->selPos = hpos;
                 s->section = SEC_PINNED;
                 InvalidateRect(hwnd, NULL, FALSE);
+                SmLog(TEXT("rclick menu home sec=%d pos=%d"), hsec, hpos);
                 ShowEntryMenu(s, s->sectionEntries[hsec][hpos], screenPt);
                 return 0;
             }
@@ -3605,12 +3920,6 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 ShowSectionMenu(s, htitle, screenPt);
                 return 0;
             }
-            // v0.7.4: blank space inside a section block (empty
-            // hint row, grid gaps, trailing gap) gets that
-            // section's menu; blank space in the sections area
-            // outside every block gets the area menu whose only
-            // verb is 新建分区. This replaces the removed header
-            // new-section button.
             int hblock = HitSectionBlock(s, pt);
             if (hblock >= 0) {
                 ShowSectionMenu(s, hblock, screenPt);
@@ -3623,12 +3932,18 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         } else if (s->page == PAGE_ALL) {
             int ha = HitAll(s, pt);
             if (ha >= 0) {
+                s->selAll = ha;
+                s->section = SEC_ALL;
+                InvalidateRect(hwnd, NULL, FALSE);
+                SmLog(TEXT("rclick menu all row=%d name=%s"), ha,
+                      s->entries[s->allRows[ha].entry].name.c_str());
                 ShowEntryMenu(s, s->allRows[ha].entry, screenPt);
                 return 0;
             }
         } else {
             int hs = HitSearch(s, pt);
             if (hs >= 0) {
+                SmLog(TEXT("rclick menu search row=%d"), hs);
                 ShowEntryMenu(s, s->searchHits[hs], screenPt);
                 return 0;
             }

@@ -132,7 +132,8 @@ jobs:
           Write-Host "provenance gate: $($entries.Count) entries verified"
           # every ICO resource referenced by the core must exist and parse
           $icos = Get-ChildItem shell-core/res/micpe-icons -Filter *.ico
-          if ($icos.Count -lt 19) { throw "expected at least 19 micpe ICOs, got $($icos.Count)" }
+          if ($icos.Count -lt 20) { throw "expected at least 20 micpe ICOs, got $($icos.Count)" }
+          if (-not (Test-Path 'shell-core/res/micpe-icons/settings.ico')) { throw 'settings.ico (resource 320) missing' }
           foreach ($ico in $icos) {
             $b = [System.IO.File]::ReadAllBytes($ico.FullName)
             $count = [BitConverter]::ToUInt16($b, 4)

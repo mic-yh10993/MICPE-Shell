@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // Win11-style context menu surface; see win11menu.h.
 
 #include <precomp.h>
 #include "win11menu.h"
+#include "fluent_masks.h"
 #include "../jconfig/jcfg.h"
 #pragma comment(lib, "msimg32.lib")
 #include <vector>
@@ -22,6 +23,9 @@ struct MenuItem {
     bool checked = false;
     bool isDefault = false;
     HBITMAP bitmap = NULL;
+    int bitmapState = 0; // 0 fallback(Fluent), 1 system alpha, 2 system opaque
+    COLORREF bitmapKey = 0;
+    String verb;
     bool ownerDraw = false;
     ULONG_PTR itemData = 0;
     int glyph = 0;
@@ -44,6 +48,7 @@ struct MenuState {
     bool done = false;
     UINT result = 0;
     int submenuTimerItem = -1;
+    int ignoreUp = 0; // bit1 left, bit2 right: opening release must not select
     HFONT font = NULL;
     HFONT fontBold = NULL;
     bool dark = false;
@@ -73,32 +78,377 @@ bool ForwardMsg(MenuState *s, HMENU hmenu, UINT msg, WPARAM wp, LPARAM lp) {
 enum Glyph {
     GL_FILE, GL_FOLDER, GL_CUT, GL_COPY, GL_PASTE, GL_DELETE, GL_RENAME,
     GL_PROPS, GL_NEW, GL_REFRESH, GL_VIEW, GL_SORT, GL_BACK, GL_LINK,
-    GL_DOC, GL_FWD, GL_CHECK, GL_CHEVRON
+    GL_DOC, GL_FWD, GL_CHECK, GL_CHEVRON,
+    GL_OPEN, GL_SHARE, GL_PIN, GL_PERSONALIZE, GL_GROUP, GL_SETTINGS,
+    GL_DISPLAY, GL_FOLDER_ADD
 };
 
 int VerbGlyph(LPCWSTR verb) {
     if (!verb || !*verb)
         return GL_FILE;
-    if (!_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore")) return GL_FOLDER;
+    if (!_wcsicmp(verb, L"open") || !_wcsicmp(verb, L"explore")) return GL_OPEN;
     if (!_wcsicmp(verb, L"openwith") || !_wcsicmp(verb, L"openas")) return GL_VIEW;
     if (!_wcsicmp(verb, L"cut")) return GL_CUT;
     if (!_wcsicmp(verb, L"copy")) return GL_COPY;
-    if (!_wcsicmp(verb, L"paste")) return GL_PASTE;
+    if (!_wcsicmp(verb, L"paste") || !_wcsicmp(verb, L"pastelink")) return GL_PASTE;
     if (!_wcsicmp(verb, L"delete")) return GL_DELETE;
     if (!_wcsicmp(verb, L"rename") || !_wcsicmp(verb, L"edit")) return GL_RENAME;
     if (!_wcsicmp(verb, L"properties") || !_wcsicmp(verb, L"runas")) return GL_PROPS;
     if (!_wcsicmp(verb, L"new")) return GL_NEW;
     if (!_wcsicmp(verb, L"refresh")) return GL_REFRESH;
     if (!_wcsicmp(verb, L"view") || !_wcsicmp(verb, L"viewmode")) return GL_VIEW;
-    if (!_wcsicmp(verb, L"sort") || !_wcsicmp(verb, L"arrange") || !_wcsicmp(verb, L"groupby")) return GL_SORT;
+    if (!_wcsicmp(verb, L"sort") || !_wcsicmp(verb, L"arrange")) return GL_SORT;
+    if (!_wcsicmp(verb, L"groupby") || !_wcsicmp(verb, L"group")) return GL_GROUP;
     if (!_wcsicmp(verb, L"undo")) return GL_BACK;
-    if (!_wcsicmp(verb, L"link") || !_wcsicmp(verb, L"createshortcut")) return GL_LINK;
+    if (!_wcsicmp(verb, L"link") || !_wcsicmp(verb, L"createshortcut") ||
+        !_wcsicmp(verb, L"copypath") || !_wcsicmp(verb, L"copyaspath")) return GL_LINK;
     if (!_wcsicmp(verb, L"print")) return GL_DOC;
-    if (!_wcsicmp(verb, L"sendto") || !_wcsicmp(verb, L"share")) return GL_FWD;
+    if (!_wcsicmp(verb, L"sendto") || !_wcsicmp(verb, L"share") ||
+        !_wcsicmp(verb, L"grantaccess") || !_wcsicmp(verb, L"sharing")) return GL_SHARE;
+    if (!_wcsicmp(verb, L"pintohome") || !_wcsicmp(verb, L"pintostart") ||
+        !_wcsicmp(verb, L"pin") || !_wcsicmp(verb, L"unpinfromhome") ||
+        !_wcsicmp(verb, L"unpin")) return GL_PIN;
+    if (!_wcsicmp(verb, L"includeinlibrary") || !_wcsicmp(verb, L"library")) return GL_FOLDER_ADD;
+    if (!_wcsicmp(verb, L"personalize")) return GL_PERSONALIZE;
+    if (!_wcsicmp(verb, L"display")) return GL_DISPLAY;
     return GL_FILE;
 }
 
+// Verb-class glyph from the visible text (our own desktop entries
+// and extension items without a command string). Class keywords
+// only, mirroring VerbGlyph's classes.
+int TextGlyph(const String &text) {
+    auto has = [&](LPCTSTR k) { return text.find(k) != String::npos; };
+    if (has(TEXT("固定"))) return GL_PIN;
+    if (has(TEXT("共享")) || has(TEXT("授予")) || has(TEXT("发送到"))) return GL_SHARE;
+    if (has(TEXT("包含到库"))) return GL_FOLDER_ADD;
+    if (has(TEXT("复制文件地址")) || has(TEXT("复制路径")) || has(TEXT("快捷方式"))) return GL_LINK;
+    if (has(TEXT("个性化"))) return GL_PERSONALIZE;
+    if (has(TEXT("显示"))) return GL_DISPLAY;
+    if (has(TEXT("剪切"))) return GL_CUT;
+    if (has(TEXT("粘贴"))) return GL_PASTE;
+    if (has(TEXT("复制"))) return GL_COPY;
+    if (has(TEXT("删除"))) return GL_DELETE;
+    if (has(TEXT("重命名"))) return GL_RENAME;
+    if (has(TEXT("属性"))) return GL_PROPS;
+    if (has(TEXT("新建"))) return GL_NEW;
+    if (has(TEXT("刷新"))) return GL_REFRESH;
+    if (has(TEXT("排序"))) return GL_SORT;
+    if (has(TEXT("分组"))) return GL_GROUP;
+    if (has(TEXT("查看"))) return GL_VIEW;
+    if (has(TEXT("打开"))) return GL_OPEN;
+    if (has(TEXT("设置"))) return GL_SETTINGS;
+    return GL_FILE;
+}
+
+int GlyphFluent(int glyph) {
+    switch (glyph) {
+    case GL_FILE: return MICPE_FLUENT_FILE;
+    case GL_FOLDER: return MICPE_FLUENT_FOLDER;
+    case GL_CUT: return MICPE_FLUENT_CUT;
+    case GL_COPY: return MICPE_FLUENT_COPY;
+    case GL_PASTE: return MICPE_FLUENT_PASTE;
+    case GL_DELETE: return MICPE_FLUENT_DELETE;
+    case GL_RENAME: return MICPE_FLUENT_RENAME;
+    case GL_PROPS: return MICPE_FLUENT_PROPS;
+    case GL_NEW: return MICPE_FLUENT_ADD;
+    case GL_REFRESH: return MICPE_FLUENT_REFRESH;
+    case GL_VIEW: return MICPE_FLUENT_VIEW;
+    case GL_SORT: return MICPE_FLUENT_SORT;
+    case GL_BACK: return MICPE_FLUENT_BACK;
+    case GL_LINK: return MICPE_FLUENT_LINK;
+    case GL_DOC: return MICPE_FLUENT_FILE;
+    case GL_FWD: return MICPE_FLUENT_FORWARD;
+    case GL_CHECK: return MICPE_FLUENT_CHECKMARK;
+    case GL_CHEVRON: return MICPE_FLUENT_CHEVRON_RIGHT;
+    case GL_OPEN: return MICPE_FLUENT_OPEN;
+    case GL_SHARE: return MICPE_FLUENT_SHARE;
+    case GL_PIN: return MICPE_FLUENT_PIN;
+    case GL_PERSONALIZE: return MICPE_FLUENT_PERSONALIZE;
+    case GL_GROUP: return MICPE_FLUENT_GROUP;
+    case GL_SETTINGS: return MICPE_FLUENT_SETTINGS;
+    case GL_DISPLAY: return MICPE_FLUENT_DISPLAY;
+    case GL_FOLDER_ADD: return MICPE_FLUENT_FOLDER_ADD;
+    default: return MICPE_FLUENT_FILE;
+    }
+}
+
+// Draw one Fluent alpha mask tinted `color` into rc. False when no
+// mask fits (caller falls back to the GDI glyph shapes below).
+bool DrawFluentGlyph(HDC dc, int glyph, const RECT &rc, COLORREF color) {
+    int want = rc.right - rc.left;
+    if (want <= 0)
+        return false;
+    const MicpeFluentMask *best = NULL;
+    int fid = GlyphFluent(glyph);
+    for (int i = 0; i < kMicpeFluentMaskCount; ++i) {
+        const MicpeFluentMask &m = kMicpeFluentMasks[i];
+        if (m.icon != fid)
+            continue;
+        if (!best || (m.size >= want && (best->size < want || m.size < best->size)) ||
+            (m.size < want && m.size > best->size))
+            best = &m;
+    }
+    if (!best)
+        return false;
+    int sz = best->size;
+    BITMAPINFO bmi = { 0 };
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sz;
+    bmi.bmiHeader.biHeight = -sz;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        return false;
+    }
+    DWORD *px = (DWORD *)bits;
+    int r = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
+    for (int i = 0; i < sz * sz; ++i) {
+        int a = best->alpha[i];
+        px[i] = ((DWORD)a << 24) | ((DWORD)(r * a / 255) << 16) |
+                ((DWORD)(g * a / 255) << 8) | (DWORD)(b * a / 255);
+    }
+    HDC mdc = CreateCompatibleDC(dc);
+    HGDIOBJ ob = SelectObject(mdc, bmp);
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BOOL ok = AlphaBlend(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                         mdc, 0, 0, sz, sz, bf);
+    SelectObject(mdc, ob);
+    DeleteDC(mdc);
+    DeleteObject(bmp);
+    return ok != FALSE;
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.6 menu bitmap pixel validation (mirror of the Rust surface):
+// a system bitmap is drawn only when it carries real, non-generic
+// artwork; blank / white-square / generic-placeholder bitmaps fall
+// back to the Fluent verb glyph.
+// ---------------------------------------------------------------------------
+
+bool MenuForceFallback() {
+    static int force = -1;
+    if (force < 0) {
+        TCHAR buf[8] = { 0 };
+        DWORD n = GetEnvironmentVariable(TEXT("MICPE_ICON_FORCE_FALLBACK"), buf, 8);
+        force = (n > 0 && _tcscmp(buf, TEXT("0")) != 0) ? 1 : 0;
+    }
+    return force != 0;
+}
+
+int ChannelDiff(DWORD a, DWORD b) {
+    int dr = (int)((a >> 16) & 0xFF) - (int)((b >> 16) & 0xFF);
+    int dg = (int)((a >> 8) & 0xFF) - (int)((b >> 8) & 0xFF);
+    int db = (int)(a & 0xFF) - (int)(b & 0xFF);
+    if (dr < 0) dr = -dr;
+    if (dg < 0) dg = -dg;
+    if (db < 0) db = -db;
+    int m = dr > dg ? dr : dg;
+    return m > db ? m : db;
+}
+
+DWORD BgDword(COLORREF c) {
+    return 0xFF000000 | ((DWORD)GetRValue(c) << 16) | ((DWORD)GetGValue(c) << 8) | (DWORD)GetBValue(c);
+}
+
+// 8x8 average-luminance hash over the visible artwork.
+unsigned long long ArtworkHash(int w, int h, const DWORD *px, DWORD bg) {
+    int cells[64] = { 0 };
+    for (int cy = 0; cy < 8; ++cy) {
+        for (int cx = 0; cx < 8; ++cx) {
+            int x0 = cx * w / 8, x1 = (cx + 1) * w / 8;
+            int y0 = cy * h / 8, y1 = (cy + 1) * h / 8;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            int sum = 0, n = 0;
+            for (int y = y0; y < y1 && y < h; ++y) {
+                for (int x = x0; x < x1 && x < w; ++x) {
+                    DWORD c = px[y * w + x];
+                    DWORD use = ((c >> 24) >= 16) ? c : bg;
+                    sum += ((int)((use >> 16) & 0xFF) * 3 + (int)((use >> 8) & 0xFF) * 6 +
+                            (int)(use & 0xFF)) / 10;
+                    ++n;
+                }
+            }
+            cells[cy * 8 + cx] = n ? sum / n : 0;
+        }
+    }
+    int avg = 0;
+    for (int i = 0; i < 64; ++i) avg += cells[i];
+    avg /= 64;
+    unsigned long long hash = 0;
+    for (int i = 0; i < 64; ++i)
+        if (cells[i] > avg)
+            hash |= 1ULL << i;
+    return hash;
+}
+
+bool GenericHashProbe(LPCTSTR probeName, DWORD bg, unsigned long long *hashOut) {
+    SHFILEINFO sfi;
+    memset(&sfi, 0, sizeof(sfi));
+    if (!SHGetFileInfo(probeName, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+                       SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) || !sfi.hIcon)
+        return false;
+    const int px = 32;
+    HDC dc = CreateCompatibleDC(NULL);
+    BITMAPINFO bmi = { 0 };
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = px;
+    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    bool ok = false;
+    if (bmp && bits) {
+        HGDIOBJ ob = SelectObject(dc, bmp);
+        DWORD *pixels = (DWORD *)bits;
+        for (int i = 0; i < px * px; ++i)
+            pixels[i] = bg;
+        DrawIconEx(dc, 0, 0, sfi.hIcon, px, px, 0, NULL, DI_NORMAL);
+        *hashOut = ArtworkHash(px, px, pixels, bg);
+        SelectObject(dc, ob);
+        DeleteObject(bmp);
+        ok = true;
+    }
+    DeleteDC(dc);
+    DestroyIcon(sfi.hIcon);
+    return ok;
+}
+
+bool IsGenericArtwork(unsigned long long hash, DWORD bg) {
+    static bool ready = false, docOk = false, appOk = false;
+    static unsigned long long docHash = 0, appHash = 0;
+    if (!ready) {
+        ready = true;
+        docOk = GenericHashProbe(TEXT("micpe-probe.zzz9"), bg, &docHash);
+        appOk = GenericHashProbe(TEXT("micpe-probe.exe"), bg, &appHash);
+    }
+    auto dist = [](unsigned long long a, unsigned long long b) {
+        unsigned long long x = a ^ b;
+        int n = 0;
+        while (x) { n += (int)(x & 1); x >>= 1; }
+        return n;
+    };
+    return (docOk && dist(hash, docHash) <= 5) || (appOk && dist(hash, appHash) <= 5);
+}
+
+// 0 fallback, 1 system alpha, 2 system opaque (keyOut set).
+int ValidateMenuBitmap(HBITMAP bmp, COLORREF bgColor, COLORREF *keyOut) {
+    *keyOut = 0;
+    if (MenuForceFallback())
+        return 0;
+    if (!bmp || bmp == HBMMENU_CALLBACK || (UINT_PTR)bmp < 0x10000)
+        return 0;
+    BITMAP bi = { 0 };
+    if (!GetObject(bmp, sizeof(bi), &bi) || bi.bmWidth <= 0 || bi.bmHeight <= 0 ||
+        bi.bmWidth > 128 || bi.bmHeight > 128)
+        return 0;
+    int w = (int)bi.bmWidth, h = (int)bi.bmHeight;
+    HDC dc = GetDC(NULL);
+    if (!dc)
+        return 0;
+    BITMAPINFO bmi = { 0 };
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    std::vector<DWORD> px((size_t)w * h);
+    int got = GetDIBits(dc, bmp, 0, h, px.data(), &bmi, DIB_RGB_COLORS);
+    ReleaseDC(NULL, dc);
+    if (!got)
+        return 0;
+    DWORD bg = BgDword(bgColor);
+    bool alphaAny = false;
+    for (DWORD c : px)
+        if ((c >> 24) >= 16) { alphaAny = true; break; }
+    int need = (w * h) / 25;
+    if (need < 8) need = 8;
+    auto contrastOf = [&](DWORD ref, bool needAlpha, int *distinctOut) {
+        int contrast = 0;
+        DWORD seen[8] = { 0 };
+        int seenN = 0;
+        for (DWORD c : px) {
+            if (needAlpha && (c >> 24) < 16)
+                continue;
+            if (ChannelDiff(c, ref) > 28) {
+                ++contrast;
+                DWORD key = c & 0x00F8F8F8;
+                bool dup = false;
+                for (int i = 0; i < seenN; ++i)
+                    if (seen[i] == key) dup = true;
+                if (!dup && seenN < 8)
+                    seen[seenN++] = key;
+            }
+        }
+        *distinctOut = seenN;
+        return contrast;
+    };
+    int state;
+    unsigned long long hash;
+    if (alphaAny) {
+        int distinct = 0;
+        if (contrastOf(bg, true, &distinct) < need || distinct < 3)
+            return 0;
+        state = 1;
+        hash = ArtworkHash(w, h, px.data(), bg);
+    } else {
+        DWORD key = px[0] & 0x00FFFFFF;
+        int distinct = 0;
+        if (contrastOf(key, false, &distinct) < need || distinct < 3)
+            return 0;
+        state = 2;
+        *keyOut = RGB((key >> 16) & 0xFF, (key >> 8) & 0xFF, key & 0xFF);
+        hash = ArtworkHash(w, h, px.data(), key | 0xFF000000);
+    }
+    if (IsGenericArtwork(hash, bg))
+        return 0;
+    return state;
+}
+
+const char *IconSourceName(const MenuItem &it) {
+    if (it.ownerDraw) return "owner";
+    return it.bitmapState ? "system" : "fluent";
+}
+
+void LogMenuIcons(const std::vector<MenuItem> &items, const char *surface) {
+    int system = 0, fluent = 0, owner = 0;
+    for (const MenuItem &it : items) {
+        if (it.separator) continue;
+        const char *n = IconSourceName(it);
+        if (!strcmp(n, "system")) ++system;
+        else if (!strcmp(n, "owner")) ++owner;
+        else ++fluent;
+    }
+    TCHAR path[MAX_PATH];
+    if (!GetTempPath(MAX_PATH, path))
+        return;
+    String logPath = String(path) + TEXT("micpe-open.log");
+    FILE *f = NULL;
+    if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
+        fprintf(f, "menu-icons surface=%s items=%d system=%d fluent=%d owner=%d forced=%d\n",
+                surface, (int)items.size(), system, fluent, owner, MenuForceFallback() ? 1 : 0);
+        fclose(f);
+    }
+}
+
+int OpeningIgnoreUp() {
+    int bits = 0;
+    if (GetAsyncKeyState(VK_LBUTTON) < 0) bits |= 1;
+    if (GetAsyncKeyState(VK_RBUTTON) < 0) bits |= 2;
+    return bits;
+}
+
 void DrawGlyph(HDC dc, int glyph, const RECT &rc, COLORREF color) {
+    if (DrawFluentGlyph(dc, glyph, rc, color))
+        return;
     float u = (rc.right - rc.left) / 20.0f;
     float ox = (float)rc.left, oy = (float)rc.top;
     auto X = [&](float v) { return (int)(ox + v * u); };
@@ -182,6 +532,32 @@ void DrawGlyph(HDC dc, int glyph, const RECT &rc, COLORREF color) {
     case GL_CHEVRON:
         line(7, 4, 13, 10); line(13, 10, 7, 16);
         break;
+    case GL_OPEN:
+        rectO(2, 6, 18, 16); line(11, 4, 17, 4); line(17, 4, 17, 10); line(17, 4, 12, 9);
+        break;
+    case GL_SHARE:
+        Ellipse(dc, X(3), Y(8), X(7), Y(12)); Ellipse(dc, X(13), Y(2), X(17), Y(6)); Ellipse(dc, X(13), Y(14), X(17), Y(18));
+        line(6, 9, 13, 5); line(6, 11, 13, 15);
+        break;
+    case GL_PIN:
+        poly({ {10, 3}, {13, 7}, {13, 12}, {7, 12}, {7, 7} }); line(10, 12, 10, 17);
+        break;
+    case GL_PERSONALIZE:
+        poly({ {13, 3}, {17, 7}, {8, 16}, {4, 17}, {5, 13} }); line(4, 18, 16, 18);
+        break;
+    case GL_GROUP:
+        rectO(3, 5, 17, 9); rectO(3, 11, 17, 15);
+        break;
+    case GL_SETTINGS:
+        Ellipse(dc, X(6), Y(6), X(14), Y(14));
+        line(10, 3, 10, 6); line(10, 14, 10, 17); line(3, 10, 6, 10); line(14, 10, 17, 10);
+        break;
+    case GL_DISPLAY:
+        rectO(3, 4, 17, 14); line(7, 17, 13, 17); line(10, 14, 10, 17);
+        break;
+    case GL_FOLDER_ADD:
+        rectO(2, 6, 18, 16); line(2, 9, 18, 9); line(14, 11, 14, 15); line(12, 13, 16, 13);
+        break;
     default:
         rectO(5, 3, 15, 17);
         break;
@@ -244,11 +620,18 @@ std::vector<MenuItem> Enumerate(HMENU hmenu, MenuState *proto) {
             // must never reach GetCommandString (run 231: the entry
             // menu stalled before its window appeared)
             WCHAR verb[MAX_PATH] = { 0 };
-            if (SUCCEEDED(ifs->_pctxmenu->GetCommandString(it.id - proto->idFirst, GCS_VERBW, NULL, (char *)verb, MAX_PATH)) && verb[0])
+            if (SUCCEEDED(ifs->_pctxmenu->GetCommandString(it.id - proto->idFirst, GCS_VERBW, NULL, (char *)verb, MAX_PATH)) && verb[0]) {
+                it.verb = verb;
                 it.glyph = VerbGlyph(verb);
-            else if (SUCCEEDED(ifs->_pctxmenu->GetCommandString(it.id, GCS_VERBW, NULL, (char *)verb, MAX_PATH)) && verb[0])
+            } else if (SUCCEEDED(ifs->_pctxmenu->GetCommandString(it.id, GCS_VERBW, NULL, (char *)verb, MAX_PATH)) && verb[0]) {
+                it.verb = verb;
                 it.glyph = VerbGlyph(verb);
+            }
         }
+        if (!it.separator && it.glyph == GL_FILE)
+            it.glyph = TextGlyph(it.text);
+        if (!it.separator && !it.ownerDraw)
+            it.bitmapState = ValidateMenuBitmap(it.bitmap, proto->bg, &it.bitmapKey);
         items.push_back(it);
     }
     return items;
@@ -362,17 +745,29 @@ void Paint(HWND hwnd, MenuState *s) {
             DeleteObject(hb);
         }
         COLORREF fg = it.disabled ? s->textDim : s->text;
+        RECT ir = { Sc(11), r.top + (r.bottom - r.top - Sc(16)) / 2, Sc(11) + Sc(16), r.top + (r.bottom - r.top - Sc(16)) / 2 + Sc(16) };
         if (it.ownerDraw) {
+            // hwndItem carries the HMENU for menus; clip to the
+            // item rect and pre-set font/colours so an extension
+            // cannot paint fragments outside its item.
+            int saved = SaveDC(mem);
+            IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+            SelectObject(mem, s->font);
+            SetTextColor(mem, fg);
+            SetBkColor(mem, s->bg);
             DRAWITEMSTRUCT dis = { 0 };
             dis.CtlType = ODT_MENU;
             dis.itemID = it.id;
             dis.itemAction = ODA_DRAWENTIRE;
             dis.itemState = (i == s->hover) ? ODS_SELECTED : 0;
-            dis.hwndItem = hwnd;
+            dis.hwndItem = (HWND)s->hmenu;
             dis.hDC = mem;
             dis.rcItem = r;
             dis.itemData = it.itemData;
-            if (!ForwardMsg(s, s->hmenu, WM_DRAWITEM, 0, (LPARAM)&dis)) {
+            bool drawn = ForwardMsg(s, s->hmenu, WM_DRAWITEM, 0, (LPARAM)&dis);
+            RestoreDC(mem, saved);
+            if (!drawn) {
+                DrawGlyph(mem, it.glyph, ir, fg);
                 HGDIOBJ of = SelectObject(mem, s->font);
                 SetTextColor(mem, fg);
                 RECT tr = r;
@@ -382,14 +777,18 @@ void Paint(HWND hwnd, MenuState *s) {
             }
             continue;
         }
-        RECT ir = { Sc(11), r.top + (r.bottom - r.top - Sc(16)) / 2, Sc(11) + Sc(16), r.top + (r.bottom - r.top - Sc(16)) / 2 + Sc(16) };
         BITMAP bi = { 0 };
-        if (it.bitmap && it.bitmap != HBMMENU_CALLBACK && GetObject(it.bitmap, sizeof(bi), &bi) && bi.bmWidth > 0 && bi.bmHeight > 0) {
+        if (it.bitmapState && it.bitmap && GetObject(it.bitmap, sizeof(bi), &bi) && bi.bmWidth > 0 && bi.bmHeight > 0) {
             HDC mdc = CreateCompatibleDC(mem);
             HGDIOBJ obm = SelectObject(mdc, it.bitmap);
-            BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-            AlphaBlend(mem, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top,
-                       mdc, 0, 0, (int)bi.bmWidth, (int)bi.bmHeight, bf);
+            if (it.bitmapState == 2) {
+                TransparentBlt(mem, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top,
+                               mdc, 0, 0, (int)bi.bmWidth, (int)bi.bmHeight, it.bitmapKey);
+            } else {
+                BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                AlphaBlend(mem, ir.left, ir.top, ir.right - ir.left, ir.bottom - ir.top,
+                           mdc, 0, 0, (int)bi.bmWidth, (int)bi.bmHeight, bf);
+            }
             SelectObject(mdc, obm);
             DeleteDC(mdc);
         } else if (it.checked) {
@@ -433,16 +832,32 @@ void DestroyMenuWin(HWND hwnd) {
     DestroyWindow(hwnd);
 }
 
+void CloseChild(HWND hwnd, MenuState *s) {
+    if (!s->child)
+        return;
+    HWND child = s->child;
+    s->child = NULL;
+    RECT cr, pr;
+    GetWindowRect(child, &cr);
+    DestroyMenuWin(child);
+    GetWindowRect(hwnd, &pr);
+    RECT overlap = { max(0L, cr.left - pr.left), max(0L, cr.top - pr.top),
+                     min(pr.right - pr.left, cr.right - pr.left),
+                     min(pr.bottom - pr.top, cr.bottom - pr.top) };
+    if (overlap.right > overlap.left && overlap.bottom > overlap.top)
+        InvalidateRect(hwnd, &overlap, FALSE);
+    else
+        InvalidateRect(hwnd, NULL, FALSE);
+    UpdateWindow(hwnd);
+}
+
 void OpenSubmenu(HWND hwnd, MenuState *s, int idx) {
     if (idx < 0 || idx >= (int)s->items.size())
         return;
     MenuItem it = s->items[idx];
     if (!it.submenu || it.disabled)
         return;
-    if (s->child) {
-        DestroyMenuWin(s->child);
-        s->child = NULL;
-    }
+    CloseChild(hwnd, s);
     ForwardMsg(s, s->hmenu, WM_INITMENUPOPUP, (WPARAM)it.submenu, (LPARAM)idx);
     MenuState *child = new MenuState(*s);
     child->items = Enumerate(it.submenu, child);
@@ -453,6 +868,8 @@ void OpenSubmenu(HWND hwnd, MenuState *s, int idx) {
     child->done = false;
     child->result = 0;
     child->submenuTimerItem = -1;
+    child->ignoreUp = OpeningIgnoreUp();
+    LogMenuIcons(child->items, "cpp-sub");
     Measure(child);
     RECT wr;
     GetWindowRect(hwnd, &wr);
@@ -470,6 +887,7 @@ void OpenSubmenu(HWND hwnd, MenuState *s, int idx) {
         s->child = chwnd;
         ShowWindow(chwnd, SW_SHOWNOACTIVATE);
         InvalidateRect(chwnd, NULL, TRUE);
+        UpdateWindow(chwnd); // first frame synchronously, never blank
     } else {
         delete child;
     }
@@ -566,14 +984,16 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             OpenSubmenu(hwnd, s, idx);
         } else if (s->submenuTimerItem == -2) {
             s->submenuTimerItem = -1;
-            if (s->child) {
-                DestroyMenuWin(s->child);
-                s->child = NULL;
-            }
+            CloseChild(hwnd, s);
         }
         return 0;
     case WM_LBUTTONUP:
     case WM_RBUTTONUP: {
+        int bit = (msg == WM_LBUTTONUP) ? 1 : 2;
+        if (s->ignoreUp & bit) {
+            s->ignoreUp &= ~bit;
+            return 0;
+        }
         POINT pt = { (short)LOWORD(lp), (short)HIWORD(lp) };
         int idx = HitItem(s, pt);
         if (idx >= 0)
@@ -601,6 +1021,8 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (parent) {
                     MenuState *ps = StateOf(parent);
                     if (ps) ps->child = NULL;
+                    InvalidateRect(parent, NULL, FALSE);
+                    UpdateWindow(parent);
                     SetFocus(parent);
                 }
             }
@@ -646,6 +1068,8 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (parent) {
                     MenuState *ps = StateOf(parent);
                     if (ps) ps->child = NULL;
+                    InvalidateRect(parent, NULL, FALSE);
+                    UpdateWindow(parent);
                     SetFocus(parent);
                 }
             }
@@ -716,7 +1140,7 @@ void RegisterMenuClass() {
         return;
     done = true;
     WNDCLASS wc = { 0 };
-    wc.style = CS_DROPSHADOW;
+    wc.style = 0; // no CS_DROPSHADOW: shadow residue without DWM
     wc.lpfnWndProc = MenuProc;
     wc.hInstance = GetModuleHandle(NULL);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
@@ -766,7 +1190,7 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
             if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
                 fprintf(f, "win11menu shown items=%d\n", (int)root.items.size());
                 for (auto &it : root.items)
-                    fprintf(f, "win11menu item id=%u access=%c submenu=%d disabled=%d\n", it.id, it.access ? (char)it.access : '-', it.submenu ? 1 : 0, it.disabled ? 1 : 0);
+                    fprintf(f, "win11menu item id=%u access=%c submenu=%d disabled=%d icon=%s glyph=%d\n", it.id, it.access ? (char)it.access : '-', it.submenu ? 1 : 0, it.disabled ? 1 : 0, IconSourceName(it), it.glyph);
                 fclose(f);
             }
         }
@@ -801,12 +1225,15 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
         return TrackPopupMenu(hmenu, TPM_LEFTALIGN | TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, owner, NULL);
     }
     root.root = hwnd;
+    root.ignoreUp = OpeningIgnoreUp();
+    LogMenuIcons(root.items, "cpp");
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
     g_hookRoot = &root;
     HHOOK hook = SetWindowsHookEx(WH_MOUSE_LL, MenuMouseHook, GetModuleHandle(NULL), 0);
     InvalidateRect(hwnd, NULL, TRUE);
+    UpdateWindow(hwnd);
     MSG msg;
     while (!root.done && GetMessage(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);

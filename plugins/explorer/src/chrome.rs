@@ -96,6 +96,15 @@ pub const G_MIN: i32 = 32;
 pub const G_MAX: i32 = 33;
 pub const G_RESTORE: i32 = 34;
 pub const G_CLOSE: i32 = 35;
+pub const G_OPEN: i32 = 36;
+pub const G_LINK: i32 = 37;
+pub const G_SHARE: i32 = 38;
+pub const G_PIN: i32 = 39;
+pub const G_PERSONALIZE: i32 = 40;
+pub const G_GROUP: i32 = 41;
+pub const G_SETTINGS: i32 = 42;
+pub const G_DISPLAY: i32 = 43;
+pub const G_FOLDER_ADD: i32 = 44;
 
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -593,6 +602,15 @@ fn glyph_fluent(glyph: i32) -> Option<u16> {
         G_MAX => ICON_MAXIMIZE,
         G_RESTORE => ICON_RESTORE,
         G_CLOSE => ICON_CLOSE,
+        G_OPEN => ICON_OPEN,
+        G_LINK => ICON_LINK,
+        G_SHARE => ICON_SHARE,
+        G_PIN => ICON_PIN,
+        G_PERSONALIZE => ICON_PERSONALIZE,
+        G_GROUP => ICON_GROUP,
+        G_SETTINGS => ICON_SETTINGS,
+        G_DISPLAY => ICON_DISPLAY,
+        G_FOLDER_ADD => ICON_FOLDER_ADD,
         _ => return None,
     })
 }
@@ -694,6 +712,15 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
         };
         match glyph {
             G_BACK => { line(14.0, 4.0, 7.0, 10.0); line(7.0, 10.0, 14.0, 16.0); line(7.0, 10.0, 17.0, 10.0); }
+            G_OPEN => { poly(&[(3.0, 6.0), (8.0, 6.0), (10.0, 8.5), (17.0, 8.5), (17.0, 16.0), (3.0, 16.0)]); line(11.0, 4.0, 17.0, 4.0); line(17.0, 4.0, 17.0, 10.0); line(17.0, 4.0, 12.0, 9.0); }
+            G_LINK => { rect_o(3.0, 7.0, 11.0, 15.0); rect_o(9.0, 5.0, 17.0, 13.0); }
+            G_SHARE => { ell_f(4.0, 8.5, 7.0, 11.5); ell_f(13.0, 3.0, 16.0, 6.0); ell_f(13.0, 14.0, 16.0, 17.0); line(6.5, 9.5, 13.5, 5.0); line(6.5, 10.5, 13.5, 15.0); }
+            G_PIN => { poly(&[(10.0, 3.0), (13.0, 7.0), (13.0, 12.0), (7.0, 12.0), (7.0, 7.0)]); line(10.0, 12.0, 10.0, 17.0); }
+            G_PERSONALIZE => { poly(&[(13.5, 3.5), (16.5, 6.5), (9.0, 14.0), (5.0, 15.0), (6.0, 11.0)]); line(4.0, 17.5, 16.0, 17.5); }
+            G_GROUP => { rect_o(3.0, 5.0, 17.0, 9.0); rect_o(3.0, 11.0, 17.0, 15.0); }
+            G_SETTINGS => { ell_o(6.5, 6.5, 13.5, 13.5); line(10.0, 3.0, 10.0, 5.5); line(10.0, 14.5, 10.0, 17.0); line(3.0, 10.0, 5.5, 10.0); line(14.5, 10.0, 17.0, 10.0); }
+            G_DISPLAY => { rect_o(3.0, 4.0, 17.0, 14.0); line(7.0, 17.0, 13.0, 17.0); line(10.0, 14.0, 10.0, 17.0); }
+            G_FOLDER_ADD => { poly(&[(2.5, 6.0), (7.5, 6.0), (9.5, 8.5), (17.5, 8.5), (17.5, 16.0), (2.5, 16.0)]); line(14.5, 11.0, 14.5, 15.0); line(12.5, 13.0, 16.5, 13.0); }
             G_FORWARD => { line(6.0, 4.0, 13.0, 10.0); line(13.0, 10.0, 6.0, 16.0); line(3.0, 10.0, 13.0, 10.0); }
             G_UP => { line(10.0, 16.0, 10.0, 5.0); line(4.5, 10.0, 10.0, 4.0); line(15.5, 10.0, 10.0, 4.0); }
             G_REFRESH => { arc(4.0, 4.0, 16.0, 16.0, 16.0, 7.0, 10.0, 4.0); poly(&[(16.0, 3.0), (16.5, 8.5), (11.5, 7.0)]); }

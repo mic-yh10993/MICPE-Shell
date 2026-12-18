@@ -28,10 +28,10 @@ Header, 32 bytes:
 |---|---|---|
 | 0 | char[8] | magic `MICPFLT1` |
 | 8 | u32 | version = 1 |
-| 12 | u32 | icon_count (59) |
-| 16 | u32 | entry_count (472) |
+| 12 | u32 | icon_count (64) |
+| 16 | u32 | entry_count (512) |
 | 20 | u32 | index_offset (= 32) |
-| 24 | u32 | data_offset (= 32 + 24 * entry_count = 11360) |
+| 24 | u32 | data_offset (= 32 + 24 * entry_count = 12320) |
 | 28 | u32 | reserved = 0 |
 
 Index entry, 24 bytes each, `entry_count` entries at `index_offset`:
@@ -60,8 +60,8 @@ Stored bytes are a sequence of control bytes:
 - `128`: never emitted by the generator (treat as no-op if met).
 
 Decode until `raw_len` bytes are produced. The generator stores RLE only when it is
-smaller than raw, otherwise encoding 0 (raw). Sizes here: 472 masks,
-266208 raw alpha bytes packed into a 104753-byte file.
+smaller than raw, otherwise encoding 0 (raw). Sizes here: 512 masks,
+288768 raw alpha bytes packed into a 113780-byte file.
 
 ## Sizes and source artwork
 
