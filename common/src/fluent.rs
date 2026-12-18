@@ -151,7 +151,7 @@ pub fn find_mask(icon_id: u16, filled: bool, px: i32) -> Option<&'static FluentM
 /// the codepoints our components actually pass to
 /// `shell_icon::draw_fluent_fallback` (settings, task manager, photo
 /// viewer; every arm cross-checked against the call sites). Codepoints
-/// with no equivalent in the 59-icon mask set (Wi-Fi, globe, lock,
+/// with no equivalent in the 64-icon mask set (Wi-Fi, globe, lock,
 /// palette, shield, person, play, stop, Ethernet) are deliberately
 /// absent: the caller keeps its self-drawn shape for those, which reads
 /// better than a wrong Fluent glyph.
@@ -385,10 +385,10 @@ mod tests {
     fn header_parses() {
         let h = parse_header(FLUENT_DATA).expect("header");
         assert_eq!(h.version, 1);
-        assert_eq!(h.icon_count, 59);
-        assert_eq!(h.entry_count, 472);
+        assert_eq!(h.icon_count, 64);
+        assert_eq!(h.entry_count, 512);
         assert_eq!(h.index_offset, 32);
-        assert_eq!(h.data_offset, 32 + 24 * 472);
+        assert_eq!(h.data_offset, 32 + 24 * 512);
     }
 
     #[test]
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn every_mask_decodes_with_pixels() {
-        assert_eq!(FLUENT_MASKS.len(), 472);
+        assert_eq!(FLUENT_MASKS.len(), 512);
         for m in FLUENT_MASKS {
             let mask = decode_mask(m).unwrap_or_else(|| panic!("decode icon {} size {} variant {}", m.icon, m.size, m.variant));
             assert_eq!(mask.len(), m.raw_len as usize);
@@ -423,7 +423,7 @@ mod tests {
 
     #[test]
     fn every_icon_has_all_sizes_and_variants() {
-        for id in 1..=59u16 {
+        for id in 1..=64u16 {
             for variant in [VARIANT_REGULAR, VARIANT_FILLED] {
                 for size in FLUENT_MASK_SIZES {
                     assert!(

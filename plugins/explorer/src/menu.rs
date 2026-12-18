@@ -19,6 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::*;
+use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MENU_CLASS: &str = "MicpeContextMenu";
@@ -37,6 +38,8 @@ struct Item {
     checked: bool,
     is_default: bool,
     bitmap: HBITMAP,
+    bitmap_state: BitmapState,
+    verb: String,
     owner_draw: bool,
     item_data: usize,
     glyph: i32,
@@ -62,6 +65,14 @@ struct MenuState {
     done: bool,
     result: u32,
     submenu_timer_item: i32,
+    hmenu: HMENU,
+    // bit 1: ignore next left-button-up, bit 2: ignore next
+    // right-button-up. Set when the menu opens while that button is
+    // still down, so the release that opened the menu can never
+    // select the item under the cursor (TrackPopupMenu semantics;
+    // v0.7.6: the start menu opened on right-button-down and the
+    // matching release instantly invoked a verb).
+    ignore_up: u32,
 }
 
 thread_local! {
@@ -94,27 +105,283 @@ fn state_of(hwnd: HWND) -> *mut MenuState {
 
 fn verb_glyph(verb: &str) -> i32 {
     match verb.to_ascii_lowercase().as_str() {
-        "open" | "explore" => chrome::G_FOLDER,
+        "open" | "explore" => chrome::G_OPEN,
         "openwith" | "openas" => chrome::G_VIEW,
         "cut" => chrome::G_CUT,
         "copy" => chrome::G_COPY,
-        "paste" => chrome::G_PASTE,
+        "paste" | "pastelink" => chrome::G_PASTE,
         "delete" => chrome::G_DELETE,
-        "rename" => chrome::G_RENAME,
-        "properties" => chrome::G_PROPS,
+        "rename" | "edit" => chrome::G_RENAME,
+        "properties" | "runas" => chrome::G_PROPS,
         "new" => chrome::G_NEW,
         "refresh" => chrome::G_REFRESH,
         "view" | "viewmode" => chrome::G_VIEW,
-        "sort" | "arrange" | "groupby" => chrome::G_SORT,
+        "sort" | "arrange" => chrome::G_SORT,
+        "groupby" | "group" => chrome::G_GROUP,
         "undo" => chrome::G_BACK,
-        "link" | "createshortcut" | "shortcut" => chrome::G_SHORTCUT,
+        "link" | "createshortcut" | "shortcut" => chrome::G_LINK,
+        "copypath" | "copyaspath" => chrome::G_LINK,
         "print" => chrome::G_DOC,
-        "edit" => chrome::G_RENAME,
-        "runas" => chrome::G_PROPS,
-        "sendto" => chrome::G_FORWARD,
-        "share" => chrome::G_FORWARD,
+        "sendto" | "share" | "grantaccess" | "sharing" => chrome::G_SHARE,
+        "pintohome" | "pintostart" | "pin" | "unpinfromhome" | "unpin" => chrome::G_PIN,
+        "includeinlibrary" | "library" => chrome::G_FOLDER_ADD,
+        "personalize" => chrome::G_PERSONALIZE,
+        "display" => chrome::G_DISPLAY,
         _ => chrome::G_FILE,
     }
+}
+
+/// Verb-class glyph from the visible text, for items whose verb is
+/// missing or unknown (our own desktop entries, extension items
+/// without a command string). Class keywords only -- the same
+/// classes `verb_glyph` maps -- never per-item special cases.
+fn text_glyph(text: &str) -> i32 {
+    let t = text;
+    let has = |k: &str| t.contains(k);
+    if has("固定") { return chrome::G_PIN; }
+    if has("共享") || has("授予") || has("发送到") { return chrome::G_SHARE; }
+    if has("包含到库") { return chrome::G_FOLDER_ADD; }
+    if has("复制文件地址") || has("复制路径") || has("快捷方式") { return chrome::G_LINK; }
+    if has("个性化") { return chrome::G_PERSONALIZE; }
+    if has("显示设置") || has("显示") { return chrome::G_DISPLAY; }
+    if has("剪切") { return chrome::G_CUT; }
+    if has("粘贴") { return chrome::G_PASTE; }
+    if has("复制") { return chrome::G_COPY; }
+    if has("删除") { return chrome::G_DELETE; }
+    if has("重命名") { return chrome::G_RENAME; }
+    if has("属性") { return chrome::G_PROPS; }
+    if has("新建") { return chrome::G_NEW; }
+    if has("刷新") { return chrome::G_REFRESH; }
+    if has("排序") { return chrome::G_SORT; }
+    if has("分组") { return chrome::G_GROUP; }
+    if has("查看") { return chrome::G_VIEW; }
+    if has("打开") { return chrome::G_OPEN; }
+    if has("设置") { return chrome::G_SETTINGS; }
+    chrome::G_FILE
+}
+
+// ---------------------------------------------------------------------------
+// v0.7.6: menu bitmap pixel validation. In a PE image the shell icon
+// chain hands menu items blank, white-square or generic-placeholder
+// bitmaps; drawing them verbatim is what produced the broken verb
+// icons in the 2026-12-18 field photos. A system bitmap is used
+// only when it carries real, non-generic artwork; everything else
+// falls back to the built-in Fluent verb glyph. The system route
+// stays the default whenever it is usable.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum BitmapState {
+    /// No usable system bitmap: draw the Fluent verb glyph.
+    Fallback,
+    /// 32bpp bitmap with a real alpha channel: AlphaBlend it.
+    SystemAlpha,
+    /// Opaque bitmap: TransparentBlt with this key colour.
+    SystemOpaque(u32),
+}
+
+fn menu_force_fallback() -> bool {
+    static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
+}
+
+/// 32bpp top-down pixels of a bitmap; None when it cannot be read.
+fn bitmap_pixels(bmp: HBITMAP) -> Option<(i32, i32, Vec<u32>)> {
+    unsafe {
+        let mut bi: BITMAP = std::mem::zeroed();
+        if GetObjectW(bmp, std::mem::size_of::<BITMAP>() as i32, &mut bi as *mut _ as *mut _) == 0 {
+            return None;
+        }
+        let (w, h) = (bi.bmWidth, bi.bmHeight);
+        if w <= 0 || h <= 0 || w > 128 || h > 128 {
+            return None;
+        }
+        let dc = GetDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut px = vec![0u32; (w * h) as usize];
+        let got = GetDIBits(dc, bmp, 0, h as u32, px.as_mut_ptr() as *mut _, &mut bmi, DIB_RGB_COLORS);
+        ReleaseDC(null_mut(), dc);
+        if got == 0 {
+            return None;
+        }
+        Some((w, h, px))
+    }
+}
+
+fn channel_diff(a: u32, b: u32) -> i32 {
+    let d = |x: u32, y: u32| ((x as i32) - (y as i32)).abs();
+    d((a >> 16) & 0xFF, (b >> 16) & 0xFF).max(d((a >> 8) & 0xFF, (b >> 8) & 0xFF)).max(d(a & 0xFF, b & 0xFF))
+}
+
+/// 8x8 average-luminance hash over the visible artwork (transparent
+/// pixels read as the menu background, matching what is on screen).
+fn artwork_hash(w: i32, h: i32, px: &[u32], bg: u32) -> u64 {
+    let lum = |c: u32| -> i32 {
+        let a = (c >> 24) & 0xFF;
+        let (r, g, b) = if a >= 16 { ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF) } else { ((bg >> 16) & 0xFF, (bg >> 8) & 0xFF, bg & 0xFF) };
+        (r as i32 * 3 + g as i32 * 6 + b as i32) / 10
+    };
+    let mut cells = [0i32; 64];
+    for cy in 0..8 {
+        for cx in 0..8 {
+            let (x0, x1) = (cx * w / 8, ((cx + 1) * w / 8).max(cx * w / 8 + 1));
+            let (y0, y1) = (cy * h / 8, ((cy + 1) * h / 8).max(cy * h / 8 + 1));
+            let mut sum = 0i32;
+            let mut n = 0i32;
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    sum += lum(px[(y * w + x) as usize]);
+                    n += 1;
+                }
+            }
+            cells[(cy * 8 + cx) as usize] = if n > 0 { sum / n } else { 0 };
+        }
+    }
+    let avg: i32 = cells.iter().sum::<i32>() / 64;
+    let mut hash = 0u64;
+    for (i, c) in cells.iter().enumerate() {
+        if *c > avg {
+            hash |= 1 << i;
+        }
+    }
+    hash
+}
+
+/// Hashes of the system's generic document / generic app icons,
+/// probed once; a menu bitmap matching either is the placeholder
+/// the shell substitutes when it has no real icon (PE: missing
+/// icon resources), not artwork worth showing.
+fn generic_hashes(bg: u32) -> (Option<u64>, Option<u64>) {
+    static HASHES: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
+    *HASHES.get_or_init(|| unsafe {
+        let probe = |name: &str| -> Option<u64> {
+            let mut fi: SHFILEINFOW = std::mem::zeroed();
+            let flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
+            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
+                return None;
+            }
+            let dc = CreateCompatibleDC(null_mut());
+            let mut bmi: BITMAPINFO = std::mem::zeroed();
+            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+            bmi.bmiHeader.biWidth = 32;
+            bmi.bmiHeader.biHeight = -32;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 32;
+            bmi.bmiHeader.biCompression = BI_RGB;
+            let mut bits: *mut std::ffi::c_void = null_mut();
+            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DestroyIcon(fi.hIcon);
+                DeleteDC(dc);
+                return None;
+            }
+            let ob = SelectObject(dc, bmp);
+            let px = std::slice::from_raw_parts_mut(bits as *mut u32, 32 * 32);
+            for p in px.iter_mut() {
+                *p = bg | 0xFF00_0000;
+            }
+            DrawIconEx(dc, 0, 0, fi.hIcon, 32, 32, 0, null_mut(), DI_NORMAL);
+            let hash = artwork_hash(32, 32, px, bg);
+            SelectObject(dc, ob);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            DestroyIcon(fi.hIcon);
+            Some(hash)
+        };
+        (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
+    })
+}
+
+fn validate_bitmap(bmp: HBITMAP, bg: u32) -> BitmapState {
+    if menu_force_fallback() {
+        return BitmapState::Fallback;
+    }
+    // NULL, HBMMENU_CALLBACK (-1) and the small-integer HBMMENU_*
+    // system bitmaps are not artwork we can validate.
+    if bmp.is_null() || (bmp as usize) < 0x10000 {
+        return BitmapState::Fallback;
+    }
+    let Some((w, h, px)) = bitmap_pixels(bmp) else {
+        return BitmapState::Fallback;
+    };
+    let total = (w * h) as usize;
+    let alpha_any = px.iter().any(|c| (c >> 24) >= 16);
+    let need = (total / 25).max(8);
+    let count_contrast = |reference: u32, need_alpha: bool| -> (usize, usize) {
+        let mut contrast = 0usize;
+        let mut seen: Vec<u32> = Vec::new();
+        for c in &px {
+            if need_alpha && (c >> 24) < 16 {
+                continue;
+            }
+            if channel_diff(*c, reference) > 28 {
+                contrast += 1;
+                let key = c & 0x00F8F8F8;
+                if seen.len() < 8 && !seen.contains(&key) {
+                    seen.push(key);
+                }
+            }
+        }
+        (contrast, seen.len())
+    };
+    let (state, hash) = if alpha_any {
+        let (contrast, distinct) = count_contrast(bg, true);
+        if contrast < need || distinct < 3 {
+            return BitmapState::Fallback;
+        }
+        (BitmapState::SystemAlpha, artwork_hash(w, h, &px, bg))
+    } else {
+        // No alpha channel: the corner pixel is the background the
+        // artwork was drawn on; require real content against it.
+        let key = px[0] & 0x00FF_FFFF;
+        let (contrast, distinct) = count_contrast(key, false);
+        if contrast < need || distinct < 3 {
+            return BitmapState::Fallback;
+        }
+        (BitmapState::SystemOpaque(key), artwork_hash(w, h, &px, key))
+    };
+    let (doc, app) = generic_hashes(bg);
+    for g in [doc, app].into_iter().flatten() {
+        if (hash ^ g).count_ones() <= 5 {
+            return BitmapState::Fallback;
+        }
+    }
+    state
+}
+
+fn icon_source_name(it: &Item) -> &'static str {
+    if it.owner_draw {
+        "owner"
+    } else {
+        match it.bitmap_state {
+            BitmapState::SystemAlpha | BitmapState::SystemOpaque(_) => "system",
+            BitmapState::Fallback => "fluent",
+        }
+    }
+}
+
+fn log_menu_icons(items: &[Item], surface: &str) {
+    let (mut system, mut fluent, mut owner) = (0, 0, 0);
+    for it in items {
+        if it.separator {
+            continue;
+        }
+        match icon_source_name(it) {
+            "system" => system += 1,
+            "owner" => owner += 1,
+            _ => fluent += 1,
+        }
+    }
+    log(&format!("menu-icons surface={surface} items={} system={system} fluent={fluent} owner={owner} forced={}", items.len(), menu_force_fallback()));
 }
 
 fn strip_access(text: &str) -> (String, Option<char>) {
@@ -140,7 +407,7 @@ fn strip_access(text: &str) -> (String, Option<char>) {
     (out, access)
 }
 
-fn enumerate(hmenu: HMENU, pcm: &IContextMenu) -> Vec<Item> {
+fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
     let mut items = Vec::new();
     unsafe {
         let count = GetMenuItemCount(hmenu);
@@ -160,14 +427,20 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu) -> Vec<Item> {
             let owner_draw = mii.fType & MFT_OWNERDRAW != 0;
             let id = mii.wID;
             let mut glyph = chrome::G_FILE;
+            let mut verb = String::new();
             if !separator && id >= ID_FIRST && id <= ID_LAST {
                 let mut vbuf = [0u8; 64];
                 let hr = pcm.GetCommandString((id - ID_FIRST) as usize, windows::Win32::UI::Shell::GCS_VERBA, None, windows::core::PSTR(vbuf.as_mut_ptr()), 64);
                 if hr.is_ok() {
                     let vlen = vbuf.iter().position(|&c| c == 0).unwrap_or(0);
-                    glyph = verb_glyph(&String::from_utf8_lossy(&vbuf[..vlen]));
+                    verb = String::from_utf8_lossy(&vbuf[..vlen]).into_owned();
+                    glyph = verb_glyph(&verb);
                 }
             }
+            if glyph == chrome::G_FILE {
+                glyph = text_glyph(&text);
+            }
+            let bitmap_state = if separator || owner_draw { BitmapState::Fallback } else { validate_bitmap(mii.hbmpItem, bg) };
             items.push(Item {
                 id,
                 text,
@@ -178,6 +451,8 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu) -> Vec<Item> {
                 checked: mii.fState & MFS_CHECKED != 0,
                 is_default: mii.fState & MFS_DEFAULT != 0,
                 bitmap: mii.hbmpItem,
+                bitmap_state,
+                verb,
                 owner_draw,
                 item_data: mii.dwItemData,
                 glyph,
@@ -267,6 +542,25 @@ fn hit_item(s: &MenuState, pt: POINT) -> i32 {
     -1
 }
 
+fn menu_bg(s: &MenuState) -> u32 {
+    if winrust_common::style::style().light() { winrust_common::style::rgb(249, 249, 249) } else { s.theme.bg }
+}
+
+/// Buttons currently held down: their release belongs to whatever
+/// opened this menu and must not select an item.
+fn opening_ignore_up() -> u32 {
+    unsafe {
+        let mut bits = 0u32;
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+            bits |= 1;
+        }
+        if GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 {
+            bits |= 2;
+        }
+        bits
+    }
+}
+
 fn paint(hwnd: HWND, s: &MenuState) {
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -321,17 +615,32 @@ fn paint(hwnd: HWND, s: &MenuState) {
             };
             let fg = if it.disabled { t.text2 } else { t.text };
             if it.owner_draw {
+                // DRAWITEMSTRUCT for a menu carries the HMENU in
+                // hwndItem (not the window); extensions read it as
+                // a menu handle. Clip to the item rect and pre-set
+                // font/colours so a misbehaving extension cannot
+                // paint fragments outside its item (v0.7.6: the
+                // field photos showed owner-draw text fragments
+                // floating beside the menu).
+                let saved = SaveDC(mem);
+                IntersectClipRect(mem, r.left, r.top, r.right, r.bottom);
+                let of0 = SelectObject(mem, s.font);
+                SetTextColor(mem, fg);
+                SetBkColor(mem, bg);
                 let mut dis: DRAWITEMSTRUCT = std::mem::zeroed();
                 dis.CtlType = ODT_MENU;
                 dis.itemID = it.id;
                 dis.itemAction = ODA_DRAWENTIRE;
                 dis.itemState = if i as i32 == s.hover { ODS_SELECTED } else { 0 };
-                dis.hwndItem = hwnd;
+                dis.hwndItem = s.hmenu as HWND;
                 dis.hDC = mem;
                 dis.rcItem = r;
                 dis.itemData = it.item_data;
-                if !handle_menu_msg(s, WM_DRAWITEM, 0, &mut dis as *mut _ as LPARAM) {
-                    // fallback: verb text
+                let drawn = handle_menu_msg(s, WM_DRAWITEM, 0, &mut dis as *mut _ as LPARAM);
+                RestoreDC(mem, saved);
+                if !drawn {
+                    // fallback: Fluent verb glyph + text
+                    chrome::draw_glyph(mem, it.glyph, icon_rc, fg);
                     let of = SelectObject(mem, s.font);
                     SetTextColor(mem, fg);
                     let mut tr = r;
@@ -342,13 +651,21 @@ fn paint(hwnd: HWND, s: &MenuState) {
                 }
                 continue;
             }
-            if !it.bitmap.is_null() && it.bitmap as isize != -1 {
+            if matches!(it.bitmap_state, BitmapState::SystemAlpha | BitmapState::SystemOpaque(_)) {
                 let mdc = CreateCompatibleDC(mem);
                 let obm = SelectObject(mdc, it.bitmap);
                 let mut bi: BITMAP = std::mem::zeroed();
                 GetObjectW(it.bitmap, std::mem::size_of::<BITMAP>() as i32, &mut bi as *mut _ as *mut _);
-                let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-                AlphaBlend(mem, icon_rc.left, icon_rc.top, icon_rc.right - icon_rc.left, icon_rc.bottom - icon_rc.top, mdc, 0, 0, bi.bmWidth.max(1), bi.bmHeight.max(1), bf);
+                let (bw, bh) = (bi.bmWidth.max(1), bi.bmHeight.max(1));
+                match it.bitmap_state {
+                    BitmapState::SystemOpaque(key) => {
+                        TransparentBlt(mem, icon_rc.left, icon_rc.top, icon_rc.right - icon_rc.left, icon_rc.bottom - icon_rc.top, mdc, 0, 0, bw, bh, key);
+                    }
+                    _ => {
+                        let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                        AlphaBlend(mem, icon_rc.left, icon_rc.top, icon_rc.right - icon_rc.left, icon_rc.bottom - icon_rc.top, mdc, 0, 0, bw, bh, bf);
+                    }
+                }
                 SelectObject(mdc, obm);
                 DeleteDC(mdc);
             } else if it.checked {
@@ -393,6 +710,37 @@ fn close_chain(s: &mut MenuState, result: u32) {
     }
 }
 
+/// Destroys the open submenu (if any) and repaints the parent
+/// area it covered, so no submenu residue survives on the parent
+/// or the desktop in the no-DWM PE compositor.
+fn close_child(hwnd: HWND, s: &mut MenuState) {
+    unsafe {
+        if s.child.is_null() {
+            return;
+        }
+        let child = s.child;
+        s.child = null_mut();
+        let mut cr: RECT = std::mem::zeroed();
+        GetWindowRect(child, &mut cr);
+        destroy_menu(child);
+        // repaint the parent strip the submenu overlapped
+        let mut pr: RECT = std::mem::zeroed();
+        GetWindowRect(hwnd, &mut pr);
+        let mut overlap = RECT {
+            left: (cr.left - pr.left).max(0),
+            top: (cr.top - pr.top).max(0),
+            right: (cr.right - pr.left).min(pr.right - pr.left),
+            bottom: (cr.bottom - pr.top).min(pr.bottom - pr.top),
+        };
+        if overlap.right > overlap.left && overlap.bottom > overlap.top {
+            InvalidateRect(hwnd, &mut overlap, 0);
+        } else {
+            InvalidateRect(hwnd, null_mut(), 0);
+        }
+        UpdateWindow(hwnd);
+    }
+}
+
 fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
     unsafe {
         if idx < 0 || idx as usize >= s.items.len() {
@@ -402,16 +750,13 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
         if it.submenu.is_null() || it.disabled {
             return;
         }
-        if !s.child.is_null() {
-            destroy_menu(s.child);
-            s.child = null_mut();
-        }
+        close_child(hwnd, s);
         // lazy submenu population
         let _ = handle_menu_msg(s, WM_INITMENUPOPUP, it.submenu as WPARAM, idx as LPARAM);
         let pcm = s.pcm.clone();
         let Some(pcm) = pcm else { return };
         let mut child_state = Box::new(MenuState {
-            items: enumerate(it.submenu, &pcm),
+            items: enumerate(it.submenu, &pcm, menu_bg(s)),
             hover: -1,
             width: 0,
             height: 0,
@@ -429,7 +774,10 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
             done: false,
             result: 0,
             submenu_timer_item: -1,
+            hmenu: it.submenu,
+            ignore_up: opening_ignore_up(),
         });
+        log_menu_icons(&child_state.items, "rust-sub");
         measure(&mut child_state);
         let mut wr: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut wr);
@@ -449,6 +797,10 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
             s.child = child;
             ShowWindow(child, SW_SHOWNOACTIVATE);
             InvalidateRect(child, null_mut(), 1);
+            // paint the first frame synchronously: a submenu must
+            // never sit blank-white waiting for the next paint
+            // cycle (v0.7.6 field photos: blank submenu area).
+            UpdateWindow(child);
         }
     }
 }
@@ -558,14 +910,16 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     open_submenu(hwnd, s, idx);
                 } else if s.submenu_timer_item == -2 {
                     s.submenu_timer_item = -1;
-                    if !s.child.is_null() {
-                        destroy_menu(s.child);
-                        s.child = null_mut();
-                    }
+                    close_child(hwnd, s);
                 }
                 0
             }
             WM_LBUTTONUP | WM_RBUTTONUP => {
+                let bit = if msg == WM_LBUTTONUP { 1 } else { 2 };
+                if s.ignore_up & bit != 0 {
+                    s.ignore_up &= !bit;
+                    return 0;
+                }
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let idx = hit_item(s, pt);
                 if idx >= 0 {
@@ -596,6 +950,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 let ps = state_of(parent);
                                 if !ps.is_null() {
                                     (*ps).child = null_mut();
+                                    InvalidateRect(parent, null_mut(), 0);
+                                    UpdateWindow(parent);
                                     SetFocus(parent);
                                 }
                             }
@@ -645,6 +1001,8 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                                 let ps = state_of(parent);
                                 if !ps.is_null() {
                                     (*ps).child = null_mut();
+                                    InvalidateRect(parent, null_mut(), 0);
+                                    UpdateWindow(parent);
                                     SetFocus(parent);
                                 }
                             }
@@ -729,7 +1087,10 @@ fn register_class() {
             let inst = GetModuleHandleW(null_mut());
             let class = wide(MENU_CLASS);
             let wc = WNDCLASSW {
-                style: CS_DROPSHADOW,
+                // No CS_DROPSHADOW: without DWM the system-drawn
+                // shadow can leave residue when submenus come and
+                // go; the painted border carries the separation.
+                style: 0,
                 lpfnWndProc: Some(menu_proc),
                 cbClsExtra: 0,
                 cbWndExtra: 0,
@@ -754,7 +1115,7 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
         let pcm2 = pcm.cast::<IContextMenu2>().ok();
         let pcm3 = pcm.cast::<IContextMenu3>().ok();
         let mut root_state = Box::new(MenuState {
-            items: enumerate(hmenu, pcm),
+            items: enumerate(hmenu, pcm, if winrust_common::style::style().light() { winrust_common::style::rgb(249, 249, 249) } else { s.theme.bg }),
             hover: -1,
             width: 0,
             height: 0,
@@ -772,6 +1133,8 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
             done: false,
             result: 0,
             submenu_timer_item: -1,
+            hmenu,
+            ignore_up: opening_ignore_up(),
         });
         if root_state.items.is_empty() {
             log("context menu: no items");
@@ -797,12 +1160,14 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        log_menu_icons(&root_state.items, "rust");
         HOOK_ROOT.with(|r| *r.borrow_mut() = root_state.as_mut() as *mut MenuState);
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(menu_mouse_hook), GetModuleHandleW(null_mut()), 0);
         InvalidateRect(hwnd, null_mut(), 1);
+        UpdateWindow(hwnd);
         log(&format!("context menu shown items={} at {x},{y}", root_state.items.len()));
         for it in root_state.items.iter() {
-            log(&format!("menu item id={} text='{}' access={:?} submenu={} disabled={}", it.id, it.text, it.access, !it.submenu.is_null(), it.disabled));
+            log(&format!("menu item id={} text='{}' access={:?} submenu={} disabled={} verb={} icon={}", it.id, it.text, it.access, !it.submenu.is_null(), it.disabled, it.verb, icon_source_name(it)));
         }
         // modal loop (TrackPopupMenu semantics)
         let mut msg: MSG = std::mem::zeroed();

@@ -718,7 +718,7 @@ fn native_app_exe(path: String) -> Option<String> {
     Some(path)
 }
 
-/// Fluent mask + tint for a `known`/`glyph_icon` name, when the 59-icon
+/// Fluent mask + tint for a `known`/`glyph_icon` name, when the 64-icon
 /// mask set has an equivalent (MIT artwork, provenance in
 /// `third_party/fluentui-system-icons/PROVENANCE.json`). `known` returns
 /// a bare HICON with no theme context, so tints are neutral: folder

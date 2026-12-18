@@ -1364,6 +1364,75 @@ CtxMenuInterfaces *DesktopShellView::MenuIfsResolver(HMENU hmenu, void *ctx)
     return &view->_cm_ifs;
 }
 
+
+// v0.7.6: the shell view's desktop-background menu carries the
+// system "Display settings" / "Personalize" verbs. In the PE
+// image their shell32 MUI strings fall back to English
+// (Display/Personalize) and their ms-settings: targets do not
+// exist, so they sat beside our own Chinese 个性化 entry as
+// broken duplicates. Remove the system items (matched by
+// canonical verb, with the English/Chinese display texts as a
+// belt-and-braces fallback) and let our own 显示设置/个性化
+// entries below own those actions. Removals are logged to
+// micpe-open.log for the builder-side MUI reconciliation.
+static void MicpeRemoveSystemDisplayVerbs(HMENU hmenu, IContextMenu *pcm)
+{
+    if (!hmenu || !pcm)
+        return;
+    int removed = 0;
+    for (int i = GetMenuItemCount(hmenu) - 1; i >= 0; --i) {
+        MENUITEMINFO mii = { 0 };
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_STRING;
+        if (!GetMenuItemInfo(hmenu, i, TRUE, &mii))
+            continue;
+        if (mii.fType & MFT_SEPARATOR)
+            continue;
+        bool drop = false;
+        if (mii.wID >= FCIDM_SHVIEWFIRST && mii.wID < FCIDM_SHVIEWLAST) {
+            WCHAR verb[MAX_PATH] = { 0 };
+            if (SUCCEEDED(pcm->GetCommandString(mii.wID - FCIDM_SHVIEWFIRST, GCS_VERBW,
+                                                NULL, (char *)verb, MAX_PATH)) && verb[0]) {
+                if (!_wcsicmp(verb, L"personalize") || !_wcsicmp(verb, L"display"))
+                    drop = true;
+            }
+        }
+        if (!drop && mii.cch > 0) {
+            std::vector<TCHAR> buf(mii.cch + 2, 0);
+            mii.dwTypeData = buf.data();
+            mii.cch = (UINT)buf.size();
+            if (GetMenuItemInfo(hmenu, i, TRUE, &mii)) {
+                String text = buf.data();
+                // strip the access-key marker for comparison
+                String clean;
+                for (size_t k = 0; k < text.size(); ++k) {
+                    if (text[k] == TEXT('&') && k + 1 < text.size() && text[k + 1] != TEXT('&'))
+                        continue;
+                    clean += text[k];
+                }
+                if (!_tcsicmp(clean.c_str(), TEXT("Personalize")) ||
+                    !_tcsicmp(clean.c_str(), TEXT("Display")) ||
+                    !_tcsicmp(clean.c_str(), TEXT("Display settings")) ||
+                    clean == TEXT("个性化") || clean == TEXT("显示设置"))
+                    drop = true;
+            }
+        }
+        if (drop && DeleteMenu(hmenu, i, MF_BYPOSITION))
+            ++removed;
+    }
+    if (removed > 0) {
+        TCHAR path[MAX_PATH];
+        if (GetTempPath(MAX_PATH, path)) {
+            String logPath = String(path) + TEXT("micpe-open.log");
+            FILE *f = NULL;
+            if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
+                fprintf(f, "desktop-menu removed system display/personalize items=%d\n", removed);
+                fclose(f);
+            }
+        }
+    }
+}
+
 HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
 {
     CtxMenuInterfaces cmSV_ifs;
@@ -1407,17 +1476,24 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
 
     SetMenuCursorPos(x, y);
     SetMenuDefaultItem(hmenu, -1, FALSE);
-    // MICPE-Shell: desktop-background "个性化" entry. FCIDM_SHVIEWLAST is
-    // outside the id range handed to QueryContextMenu (which ends at
-    // FCIDM_SHVIEWLAST - 1), so it cannot collide with shell verbs.
+    // MICPE-Shell: desktop-background 显示设置/个性化 entries.
+    // FCIDM_SHVIEWLAST is outside the id range handed to
+    // QueryContextMenu (which ends at FCIDM_SHVIEWLAST - 1), so
+    // it cannot collide with shell verbs; 显示设置 takes the
+    // next id and is matched before the FCIDM_WINXNEW branch.
+    MicpeRemoveSystemDisplayVerbs(hmenu, cmSV_ifs._pctxmenu);
     AppendMenu(hmenu, MF_SEPARATOR, 0, NULL);
+    AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST + 1, TEXT("显示设置"));
     AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST, TEXT("个性化"));
     if (GetKeyState(VK_SHIFT) < 0) {
         AppendMenu(hmenu, 0, FCIDM_SHVIEWLAST - 1, ResString(IDS_ABOUT_EXPLORER));
     }
     UINT idCmd = MicpeTrackWin11Menu(hmenu, x, y, _hwnd, MenuIfsResolver, this, FCIDM_SHVIEWFIRST);
 
-    if (idCmd == FCIDM_SHVIEWLAST) {
+    if (idCmd == FCIDM_SHVIEWLAST + 1) {
+        SetMenuCursorPos(-1, -1);
+        MicpeLaunchSettings(_hwnd, TEXT("display"));
+    } else if (idCmd == FCIDM_SHVIEWLAST) {
         SetMenuCursorPos(-1, -1);
         MicpeLaunchSettings(_hwnd, TEXT("personalization"));
     } else if (idCmd == FCIDM_SHVIEWLAST - 1) {

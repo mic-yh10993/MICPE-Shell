@@ -4946,7 +4946,7 @@
       "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_16_filled.svg",
@@ -4954,10 +4954,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_16_regular.svg",
@@ -4965,10 +4965,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_20_filled.svg",
@@ -4976,10 +4976,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_20_regular.svg",
@@ -4987,10 +4987,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_24_filled.svg",
@@ -4998,10 +4998,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_24_regular.svg",
@@ -5009,10 +5009,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_28_filled.svg",
@@ -5020,10 +5020,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_28_regular.svg",
@@ -5031,10 +5031,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_32_filled.svg",
@@ -5042,10 +5042,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_32_regular.svg",
@@ -5053,10 +5053,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_48_filled.svg",
@@ -5064,10 +5064,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.link",
       "also_micpe_ids": [],
       "fluent_name": "Link",
       "source_path": "assets/Link/SVG/ic_fluent_link_48_regular.svg",
@@ -5075,7 +5075,7 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
       "micpe_id": "icon.maximize",
@@ -5476,7 +5476,7 @@
       "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); also composited as a known-folder ICO badge glyph at 45% bottom-right (MICPE composite)"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_16_filled.svg",
@@ -5484,10 +5484,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_16_regular.svg",
@@ -5495,10 +5495,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_20_filled.svg",
@@ -5506,10 +5506,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_20_regular.svg",
@@ -5517,10 +5517,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_24_filled.svg",
@@ -5528,10 +5528,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_24_regular.svg",
@@ -5539,10 +5539,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_28_filled.svg",
@@ -5550,10 +5550,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_28_regular.svg",
@@ -5561,10 +5561,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_32_filled.svg",
@@ -5572,10 +5572,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_32_regular.svg",
@@ -5583,10 +5583,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_48_filled.svg",
@@ -5594,10 +5594,10 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
-      "micpe_id": "icon.shortcut",
+      "micpe_id": "icon.open",
       "also_micpe_ids": [],
       "fluent_name": "Open",
       "source_path": "assets/Open/SVG/ic_fluent_open_48_regular.svg",
@@ -5605,7 +5605,249 @@
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",
-      "modifications": "fetched as shortcut candidate; not rasterized (shortcut uses the Document body, no arrow overlay, per user instruction 2026-12-16)"
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_16_filled.svg",
+      "source_sha256": "8d4ce1b43f906bf04bf2bce9b0a96bfe6e087df815327b9ad2cf6e9fe0c86e94",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_16_regular.svg",
+      "source_sha256": "8f883df6a316846fc7b5dbf42fd92f0f0c0248944e01847968e73a1f4c67782b",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_20_filled.svg",
+      "source_sha256": "6f1946138a7bbb32a8dfef0048ebbea9a862e18b6d88c0124ed0b2dd5487552b",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_20_regular.svg",
+      "source_sha256": "eabda6155fed08da0b6d9e726d116e77bf2fd7d5809893508b71849bcee12bf4",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_24_filled.svg",
+      "source_sha256": "c95401215510e250e5ca7c98eccaeddf243903cadc7a11c7cb33f1dce7f77b5f",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_24_regular.svg",
+      "source_sha256": "afbac2dbe8474f7893aebfebb5e2dae4c944ee4aef065b8518f58103bb2c0fe6",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_28_filled.svg",
+      "source_sha256": "4acfef3adf9d0012c6f259fed23e28b64d44fbd6e0b23c78c411aa513570e8ba",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_28_regular.svg",
+      "source_sha256": "ad79768f36c0cce39117e6324fe0d8a2b939fa75b7d474697b092e66b2ff6ea2",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_32_filled.svg",
+      "source_sha256": "6e93ab044eec48ab8fe8304b8735393aa50b0dcb580938c54ae21419806c0eef",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.personalize",
+      "also_micpe_ids": [],
+      "fluent_name": "Paint Brush",
+      "source_path": "assets/Paint Brush/SVG/ic_fluent_paint_brush_32_regular.svg",
+      "source_sha256": "86d50866157a8d77a4a892616446e9270b426e5f32f4f24f72d5e25607f93b68",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_16_filled.svg",
+      "source_sha256": "9e3350296fc84ebbeef5944b7fefee09bb07a8964d2c31e3f341f8bde51a4b31",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_16_regular.svg",
+      "source_sha256": "5bae220eab97aa3675f01e5e42e1402c90c19cb83228870e2f1ee9e496a33280",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_20_filled.svg",
+      "source_sha256": "535ae6940f8b2259a18f3b8f7ea4ed366791acbc78788953f6489080939f3510",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_20_regular.svg",
+      "source_sha256": "5d394e4adf3454f007dd928eaa91ebcb5fd9c5487736b700654e037310ddfba4",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_24_filled.svg",
+      "source_sha256": "3e60559a375c77c2a3fc7d1406b0b4feddd01d7c92eb6e68a872aab8c4959181",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_24_regular.svg",
+      "source_sha256": "b9c336db06284379d60461fff1b2f7367236b3e7f7c4d96fbc23ebd87642375a",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_28_filled.svg",
+      "source_sha256": "534f678d342f46478a115c0547fb6122070e4c56f60967e6fb415fc666b72445",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_28_regular.svg",
+      "source_sha256": "3c7828df444bda13fb075f123cd19547dc30a09ea3df6742b68e008f9891a965",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_32_filled.svg",
+      "source_sha256": "14e2a76a01dfebc8b8a299fd10ea6ed06b64c9605b918675463329c28e24da8f",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_32_regular.svg",
+      "source_sha256": "18d38bbf6d8682f85939d75728c517241e1afaca6f279e8638f24b1a1b54808b",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_48_filled.svg",
+      "source_sha256": "3ae3ece14b89db4449d509d606c08cd2c6cd0e1972cd7bff272533f3ee6b7b6f",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.pin",
+      "also_micpe_ids": [],
+      "fluent_name": "Pin",
+      "source_path": "assets/Pin/SVG/ic_fluent_pin_48_regular.svg",
+      "source_sha256": "d3127ad7210a173d1182638b75992c6fd65decc067d62ab28fc6fd212bc08b29",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
     },
     {
       "micpe_id": "icon.power",
@@ -6086,6 +6328,138 @@
       "fluent_name": "Settings",
       "source_path": "assets/Settings/SVG/ic_fluent_settings_48_regular.svg",
       "source_sha256": "77af78bc7bf988a62398f2f3259520d458f61e1f752116d085da45c30d0e9995",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_16_filled.svg",
+      "source_sha256": "d18d2978ae5df7137c558e023216f915038be80d0698c631210c6080fe439865",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_16_regular.svg",
+      "source_sha256": "a0da349ec2a961b4de31272407479d000731e4da83a472c557c3ad8134760ee7",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_20_filled.svg",
+      "source_sha256": "116c527e2aede7b84c3f3a392257bd0cc6c0cdaf82510613a6302467e05055b1",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_20_regular.svg",
+      "source_sha256": "0daa9ea313db8c6a2b92bd097312ef8851a449ef9b499ba69b525692eaa0c7a7",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_24_filled.svg",
+      "source_sha256": "6453604fe22e46056c557e85c7445430630ca1af2c8c676d6e4399b393a59144",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_24_regular.svg",
+      "source_sha256": "1938a31fa87cd929b8a6f6bb321f877c4f46843443a2fc6efef291154adc78f1",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_28_filled.svg",
+      "source_sha256": "021effefadaedea10db33bad7e485de3343d3d200d49e3e73fe4acac0c320346",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_28_regular.svg",
+      "source_sha256": "8c150c3d3caadeab67e44802d41d26baa6b0b2ec5039308b06cbe7edf4a6bd36",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_32_filled.svg",
+      "source_sha256": "5ee564e6d6dc305109ce0cd95a6778a72f76d53d602a997c250205699af35d44",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_32_regular.svg",
+      "source_sha256": "d8265556a8a334eeef315315b62a546584da4ee4ce9e1be4f911f8275d07c1e5",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_48_filled.svg",
+      "source_sha256": "96a985e83a4eb967d310fd2b47cb5b8b1fbc160f775afab70730dd6b846d446b",
+      "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2020 Microsoft Corporation",
+      "modifications": "alpha mask extracted from mono fill #212121 (runtime tint); rasterized with resvg v0.51.0; ICO use recolors the filled shape with a fixed MICPE gradient where applicable"
+    },
+    {
+      "micpe_id": "icon.share",
+      "also_micpe_ids": [],
+      "fluent_name": "Share",
+      "source_path": "assets/Share/SVG/ic_fluent_share_48_regular.svg",
+      "source_sha256": "0fcc83ed4290f79433691a223a72e1057a5c5abe3d101f723e7b386c70be8173",
       "pinned_commit": "acc9fdaa5aa29883ff9acf9b5c944c18d2eb7331",
       "license": "MIT",
       "copyright": "Copyright (c) 2020 Microsoft Corporation",

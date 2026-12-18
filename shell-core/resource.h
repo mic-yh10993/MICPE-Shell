@@ -113,6 +113,7 @@
 #define IDI_MICPE_FOLDER_VIDEOS         317
 #define IDI_MICPE_FOLDER_DESKTOP        318
 #define IDI_MICPE_TRANSPARENT           319
+#define IDI_MICPE_SETTINGS              320
 #define IDI_NETWORK                     148
 #define IDI_WINXSHELL                    149
 #define IDM_DESKTOPBAR                  150

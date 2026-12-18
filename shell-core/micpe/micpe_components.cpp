@@ -339,9 +339,17 @@ static BOOL MicpeIconUsable(HICON icon, int px)
         pixels[i] = 0xFFFF00FF;
     DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
     int changed = 0;
+    int ink = 0;
     for (int i = 0; i < px * px; ++i) {
-        if (pixels[i] != 0xFFFF00FF)
+        if (pixels[i] != 0xFFFF00FF) {
             ++changed;
+            // v0.7.6: a near-white glyph on the light start-menu
+            // surface is invisible even though it differs from
+            // magenta; require some non-white ink as well.
+            BYTE r = (BYTE)(pixels[i] >> 16), g = (BYTE)(pixels[i] >> 8), b = (BYTE)pixels[i];
+            if (r < 242 || g < 242 || b < 242)
+                ++ink;
+        }
     }
     SelectObject(dc, old);
     DeleteObject(bmp);
@@ -349,7 +357,7 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     int need = px * px / 200;
     if (need < 3)
         need = 3;
-    return changed >= need;
+    return changed >= need && ink >= 3;
 }
 
 static void MicpeToWide(LPCTSTR s, LPWSTR out, int outChars)
