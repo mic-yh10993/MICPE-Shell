@@ -2048,8 +2048,9 @@ public static class U32D {
   $allCtxRect = New-Object U32+RECT
   [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
   if (@($themesNow.JS_STARTMENU.pinned) -contains $allApp) {
-    # already pinned: row 2 is unpin; unpin first, then pin again
-    [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](84 * $scale))
+    # already pinned: unpin is row 3 (below the pin submenu);
+    # unpin first, then pin again
+    [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](116 * $scale))
     Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin via context menu (log)'
     Start-Sleep -Milliseconds 600
     [U32]::RightClickAt($row0x, $row0y)
@@ -2125,7 +2126,7 @@ public static class U32D {
   $allCtx = WaitWindow 'all-apps entry context menu (unpin restore)' 8 { [U32]::FindByClass('MicpeContextMenu') }
   Assert ($allCtx -ne [IntPtr]::Zero) 'all-apps entry menu reopens for unpin restore'
   [U32]::GetWindowRect($allCtx, [ref]$allCtxRect) | Out-Null
-  [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](84 * $scale))
+  [U32]::ClickAt($allCtxRect.Left + [int](100 * $scale), $allCtxRect.Top + [int](116 * $scale))
   Assert (WaitLogMatch "unpin section=.* app=$([regex]::Escape($allApp))" 6) 'all-apps unpin restores pinned set (log)'
   Start-Sleep -Milliseconds 500
   Esc
