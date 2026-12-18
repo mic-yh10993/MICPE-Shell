@@ -892,11 +892,33 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
     int bkLum = (GetRValue(bk) * 299 + GetGValue(bk) * 587 + GetBValue(bk) * 114) / 1000;
     bool lightBar = bkLum > 150;
 
+    // Read the icon's own colour bitmap (DrawIconEx into a DIB does
+    // not preserve the alpha channel, so classify from the source
+    // pixels instead).
+    ICONINFO srcInfo;
+    ZeroMemory(&srcInfo, sizeof(srcInfo));
+    if (!GetIconInfo(src, &srcInfo) || !srcInfo.hbmColor) {
+        if (srcInfo.hbmColor)
+            DeleteObject(srcInfo.hbmColor);
+        if (srcInfo.hbmMask)
+            DeleteObject(srcInfo.hbmMask);
+        return NULL;
+    }
+    BITMAP cbm;
+    if (!GetObject(srcInfo.hbmColor, sizeof(cbm), &cbm) || cbm.bmWidth <= 0 || cbm.bmHeight <= 0) {
+        DeleteObject(srcInfo.hbmColor);
+        if (srcInfo.hbmMask)
+            DeleteObject(srcInfo.hbmMask);
+        return NULL;
+    }
+    int w = cbm.bmWidth, h = cbm.bmHeight;
+    int total = w * h;
+
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = size;
-    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -907,67 +929,82 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
         if (bmp)
             DeleteObject(bmp);
         ReleaseDC(NULL, screenDc);
+        DeleteObject(srcInfo.hbmColor);
+        if (srcInfo.hbmMask)
+            DeleteObject(srcInfo.hbmMask);
         return NULL;
     }
-    HDC memDc = CreateCompatibleDC(screenDc);
-    HGDIOBJ oldBmp = SelectObject(memDc, bmp);
-    DrawIconEx(memDc, 0, 0, src, size, size, 0, NULL, DI_NORMAL);
-    SelectObject(memDc, oldBmp);
-    DeleteDC(memDc);
+    GetDIBits(screenDc, srcInfo.hbmColor, 0, h, bits, &bmi, DIB_RGB_COLORS);
     ReleaseDC(NULL, screenDc);
 
     DWORD *px = (DWORD *)bits;
-    int total = size * size;
     int opaque = 0, nearWhite = 0, nearBlack = 0;
+    bool anyAlpha = false;
     for (int i = 0; i < total; ++i) {
-        if ((BYTE)(px[i] >> 24) >= 200)
-            ++opaque;
+        if ((BYTE)(px[i] >> 24) > 0)
+            anyAlpha = true;
     }
-    if (opaque == 0) {
-        // Mask-based icon (no alpha channel): opacity comes from
-        // the 1bpp mask (0 = opaque). Stamp alpha so the recolor
-        // and the created icon keep the shape.
-        ICONINFO srcInfo;
-        ZeroMemory(&srcInfo, sizeof(srcInfo));
-        if (GetIconInfo(src, &srcInfo) && srcInfo.hbmMask) {
-            BITMAP mbm;
-            if (GetObject(srcInfo.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0) {
-                int rowBytes = ((mbm.bmWidth + 15) / 16) * 2;
-                BYTE *maskBits = (BYTE *)malloc((size_t)rowBytes * mbm.bmHeight);
-                if (maskBits && GetBitmapBits(srcInfo.hbmMask, (LONG)rowBytes * mbm.bmHeight, maskBits)) {
-                    for (int y = 0; y < size && y < mbm.bmHeight; ++y) {
-                        for (int x = 0; x < size && x < mbm.bmWidth; ++x) {
-                            BYTE mb = maskBits[y * rowBytes + x / 8];
-                            if (!(mb & (0x80 >> (x % 8))))
-                                px[y * size + x] |= 0xFF000000;
-                        }
-                    }
-                }
+    // Mask-based icons carry no alpha: opacity comes from the 1bpp
+    // mask (0 = opaque). Stamp alpha so the created icon keeps
+    // the shape.
+    BYTE *maskBits = NULL;
+    int maskRow = 0;
+    if (!anyAlpha && srcInfo.hbmMask) {
+        BITMAP mbm;
+        if (GetObject(srcInfo.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0) {
+            maskRow = ((mbm.bmWidth + 15) / 16) * 2;
+            maskBits = (BYTE *)malloc((size_t)maskRow * mbm.bmHeight);
+            if (maskBits && !GetBitmapBits(srcInfo.hbmMask, (LONG)maskRow * mbm.bmHeight, maskBits)) {
                 free(maskBits);
+                maskBits = NULL;
             }
         }
-        if (srcInfo.hbmMask)
-            DeleteObject(srcInfo.hbmMask);
-        if (srcInfo.hbmColor)
-            DeleteObject(srcInfo.hbmColor);
-        opaque = 0;
     }
-    for (int i = 0; i < total; ++i) {
-        BYTE a = (BYTE)(px[i] >> 24);
-        if (a < 200)
-            continue;
-        ++opaque;
-        BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
-        if (r >= 235 && g >= 235 && b >= 235)
-            ++nearWhite;
-        if (r <= 20 && g <= 20 && b <= 20)
-            ++nearBlack;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int i = y * w + x;
+            bool op;
+            if (anyAlpha) {
+                op = (BYTE)(px[i] >> 24) >= 200;
+            } else if (maskBits) {
+                BYTE mb = maskBits[y * maskRow + x / 8];
+                op = !(mb & (0x80 >> (x % 8)));
+                if (op)
+                    px[i] |= 0xFF000000;
+            } else {
+                op = true;
+                px[i] |= 0xFF000000;
+            }
+            if (!op)
+                continue;
+            ++opaque;
+            BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
+            if (r >= 235 && g >= 235 && b >= 235)
+                ++nearWhite;
+            if (r <= 20 && g <= 20 && b <= 20)
+                ++nearBlack;
+        }
     }
+    free(maskBits);
+
     bool recolor = opaque > 0 &&
                    ((lightBar && nearWhite * 100 >= opaque * 85) ||
                     (!lightBar && nearBlack * 100 >= opaque * 85));
+    {
+        static HICON loggedFor = NULL;
+        static int loggedLight = -1;
+        if (loggedFor != src || loggedLight != (int)lightBar) {
+            loggedFor = src;
+            loggedLight = (int)lightBar;
+            MicpeTaskbarLog(TEXT("tray contrast check lightBar=%d opaque=%d nearWhite=%d nearBlack=%d recolor=%d"),
+                            (int)lightBar, opaque, nearWhite, nearBlack, (int)recolor);
+        }
+    }
     if (!recolor) {
         DeleteObject(bmp);
+        DeleteObject(srcInfo.hbmColor);
+        if (srcInfo.hbmMask)
+            DeleteObject(srcInfo.hbmMask);
         return NULL;
     }
     BYTE fr = GetRValue(fg), fgc = GetGValue(fg), fb = GetBValue(fg);
@@ -981,7 +1018,7 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
         if (hit)
             px[i] = ((DWORD)a << 24) | ((DWORD)fr << 16) | ((DWORD)fgc << 8) | fb;
     }
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    HBITMAP mask = CreateBitmap(w, h, 1, 1, NULL);
     ICONINFO ii;
     ZeroMemory(&ii, sizeof(ii));
     ii.fIcon = TRUE;
@@ -991,6 +1028,9 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
     if (mask)
         DeleteObject(mask);
     DeleteObject(bmp);
+    DeleteObject(srcInfo.hbmColor);
+    if (srcInfo.hbmMask)
+        DeleteObject(srcInfo.hbmMask);
     if (out) {
         static HICON loggedFor = NULL;
         if (loggedFor != src) {
