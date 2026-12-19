@@ -1,4 +1,5 @@
 //! Окно приложения: состояние интерфейса, раскладка, события, меню и действия.
+use winrust_common::wide;
 use crate::{data::*, draw::*, model::*, startup, store, sys, ui::*};
 use native_windows_gui as nwg;
 use std::{
@@ -92,7 +93,6 @@ fn run_task_dialog() {
             }
         }
     }
-    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
     unsafe {
         let inst = winapi::um::libloaderapi::GetModuleHandleW(null());
         let class = wide("MicpeRunTask");
@@ -201,10 +201,6 @@ pub struct App {
 fn layout_log_path() -> Option<&'static std::ffi::OsString> {
     static P: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     P.get_or_init(|| std::env::var_os("RTASKMGR_LAYOUT_LOG")).as_ref()
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {

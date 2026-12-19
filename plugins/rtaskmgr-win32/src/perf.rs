@@ -1,11 +1,8 @@
 //! Системные показатели для страницы «Производительность»: счётчики PDH (диск, сеть, GPU),
 //! сведения о процессоре/памяти и т.п.
+use winrust_common::wide;
 use std::{collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::System::Performance::*;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
 
 struct Counter(PDH_HCOUNTER);
 

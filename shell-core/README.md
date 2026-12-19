@@ -68,6 +68,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 | `vendor/json.cpp/.h` + `vendor/LICENSE` | SuperEasyJSON（MIT） |
 | `res/` 下 rc 引用的全部 `.ico/.bmp`（62 个） | 图标/位图资源 |
 | `micpe/micpe_components.cpp/.h` | 本项目新增：组件拉起、首运行种子、配置重载、SAS 尽力捕获（GPL-3.0-or-later） |
+| `micpe/draw.cpp/.h` | 本项目新增：共享 GDI 绘制辅助——抗锯齿圆角矩形/描边/线段/头像（缓存的 AlphaBlend 角块，不依赖 GDI+）与 `MicpeBlendColor`（GPL-3.0-or-later） |
 
 ### 丢弃（未复制）
 

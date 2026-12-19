@@ -71,16 +71,6 @@ bool MicpeTaskbarShowLabels()
     return JCFG2_DEF("JS_TASKBAR", "show_labels", false).ToBool() != FALSE;
 }
 
-COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB)
-{
-    if (pctB < 0) pctB = 0;
-    if (pctB > 100) pctB = 100;
-    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pctB / 100;
-    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pctB / 100;
-    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pctB / 100;
-    return RGB(r, g, bl);
-}
-
 COLORREF MicpeTaskbarHoverColor()
 {
     return MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 10);
@@ -103,17 +93,13 @@ int MicpeTaskbarBtnGap()
 
 void MicpeDrawRoundFill(HDC hdc, const RECT &rc, COLORREF color, int radius)
 {
-    if (rc.right <= rc.left || rc.bottom <= rc.top)
-        return;
-    HBRUSH br = CreateSolidBrush(color);
-    HGDIOBJ op = SelectObject(hdc, GetStockObject(NULL_PEN));
-    HGDIOBJ ob = SelectObject(hdc, br);
-    int d = radius * 2;
-    if (d < 2) d = 2;
-    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, d, d);
-    SelectObject(hdc, ob);
-    SelectObject(hdc, op);
-    DeleteObject(br);
+    MicpeFillRoundRectAA(hdc, rc, radius < 1 ? 1 : radius, color);
+}
+
+void MicpeDrawPopupSurface(HDC hdc, const RECT &rc, int radius)
+{
+    MicpeFillRoundRectAA(hdc, rc, 0, MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 4));
+    MicpeStrokeRoundRectAA(hdc, rc, radius, MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 18), 1);
 }
 
 // Append one line to %TEMP%\micpe-open.log (same file the open chain
@@ -620,26 +606,23 @@ void Win11BarButton::Paint()
             under.top = under.bottom - DPI_SY(3);
             under.left += DPI_SX(8);
             under.right -= DPI_SX(8);
-            HBRUSH ab = CreateSolidBrush(THEME_ACCENT());
-            FillRect(canvas, &under, ab);
-            DeleteObject(ab);
+            MicpeFillRoundRectAA(canvas, under, (under.bottom - under.top) / 2, THEME_ACCENT());
         }
     } else { // KIND_SEARCH: magnifier glyph
         COLORREF color = _pressed ? THEME_ACCENT() : TASKBAR_TEXTCOLOR();
         int r = DPI_SX(6);
         int penW = DPI_SX(2);
         if (penW < 1) penW = 1;
-        HPEN pen = CreatePen(PS_SOLID, penW, color);
-        HGDIOBJ op = SelectObject(canvas, pen);
-        HGDIOBJ ob = SelectObject(canvas, GetStockObject(NULL_BRUSH));
         int ccx = cx - DPI_SX(2);
         int ccy = cy - DPI_SY(2);
-        Ellipse(canvas, ccx - r, ccy - r, ccx + r, ccy + r);
-        MoveToEx(canvas, ccx + r - penW, ccy + r - penW, NULL);
-        LineTo(canvas, ccx + r + DPI_SX(4), ccy + r + DPI_SY(4));
-        SelectObject(canvas, ob);
-        SelectObject(canvas, op);
-        DeleteObject(pen);
+        // The ring's pen is centred on the old ellipse box edge, so the
+        // anti-aliased ring spans half a pen width further out.
+        int ro = r + penW / 2;
+        RECT ring = {ccx - ro, ccy - ro, ccx + ro, ccy + ro};
+        MicpeStrokeRoundRectAA(canvas, ring, ro, color, penW);
+        MicpeDrawLineAA(canvas, (float)(ccx + r - penW), (float)(ccy + r - penW),
+                        (float)(ccx + r + DPI_SX(4)), (float)(ccy + r + DPI_SY(4)),
+                        (float)penW, color);
     }
 }
 

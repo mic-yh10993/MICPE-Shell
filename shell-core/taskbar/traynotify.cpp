@@ -2456,20 +2456,9 @@ void TrayOverflowWindow::Paint()
     BufferedPaintCanvas canvas(_hwnd);
     ClientRect rc(_hwnd);
 
-    COLORREF bg = MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 4);
-    HBRUSH bb = CreateSolidBrush(bg);
-    FillRect(canvas, &rc, bb);
-    DeleteObject(bb);
-
     int radius = DPI_SX(THEME_RADIUS());
     if (radius < 2) radius = 2;
-    HPEN pen = CreatePen(PS_SOLID, 1, MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 18));
-    HGDIOBJ op = SelectObject(canvas, pen);
-    HGDIOBJ ob = SelectObject(canvas, GetStockObject(NULL_BRUSH));
-    RoundRect(canvas, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
-    SelectObject(canvas, ob);
-    SelectObject(canvas, op);
-    DeleteObject(pen);
+    MicpeDrawPopupSurface(canvas, rc, radius);
 
     int iconSz = MICPE_TRAY_ICON;
     for (size_t i = 0; i < _keys.size(); ++i) {

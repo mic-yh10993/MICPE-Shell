@@ -3,6 +3,7 @@
 // of the folder's pictures. Left/Right, Space, Backspace, PgUp/PgDn: previous / next; Home/End: first / last;
 // wheel: zoom; drag: pan; double click or F: fit <-> 100%; 1: 100%; R: rotate; Del: to the Recycle Bin; Esc: close.
 mod decode;
+use winrust_common::wide;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -48,7 +49,6 @@ struct App {
 }
 thread_local! { static APP: RefCell<App> = RefCell::new(App::default()) }
 
-fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 fn sc(v: i32) -> i32 { APP.with_borrow(|a| v * a.dpi.max(96) / 96) }
 
 fn bg_bgr() -> [u8; 3] {

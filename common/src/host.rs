@@ -1,5 +1,6 @@
 //! Single-process host dispatch for v0.3.0: components run as threads in the main exe, so
 //! cross-component launches post to the host window instead of spawning sibling exes.
+use crate::wide;
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicBool, Ordering::Relaxed},
@@ -53,10 +54,6 @@ pub fn set_hosted() {
 
 pub fn hosted() -> bool {
     HOSTED.load(Relaxed)
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 /// The host window, or null when this process is not hosting (or it is not up yet).

@@ -2,6 +2,7 @@
 //! fails with 0x80040900 otherwise, also with a shell window of our own registered). So with rust-explorer in place of Explorer:
 //! start Explorer for as long as Settings is open, then end it again, which keeps the RAM saving. Done on a background thread:
 //! it waits for processes, a hook or UI thread must not. Shared by Win+I (reshell) and the topbar's menus.
+use crate::wide as w;
 use crate::proc;
 use std::{os::windows::process::CommandExt, process::{Command, Stdio}, thread::sleep, time::Duration};
 use windows_sys::Win32::{
@@ -14,10 +15,6 @@ use windows_sys::Win32::{
 
 const SETTINGS: &str = "SystemSettings.exe";
 const ENROLL: &str = "CredentialEnrollmentManager.exe"; // the PIN / Windows Hello setup dialog
-
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 fn pid_of(h: HWND) -> u32 {
     let mut p = 0;

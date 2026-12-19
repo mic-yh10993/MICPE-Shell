@@ -1,4 +1,5 @@
 //! Тонкие обёртки над Win32: службы, приоритет/ядра/suspend, запуск от администратора, системный диспетчер задач.
+use winrust_common::wide;
 use std::{collections::HashMap, ptr::null_mut};
 use winapi::um::{
     errhandlingapi::GetLastError,
@@ -12,10 +13,6 @@ use winapi::um::{
     winnt::{HANDLE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, SERVICE_WIN32},
     winsvc::*,
 };
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
 
 unsafe fn from_wide(p: *const u16) -> String {
     if p.is_null() {

@@ -1,10 +1,7 @@
 //! The wallpaper as the BMP the rust-explorer desktop paints (%LOCALAPPDATA%\rs-shell\wallpaper.bmp). rs-shell makes it at
 //! sign-in; the desktop makes it again when the wallpaper changes while it runs (#188).
+use crate::wide;
 use std::{path::{Path, PathBuf}, ptr, time::SystemTime};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 /// GDI+ decodes any format it knows and saves a BMP (what the desktop paints without explorer's transcoder).
 fn to_bmp(src: &str, dst: &Path) {

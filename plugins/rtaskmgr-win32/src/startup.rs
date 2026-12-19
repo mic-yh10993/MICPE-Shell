@@ -1,5 +1,6 @@
 //! Автозагрузка: ключи Run в реестре и папки Startup; включение/выключение через StartupApproved
 //! (так же, как это делает штатный диспетчер задач).
+use winrust_common::wide as w;
 use std::{fs, path::PathBuf, ptr::null_mut};
 use winapi::shared::minwindef::HKEY;
 use winapi::um::{
@@ -59,10 +60,6 @@ impl Item {
     pub fn key(&self) -> String {
         format!("{}|{}", self.source, self.name)
     }
-}
-
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 fn root(hklm: bool) -> HKEY {
