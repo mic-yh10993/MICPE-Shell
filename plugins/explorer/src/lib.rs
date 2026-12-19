@@ -16,8 +16,8 @@ pub mod chrome;
 pub mod commands;
 pub mod menu;
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStrExt;
+pub use winrust_common::wide;
+use winrust_common::style::mix;
 use std::ptr::null_mut;
 
 use windows::Win32::Foundation::HWND as WHWND;
@@ -37,9 +37,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 // ---------------------------------------------------------------------------
 // small helpers
 // ---------------------------------------------------------------------------
-pub fn wide(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(std::iter::once(0)).collect()
-}
 
 /// Crash evidence (v0.7.6): panics and guarded context-menu
 /// failures land in %TEMP%\micpe-crash.log with the fault site, so
@@ -196,14 +193,6 @@ pub struct Theme {
     pub sel_bg: u32,
     pub accent: u32,
     pub glyph: u32,
-}
-
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let ch = |s: u32| {
-        let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
-        (x + (y - x) * t) as u32
-    };
-    ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
 pub fn load_theme() -> Theme {

@@ -14,6 +14,7 @@
 //! where an icon came from (registry / system / built-in / glyph) for CI evidence; each
 //! resolution is also logged once to %TEMP%\micpe-open.log. MICPE_ICON_FORCE_FALLBACK=1 forces
 //! the built-in fallback everywhere (CI evidence switch).
+use crate::wide;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use windows_sys::Win32::{
@@ -83,10 +84,6 @@ fn cached_with_source(key: String, make: impl FnOnce() -> (isize, IconSource, St
         c.insert(key, src);
     });
     (v, src)
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 fn cached(key: String, make: impl FnOnce() -> isize) -> isize {

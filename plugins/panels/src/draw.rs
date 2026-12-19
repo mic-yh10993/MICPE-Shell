@@ -2,6 +2,8 @@
 //! Drawing helpers for the panels, adapted from plugins/topbar (MIT OR Apache-2.0):
 //! GDI+ anti-aliased rounded fills, single-line text, slider tracks and the Wi-Fi arcs.
 #![allow(unsafe_op_in_unsafe_fn)]
+pub use winrust_common::wide;
+pub use winrust_common::style::mix;
 use std::ptr::null_mut;
 use winrust_common::dynapi::gdip::{
     FillModeAlternate, GdipAddPathArc, GdipClosePathFigure, GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen,
@@ -10,18 +12,6 @@ use winrust_common::dynapi::gdip::{
 };
 use winrust_common::style::{card, pal, rgb, style};
 use windows_sys::Win32::{Foundation::{RECT, SIZE}, Graphics::Gdi::*};
-
-pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
-pub fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let ch = |s: u32| {
-        let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
-        (x + (y - x) * t) as u32
-    };
-    ch(0) | ch(8) << 8 | ch(16) << 16
-}
 
 pub fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }

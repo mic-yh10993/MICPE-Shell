@@ -44,6 +44,7 @@
 #include <precomp.h>
 #include "win11startmenu.h"
 #include "win11menu.h"
+#include "draw.h"
 #include "micpe_components.h"
 #include "power_mask.h"
 #include "../resource.h"
@@ -159,14 +160,6 @@ struct SmTheme {
     bool transparency;
 };
 
-COLORREF Blend(COLORREF a, COLORREF b, int pctB)
-{
-    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pctB / 100;
-    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pctB / 100;
-    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pctB / 100;
-    return RGB(r, g, bl);
-}
-
 SmTheme LoadTheme()
 {
     SmTheme t;
@@ -180,14 +173,14 @@ SmTheme LoadTheme()
     COLORREF barText = TASKBAR_TEXTCOLOR();
     // The menu surface sits one step away from the taskbar colour so the
     // two read as separate layers in both modes.
-    t.bg = Blend(barBg, barText, t.dark ? 4 : 0);
+    t.bg = MicpeBlendColor(barBg, barText, t.dark ? 4 : 0);
     t.text = barText;
-    t.footerBg = Blend(t.bg, barText, 6);
-    t.border = Blend(t.bg, barText, 14);
-    t.hover = Blend(t.bg, t.accent, 14);
-    t.pressed = Blend(t.bg, t.accent, 24);
-    t.textDim = Blend(barText, t.bg, 45);
-    t.searchBg = Blend(t.bg, barText, t.dark ? 10 : 4);
+    t.footerBg = MicpeBlendColor(t.bg, barText, 6);
+    t.border = MicpeBlendColor(t.bg, barText, 14);
+    t.hover = MicpeBlendColor(t.bg, t.accent, 14);
+    t.pressed = MicpeBlendColor(t.bg, t.accent, 24);
+    t.textDim = MicpeBlendColor(barText, t.bg, 45);
+    t.searchBg = MicpeBlendColor(t.bg, barText, t.dark ? 10 : 4);
     // Foreground for accent-filled surfaces: whichever of the theme
     // text/background pair contrasts the accent luminance.
     int lum = (GetRValue(t.accent) * 299 + GetGValue(t.accent) * 587 +
@@ -1402,16 +1395,13 @@ void DrawSearchGlyph(HDC dc, RECT r, COLORREF color)
     int d = (r.bottom - r.top) * 3 / 5;
     int cx = r.left + (r.right - r.left) / 2 - d / 6;
     int cy = r.top + (r.bottom - r.top) / 2 - d / 6;
-    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Ellipse(dc, cx - d / 2, cy - d / 2, cx + d / 2, cy + d / 2);
+    int pw = max(2, SX(2));
+    // the ring's stroke is centred on the circle of diameter d
+    int ro = d / 2 + pw / 2;
+    RECT ring = {cx - ro, cy - ro, cx + ro, cy + ro};
+    MicpeStrokeRoundRectAA(dc, ring, ro, color, pw);
     int x1 = cx + d / 3, y1 = cy + d / 3;
-    MoveToEx(dc, x1, y1, NULL);
-    LineTo(dc, x1 + d / 3, y1 + d / 3);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+    MicpeDrawLineAA(dc, (float)x1, (float)y1, (float)(x1 + d / 3), (float)(y1 + d / 3), (float)pw, color);
 }
 
 // v0.7.4: the power glyph is the Fluent Power mask (power_mask.h,
@@ -1543,48 +1533,25 @@ void DrawBackGlyph(HDC dc, RECT r, COLORREF color)
     int cx = r.left + (r.right - r.left) / 2;
     int cy = r.top + (r.bottom - r.top) / 2;
     int arm = (r.bottom - r.top) / 5;
-    HPEN pen = CreatePen(PS_SOLID, max(2, SX(2)), color);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    MoveToEx(dc, cx + arm, cy - arm, NULL);
-    LineTo(dc, cx - arm, cy);
-    LineTo(dc, cx + arm, cy + arm);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+    float pw = (float)max(2, SX(2));
+    MicpeDrawLineAA(dc, (float)(cx + arm), (float)(cy - arm), (float)(cx - arm), (float)cy, pw, color);
+    MicpeDrawLineAA(dc, (float)(cx - arm), (float)cy, (float)(cx + arm), (float)(cy + arm), pw, color);
 }
 
 void DrawAvatar(HDC dc, RECT r, const SmTheme &t)
 {
-    HBRUSH brush = CreateSolidBrush(t.accent);
-    HPEN pen = CreatePen(PS_SOLID, 1, t.accent);
-    HGDIOBJ oldBrush = SelectObject(dc, brush);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    Ellipse(dc, r.left, r.top, r.right, r.bottom);
-    int cx = r.left + (r.right - r.left) / 2;
-    int cy = r.top + (r.bottom - r.top) / 2;
-    int headR = (r.right - r.left) / 6;
-    HBRUSH white = CreateSolidBrush(t.onAccent);
-    SelectObject(dc, white);
-    Ellipse(dc, cx - headR, cy - headR * 2, cx + headR, cy);
-    Pie(dc, cx - headR * 2, cy, cx + headR * 2, cy + headR * 4,
-        cx + headR * 2, cy + headR * 2, cx - headR * 2, cy + headR * 2);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(white);
-    DeleteObject(brush);
-    DeleteObject(pen);
+    MicpeDrawAvatarAA(dc, r, t.accent, t.onAccent);
 }
 
 void FillRoundRect(HDC dc, RECT r, int radius, COLORREF color)
 {
-    HBRUSH brush = CreateSolidBrush(color);
-    HPEN pen = CreatePen(PS_SOLID, 1, color);
-    HGDIOBJ oldBrush = SelectObject(dc, brush);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(brush);
-    DeleteObject(pen);
+    MicpeFillRoundRectAA(dc, r, radius, color);
+}
+
+// 1-device-pixel (DPI scaled, at least 1) anti-aliased outline.
+void StrokeRoundRect(HDC dc, RECT r, int radius, COLORREF color)
+{
+    MicpeStrokeRoundRectAA(dc, r, radius, color, max(1, SX(1)));
 }
 
 void DrawScrollbar(HDC dc, const SmState *s, RECT view, int contentH, int scroll)
@@ -1597,7 +1564,7 @@ void DrawScrollbar(HDC dc, const SmState *s, RECT view, int contentH, int scroll
     int maxScroll = contentH - viewH;
     int thumbY = view.top + (viewH - thumbH) * scroll / max(1, maxScroll);
     RECT thumb = {trackX, thumbY, trackX + SX(SM_SCROLL_W), thumbY + thumbH};
-    FillRoundRect(dc, thumb, SX(SM_SCROLL_W) / 2, Blend(s->theme.bg, s->theme.text, 35));
+    FillRoundRect(dc, thumb, SX(SM_SCROLL_W) / 2, MicpeBlendColor(s->theme.bg, s->theme.text, 35));
 }
 
 
@@ -1650,13 +1617,7 @@ void DrawHome(HDC dc, SmState *s)
         // title row
         if (s->dragging && s->dropSec == (int)sec && s->dropOnTitle) {
             FillRoundRect(dc, title, SX(6), t.pressed);
-            HPEN dropPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-            HGDIOBJ op = SelectObject(dc, dropPen);
-            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            RoundRect(dc, title.left, title.top, title.right, title.bottom, SX(12), SY(12));
-            SelectObject(dc, ob);
-            SelectObject(dc, op);
-            DeleteObject(dropPen);
+            StrokeRoundRect(dc, title, SX(6), t.accent);
         } else if (s->hoverTitleSec == (int)sec && !editing) {
             FillRoundRect(dc, title, SX(6), t.hover);
         }
@@ -1665,13 +1626,7 @@ void DrawHome(HDC dc, SmState *s)
             RECT input = {title.left, title.top + SY(2),
                           title.right - SX(4), title.bottom - SY(2)};
             FillRoundRect(dc, input, SX(6), t.searchBg);
-            HPEN focusPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-            HGDIOBJ op = SelectObject(dc, focusPen);
-            HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-            RoundRect(dc, input.left, input.top, input.right, input.bottom, SX(12), SY(12));
-            SelectObject(dc, ob);
-            SelectObject(dc, op);
-            DeleteObject(focusPen);
+            StrokeRoundRect(dc, input, SX(6), t.accent);
         } else {
             // v0.7.5: no rename pencil button on the title row;
             // rename runs from the title click, F2 or the title
@@ -1687,15 +1642,9 @@ void DrawHome(HDC dc, SmState *s)
         if (count <= 0) {
             RECT hint = SectionHintRect(s, (int)sec);
             bool dropHere = s->dragging && s->dropSec == (int)sec;
-            FillRoundRect(dc, hint, SX(8), dropHere ? t.pressed : Blend(t.bg, t.text, 4));
+            FillRoundRect(dc, hint, SX(8), dropHere ? t.pressed : MicpeBlendColor(t.bg, t.text, 4));
             if (dropHere) {
-                HPEN dropPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-                HGDIOBJ op = SelectObject(dc, dropPen);
-                HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-                RoundRect(dc, hint.left, hint.top, hint.right, hint.bottom, SX(16), SY(16));
-                SelectObject(dc, ob);
-                SelectObject(dc, op);
-                DeleteObject(dropPen);
+                StrokeRoundRect(dc, hint, SX(8), t.accent);
             }
             SelectObject(dc, s->fontSmall);
             SetTextColor(dc, t.textDim);
@@ -1758,13 +1707,7 @@ void DrawHome(HDC dc, SmState *s)
         RECT ghost = {s->dragPt.x - cellW / 2, s->dragPt.y - cellH / 2,
                       s->dragPt.x + cellW / 2, s->dragPt.y + cellH / 2};
         FillRoundRect(dc, ghost, SX(8), t.hover);
-        HPEN ghostPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-        HGDIOBJ op = SelectObject(dc, ghostPen);
-        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, ghost.left, ghost.top, ghost.right, ghost.bottom, SX(16), SY(16));
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(ghostPen);
+        StrokeRoundRect(dc, ghost, SX(8), t.accent);
         int iconSize = SX(SM_PIN_ICON);
         int ix = ghost.left + (cellW - iconSize) / 2;
         int iy = ghost.top + SY(8);
@@ -1928,26 +1871,14 @@ void PaintWindow(HDC dc, SmState *s)
     FillRect(dc, &full, brush);
     DeleteObject(brush);
     // border ring
-    HPEN pen = CreatePen(PS_SOLID, 1, t.border);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    RoundRect(dc, 0, 0, s->winW, s->winH, SX(t.radius) * 2, SY(t.radius) * 2);
-    SelectObject(dc, oldBrush);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
+    MicpeStrokeRoundRectAA(dc, full, SX(t.radius), t.border, 1);
     // search box surface (the EDIT child paints its own text inside)
     RECT search = SearchRect(s);
     FillRoundRect(dc, search, SX(6), t.searchBg);
     RECT glyph = {search.left + SX(4), search.top, search.left + SX(32), search.bottom};
     DrawSearchGlyph(dc, glyph, t.textDim);
     if (s->section == SEC_SEARCH) {
-        HPEN focusPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-        HGDIOBJ op = SelectObject(dc, focusPen);
-        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, search.left, search.top, search.right, search.bottom, SX(12), SY(12));
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(focusPen);
+        StrokeRoundRect(dc, search, SX(6), t.accent);
     }
 
     if (s->page == PAGE_HOME)
@@ -1964,13 +1895,7 @@ void PaintWindow(HDC dc, SmState *s)
         RECT ghost = {s->dragPt.x - SX(90), s->dragPt.y - SY(18),
                       s->dragPt.x + SX(90), s->dragPt.y + SY(18)};
         FillRoundRect(dc, ghost, SX(8), t.hover);
-        HPEN ghostPen = CreatePen(PS_SOLID, max(1, SX(1)), t.accent);
-        HGDIOBJ op = SelectObject(dc, ghostPen);
-        HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
-        RoundRect(dc, ghost.left, ghost.top, ghost.right, ghost.bottom, SX(16), SY(16));
-        SelectObject(dc, ob);
-        SelectObject(dc, op);
-        DeleteObject(ghostPen);
+        StrokeRoundRect(dc, ghost, SX(8), t.accent);
         int iconSize = SX(SM_ALL_ICON);
         if (e.icon24)
             DrawIconEx(dc, ghost.left + SX(8), ghost.top + (SY(36) - iconSize) / 2,
@@ -3029,6 +2954,7 @@ HFONT MakeFont(int pxHeight, int weight)
     lf.lfHeight = -pxHeight;
     lf.lfWeight = weight;
     lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY; // smooth text even where the PE image has font smoothing off
     _tcscpy(lf.lfFaceName, TEXT("Segoe UI Variable Text"));
     HFONT font = CreateFontIndirect(&lf);
     if (!font) {

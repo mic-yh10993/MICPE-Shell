@@ -1,4 +1,5 @@
 //! Сведения об «железе» для страниц «Память», «Диск» и GPU: таблица SMBIOS, запросы к диску, NVML (температура NVIDIA), реестр видеоадаптера.
+use winrust_common::wide;
 use std::ptr::null_mut;
 use winapi::um::{
     fileapi::{CreateFileW, GetDiskFreeSpaceExW, OPEN_EXISTING},
@@ -7,10 +8,6 @@ use winapi::um::{
     libloaderapi::{GetProcAddress, LoadLibraryW},
     winnt::{FILE_SHARE_READ, FILE_SHARE_WRITE},
 };
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
 
 // ======================= память: SMBIOS =======================
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -289,13 +286,6 @@ pub struct Nvml {
     get_temp: unsafe extern "C" fn(usize, u32, *mut u32) -> i32,
 }
 
-#[repr(C)]
-struct NvmlMemory {
-    total: u64,
-    free: u64,
-    used: u64,
-}
-
 impl Nvml {
     pub fn new() -> Option<Nvml> {
         unsafe {
@@ -329,11 +319,6 @@ impl Nvml {
         let mut t = 0u32;
         (unsafe { (self.get_temp)(self.device, 0 /*NVML_TEMPERATURE_GPU*/, &mut t) } == 0).then_some(t)
     }
-}
-
-#[allow(dead_code)]
-fn _size_check() -> usize {
-    std::mem::size_of::<NvmlMemory>()
 }
 
 #[cfg(test)]

@@ -10,15 +10,15 @@ use std::process::Command;
 
 /// Archive extensions 7-Zip opens for us. Kept for parity with the explorer helper this was
 /// adapted from; the verbs accept any file 7-Zip/ImDisk can open, so these only feed tests.
-#[allow(dead_code)]
+#[cfg(test)]
 pub const ARCHIVE_EXTS: [&str; 12] = ["zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "xz", "cab", "wim", "zst", "lz4"];
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn is_archive(p: &Path) -> bool {
     p.extension().is_some_and(|e| ARCHIVE_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn is_iso(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso") || e.eq_ignore_ascii_case("img"))
 }

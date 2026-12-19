@@ -12,12 +12,9 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 mod tools;
 
+use winrust_common::wide;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MessageBoxW};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 fn say(text: &str, warn: bool) {
     unsafe {

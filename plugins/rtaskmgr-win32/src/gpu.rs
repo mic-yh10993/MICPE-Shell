@@ -1,12 +1,9 @@
 //! Видеоадаптеры независимо от производителя: список через DXGI, температура через D3DKMT (так же, как у диспетчера Windows),
 //! версия DirectX через D3D12 и физическое расположение через SetupAPI.
+use winrust_common::wide;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use winapi::um::libloaderapi::{GetProcAddress, LoadLibraryW};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Adapter {

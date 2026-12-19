@@ -1,4 +1,5 @@
 //! Иконки, описание и издатель исполняемых файлов. Всё читается в фоновом потоке и кэшируется.
+use winrust_common::wide;
 use std::{
     collections::HashMap,
     ptr::{null, null_mut},
@@ -19,10 +20,6 @@ pub struct ResCache {
     /// Поднимается, когда в кэше появились новые данные — интерфейсу пора перерисоваться.
     /// Стандартный значок приложения (для процессов без своего значка).
     pub generic_icon: isize,
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
 }
 
 unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {

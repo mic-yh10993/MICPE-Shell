@@ -453,25 +453,13 @@ int TaskBar::Notify(int id, NMHDR *pnmh)
                 // would paint a pale-blue checked button in dark mode.
                 HDC hdc = lptbcd->nmcd.hdc;
                 RECT rc = lptbcd->nmcd.rc;
-                auto blend = [](COLORREF a, COLORREF b, int pct) {
-                    int r = GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pct / 100;
-                    int g = GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pct / 100;
-                    int bl = GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pct / 100;
-                    return RGB(r, g, bl);
-                };
                 COLORREF face = TASKBAR_BKCOLOR();
                 if (lptbcd->nmcd.uItemState & CDIS_CHECKED)
-                    face = blend(face, THEME_ACCENT(), 22);
+                    face = MicpeBlendColor(face, THEME_ACCENT(), 22);
                 else if (lptbcd->nmcd.uItemState & CDIS_HOT)
-                    face = blend(face, TASKBAR_TEXTCOLOR(), 10);
-                HBRUSH br = CreateSolidBrush(face);
-                HPEN nullPen = (HPEN)GetStockObject(NULL_PEN);
-                HGDIOBJ op = SelectObject(hdc, nullPen);
-                HGDIOBJ ob = SelectObject(hdc, br);
-                RoundRect(hdc, rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2, 8, 8);
-                SelectObject(hdc, ob);
-                SelectObject(hdc, op);
-                DeleteObject(br);
+                    face = MicpeBlendColor(face, TASKBAR_TEXTCOLOR(), 10);
+                RECT faceRc = {rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2};
+                MicpeFillRoundRectAA(hdc, faceRc, 4, face);
                 TBBUTTONINFO bi;
                 memset(&bi, 0, sizeof(bi));
                 bi.cbSize = sizeof(bi);
@@ -513,9 +501,7 @@ int TaskBar::Notify(int id, NMHDR *pnmh)
                     rc.left += 8;
                     rc.right -= 8;
                     if (rc.right > rc.left) {
-                        HBRUSH br = CreateSolidBrush(THEME_ACCENT());
-                        FillRect(lptbcd->nmcd.hdc, &rc, br);
-                        DeleteObject(br);
+                        MicpeFillRoundRectAA(lptbcd->nmcd.hdc, rc, (rc.bottom - rc.top) / 2, THEME_ACCENT());
                     }
                 }
                 return CDRF_DODEFAULT;
@@ -1824,9 +1810,7 @@ void TaskBar::PaintWin11()
             under.right = under.left + uw;
             under.bottom = r.bottom;
             under.top = under.bottom - DPI_SY(3);
-            HBRUSH ab = CreateSolidBrush(THEME_ACCENT());
-            FillRect(canvas, &under, ab);
-            DeleteObject(ab);
+            MicpeFillRoundRectAA(canvas, under, (under.bottom - under.top) / 2, THEME_ACCENT());
         } else if (!g.windows.empty()) {
             int uw = DPI_SX(8);
             RECT mark;
@@ -1834,9 +1818,8 @@ void TaskBar::PaintWin11()
             mark.right = mark.left + uw;
             mark.bottom = r.bottom;
             mark.top = mark.bottom - DPI_SY(3);
-            HBRUSH mb = CreateSolidBrush(MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 45));
-            FillRect(canvas, &mark, mb);
-            DeleteObject(mb);
+            MicpeFillRoundRectAA(canvas, mark, (mark.bottom - mark.top) / 2,
+                                 MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 45));
         }
     }
 }
@@ -2083,20 +2066,9 @@ void Win11GroupPopup::Paint()
     BufferedPaintCanvas canvas(_hwnd);
     ClientRect rc(_hwnd);
 
-    COLORREF bg = MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 4);
-    HBRUSH bb = CreateSolidBrush(bg);
-    FillRect(canvas, &rc, bb);
-    DeleteObject(bb);
-
-    HPEN pen = CreatePen(PS_SOLID, 1, MicpeBlendColor(TASKBAR_BKCOLOR(), TASKBAR_TEXTCOLOR(), 18));
-    HGDIOBJ op = SelectObject(canvas, pen);
-    HGDIOBJ ob = SelectObject(canvas, GetStockObject(NULL_BRUSH));
     int radius = DPI_SX(THEME_RADIUS());
     if (radius < 2) radius = 2;
-    RoundRect(canvas, rc.left, rc.top, rc.right, rc.bottom, radius * 2, radius * 2);
-    SelectObject(canvas, ob);
-    SelectObject(canvas, op);
-    DeleteObject(pen);
+    MicpeDrawPopupSurface(canvas, rc, radius);
 
     FontSelection font(canvas, GetStockFont(DEFAULT_GUI_FONT));
     BkMode bkmode(canvas, TRANSPARENT);
@@ -2115,9 +2087,7 @@ void Win11GroupPopup::Paint()
         if (_items[i].hwnd == fg) {
             RECT bar;
             SetRect(&bar, r.left, r.top + DPI_SY(8), r.left + DPI_SX(3), r.bottom - DPI_SY(8));
-            HBRUSH ab = CreateSolidBrush(THEME_ACCENT());
-            FillRect(canvas, &bar, ab);
-            DeleteObject(ab);
+            MicpeFillRoundRectAA(canvas, bar, (bar.right - bar.left) / 2, THEME_ACCENT());
         }
         int ix = r.left + DPI_SX(10);
         int iy = r.top + (r.bottom - r.top - iconSz) / 2;

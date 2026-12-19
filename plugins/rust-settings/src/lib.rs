@@ -24,6 +24,7 @@ mod net;
 mod power;
 mod sys;
 mod wifi;
+use winrust_common::style::mix;
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
@@ -949,12 +950,6 @@ fn pages() -> Vec<Page> {
             ],
         },
     ]
-}
-
-/// `a` -> `b` by `t` (0..1), per channel.
-fn mix(a: u32, b: u32, t: f32) -> u32 {
-    let ch = |s: u32| ((a >> s & 255) as f32 * (1.0 - t) + (b >> s & 255) as f32 * t) as u32;
-    ch(0) | ch(8) << 8 | ch(16) << 16
 }
 
 /// The colours of the shared WinRust style (the topbar gear menu picks it), derived once per paint: quiet surfaces a few

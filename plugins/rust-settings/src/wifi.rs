@@ -4,6 +4,7 @@
 //! Every Wi-Fi adapter is used (a network is listed once, with the adapter that sees it best). 802.1X networks (WPA/WPA2-Enterprise,
 //! PEAP with MSCHAPv2: user name and password) get a profile with the credentials stored for the user.
 // shortcut: PEAP-MSCHAPv2 only; EAP-TLS (certificates) is not offered. The server certificate is checked against the trusted roots.
+use winrust_common::wide;
 use std::ptr::{null, null_mut};
 use windows_sys::{
     Win32::{Foundation::*, NetworkManagement::WiFi::*, UI::WindowsAndMessaging::PostMessageW},
@@ -124,10 +125,6 @@ fn open_all() -> Option<(Client, Vec<GUID>)> {
 
 fn utf16(s: &[u16]) -> String {
     String::from_utf16_lossy(&s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())])
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
 }
 
 /// One entry per SSID: Windows lists a saved network twice (with and without its profile), so the entries are merged

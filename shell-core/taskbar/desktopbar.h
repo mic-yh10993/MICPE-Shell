@@ -27,6 +27,8 @@
 //
 
 
+#include "../micpe/draw.h"   // MicpeBlendColor + anti-aliased round-rect helpers
+
 #define CLASSNAME_EXPLORERBAR   TEXT("Shell_TrayWnd")
 #define TITLE_EXPLORERBAR       TEXT("")    // use an empty window title, so windows taskmanager does not show the window in its application list
 
@@ -69,13 +71,16 @@
 bool MicpeTaskbarWin11();          // JS_TASKBAR.style == "win11"
 bool MicpeTaskbarCenter();         // JS_TASKBAR.alignment == "center"
 bool MicpeTaskbarShowLabels();     // JS_TASKBAR.show_labels (default false: merged, icon only)
-COLORREF MicpeBlendColor(COLORREF a, COLORREF b, int pctB);
 COLORREF MicpeTaskbarHoverColor();
 COLORREF MicpeTaskbarPressedColor();
 void MicpeTaskbarLog(LPCTSTR fmt, ...);   // OutputDebugString + %TEMP%\micpe-open.log
 int MicpeTaskbarBtnSize();         // 40 at 96 dpi, DPI scaled
 int MicpeTaskbarBtnGap();          // 4 at 96 dpi, DPI scaled
 void MicpeDrawRoundFill(HDC hdc, const RECT &rc, COLORREF color, int radius);
+// Shared surface of the small taskbar popups (task group list, tray
+// overflow): flat fill one step off the taskbar colour plus an
+// anti-aliased hairline border.
+void MicpeDrawPopupSurface(HDC hdc, const RECT &rc, int radius);
 
 // hotkeys
 #define IDHK_EXPLORER 0

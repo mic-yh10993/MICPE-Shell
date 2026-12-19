@@ -1,10 +1,7 @@
 //! Registry reads/writes through documented Win32 calls only (no reg.exe, no shell, no strings run as commands).
+pub use winrust_common::wide;
 use std::ptr::null_mut;
 use windows_sys::Win32::{Foundation::*, System::Registry::*, UI::WindowsAndMessaging::*};
-
-pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 pub fn dword(root: HKEY, key: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);

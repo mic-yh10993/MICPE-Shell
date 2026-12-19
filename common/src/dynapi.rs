@@ -4,13 +4,10 @@
 //! returns an error code when its DLL or entry point is missing, so callers keep their existing
 //! failure paths (plain GDI shapes, no DWM material, no Wi-Fi state) and the core UI still starts.
 
+use crate::wide;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
 
 unsafe fn sym<T>(module: *mut c_void, name: &[u8]) -> Option<T> {
     let p = GetProcAddress(module as _, name.as_ptr())?;

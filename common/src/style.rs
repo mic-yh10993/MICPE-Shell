@@ -766,16 +766,6 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
     }
 }
 
-/// 0..1 from a lattice point (stable between paints).
-#[allow(dead_code)]
-fn hash(i: i32, j: i32, salt: u32) -> f32 {
-    let mut x = (i as u32).wrapping_mul(0x9E37_79B1) ^ (j as u32).wrapping_mul(0x85EB_CA77) ^ salt.wrapping_mul(0xC2B2_AE3D);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2C1B_3C6D);
-    x ^= x >> 12;
-    (x & 0xFFFF) as f32 / 65535.0
-}
-
 fn font_file(name: &str) -> bool {
     std::env::var_os("WINDIR").is_some_and(|w| PathBuf::from(w).join("Fonts").join(name).is_file())
 }
@@ -844,10 +834,10 @@ mod tests {
     }
 
     #[test]
-    fn hash_is_stable_and_in_range() {
-        assert_eq!(hash(3, 4, 1), hash(3, 4, 1));
-        assert!((0..50).all(|i| (0.0..=1.0).contains(&hash(i, -i, 2))));
+    fn mix_blends_per_channel_and_clamps() {
         assert_eq!(mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5), rgb(100, 50, 25));
+        assert_eq!(mix(rgb(10, 20, 30), rgb(200, 100, 50), 0.0), rgb(10, 20, 30));
+        assert_eq!(mix(rgb(10, 20, 30), rgb(200, 100, 50), 7.0), rgb(200, 100, 50)); // t is clamped, no channel carry
     }
 
     #[test]
@@ -1039,7 +1029,7 @@ pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
 /// present this stays out of the way and DWM draws the real Win11 caption.
 /// `MICPE_FORCE_CUSTOM_CAPTION=1` forces the fallback (CI uses it to prove the no-DWM look).
 pub mod caption {
-    use super::{pal, ui_face};
+    use super::{mix, pal, ui_face};
     use std::cell::Cell;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -1073,14 +1063,6 @@ pub mod caption {
         }
     }
     fn sc(v: i32) -> i32 { (v as f32 * scale()).round() as i32 }
-
-    fn mix(a: u32, b: u32, t: f32) -> u32 {
-        let ch = |s: u32| {
-            let (x, y) = (((a >> s) & 255) as f32, ((b >> s) & 255) as f32);
-            (x + (y - x) * t) as u32
-        };
-        ch(0) | ch(8) << 8 | ch(16) << 16
-    }
 
     /// Caption height in window coordinates (frame + caption), and the three button rects.
     fn geom(hwnd: HWND) -> Option<(RECT, [RECT; 3])> {

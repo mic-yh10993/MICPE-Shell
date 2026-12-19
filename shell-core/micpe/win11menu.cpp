@@ -4,6 +4,7 @@
 #include <precomp.h>
 #include "win11menu.h"
 #include "fluent_masks.h"
+#include "draw.h"
 #include "../jconfig/jcfg.h"
 #pragma comment(lib, "msimg32.lib")
 #include <vector>
@@ -713,13 +714,7 @@ void Paint(HWND hwnd, MenuState *s) {
     DeleteObject(bg);
     int radius = THEME_RADIUS();
     if (radius < 4) radius = 4;
-    HPEN pen = CreatePen(PS_SOLID, 1, s->border);
-    HGDIOBJ op = SelectObject(mem, pen);
-    HGDIOBJ nb = SelectObject(mem, GetStockObject(NULL_BRUSH));
-    RoundRect(mem, rc.left, rc.top, rc.right - 1, rc.bottom - 1, Sc(radius * 2), Sc(radius * 2));
-    SelectObject(mem, nb);
-    SelectObject(mem, op);
-    DeleteObject(pen);
+    MicpeStrokeRoundRectAA(mem, rc, Sc(radius), s->border, 1);
     SetBkMode(mem, TRANSPARENT);
     for (int i = 0; i < (int)s->items.size(); ++i) {
         MenuItem &it = s->items[i];
@@ -736,13 +731,7 @@ void Paint(HWND hwnd, MenuState *s) {
         }
         if (i == s->hover && !it.disabled) {
             RECT hr = { Sc(4), r.top + 1, rc.right - Sc(4), r.bottom - 1 };
-            HBRUSH hb = CreateSolidBrush(s->hoverBg);
-            HGDIOBJ np = SelectObject(mem, GetStockObject(NULL_PEN));
-            HGDIOBJ obb = SelectObject(mem, hb);
-            RoundRect(mem, hr.left, hr.top, hr.right, hr.bottom, Sc(8), Sc(8));
-            SelectObject(mem, obb);
-            SelectObject(mem, np);
-            DeleteObject(hb);
+            MicpeFillRoundRectAA(mem, hr, Sc(4), s->hoverBg);
         }
         COLORREF fg = it.disabled ? s->textDim : s->text;
         RECT ir = { Sc(11), r.top + (r.bottom - r.top - Sc(16)) / 2, Sc(11) + Sc(16), r.top + (r.bottom - r.top - Sc(16)) / 2 + Sc(16) };
@@ -1177,6 +1166,7 @@ UINT MicpeTrackWin11Menu(HMENU hmenu, int x, int y, HWND owner,
     NONCLIENTMETRICS ncm = { 0 };
     ncm.cbSize = sizeof(ncm);
     SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+    ncm.lfMenuFont.lfQuality = CLEARTYPE_QUALITY; // smooth text even with font smoothing off (PE)
     root.font = CreateFontIndirect(&ncm.lfMenuFont);
     LOGFONT lf = ncm.lfMenuFont;
     lf.lfWeight = FW_SEMIBOLD;
