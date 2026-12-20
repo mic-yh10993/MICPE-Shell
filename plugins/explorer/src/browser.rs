@@ -759,6 +759,13 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
         if match_score(&name, &query_low) > 0 {
             return Ok(());
         }
+        // The display name hides extensions when the shell is set
+        // that way; wildcard queries ("*.txt") must still match,
+        // so the parsing name (real file name) gets a vote too.
+        let real = commands::parsing_name(folder, pidl);
+        if !real.is_empty() && real != name && match_score(&real, &query_low) > 0 {
+            return Ok(());
+        }
         // Folder test without GetAttributesOf (v0.7.8: synchronous
         // shell attribute queries on drive items can block on
         // volume probing): combine to an absolute PIDL and use

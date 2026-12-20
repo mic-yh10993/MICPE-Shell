@@ -190,6 +190,26 @@ pub fn display_name(folder: &IShellFolder, child: *const WITEMIDLIST) -> String 
     }
 }
 
+/// The parsing name of a child (the real file name with its
+/// extension, regardless of the hide-extensions display setting).
+/// Search matching uses it alongside the display name so wildcard
+/// queries like "*.txt" work when extensions are hidden.
+pub fn parsing_name(folder: &IShellFolder, child: *const WITEMIDLIST) -> String {
+    unsafe {
+        let mut sr: windows::Win32::UI::Shell::Common::STRRET = std::mem::zeroed();
+        let flags = windows::Win32::UI::Shell::SHGDN_FORPARSING | windows::Win32::UI::Shell::SHGDN_INFOLDER;
+        if folder.GetDisplayNameOf(child, flags, &mut sr).is_err() {
+            return String::new();
+        }
+        let mut buf = [0u16; 260];
+        if windows::Win32::UI::Shell::StrRetToBufW(&mut sr, Some(child), &mut buf).is_err() {
+            return String::new();
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&buf[..len])
+    }
+}
+
 pub fn invoke_verb(s: &mut State, verb: &str) {
     let Some(folder) = &s.folder else { return };
     let sel = selection_pidls(s);
