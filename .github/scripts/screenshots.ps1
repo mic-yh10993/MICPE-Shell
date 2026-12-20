@@ -2734,11 +2734,30 @@ public static class U32D {
   Start-Sleep -Milliseconds 500
   # txt opens in Notepad through the association chain (no ERROR_NO_TOKEN)
   Set-Content (Join-Path $testDir 'micpe-v078.txt') 'micpe v078 txt probe' -NoNewline
-  Start-Sleep -Milliseconds 800
+  Start-Sleep -Milliseconds 1500
   $tidx = [U32B]::LvFind($ewLv, 'micpe-v078')
   Assert ($tidx -ge 0) 'v078: txt probe file listed'
+  # The view refreshes on the shell-notify for the new file and
+  # rows can shift between LvFind and the click (run 286 opened
+  # the neighbouring item). Select, verify the selection text,
+  # and only then deliver the second click of the double-click.
+  $selOk = $false
+  for ($try = 0; $try -lt 5 -and -not $selOk; $try++) {
+    $tidx = [U32B]::LvFind($ewLv, 'micpe-v078')
+    if ($tidx -lt 0) { Start-Sleep -Milliseconds 600; continue }
+    $tc = [U32B]::LvItemCenter($ewLv, $tidx)
+    [U32]::ClickAt($tc[0], $tc[1])
+    Start-Sleep -Milliseconds 350
+    $sel = [int][U32B]::SendMessage($ewLv, 0x100C, [IntPtr](-1), [IntPtr]2)
+    if ($sel -ge 0) {
+      $selText = [U32B]::LvText($ewLv, $sel)
+      Log "v078 txt select try=$try idx=$tidx sel=$sel text='$selText'"
+      if ($selText.Contains('micpe-v078')) { $selOk = $true }
+    }
+  }
+  Assert $selOk 'v078: txt probe selected before open'
   $tc = [U32B]::LvItemCenter($ewLv, $tidx)
-  [U32]::ClickAt($tc[0], $tc[1]); Start-Sleep -Milliseconds 300
+  [U32]::ClickAt($tc[0], $tc[1]); Start-Sleep -Milliseconds 250
   [U32]::ClickAt($tc[0], $tc[1])
   try {
     $np = WaitWindow 'notepad for txt' 15 { [U32]::FindTitleContains('micpe-v078', 0) }
