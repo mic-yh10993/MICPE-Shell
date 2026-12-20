@@ -1828,11 +1828,23 @@ int TaskBar::LayoutWin11(int availWidth)
     }
 
     // v0.7.1: merged (icon-only) is the default Win11 form; titled
-    // buttons only when JS_TASKBAR.show_labels is on and they fit.
+    // buttons only when JS_TASKBAR.show_labels is on. v0.7.8:
+    // titled buttons compress to fit (Win11 behaviour) instead of
+    // an all-or-nothing fallback - full 148px when they fit,
+    // narrower down to a 96px floor, merged only below that.
     int needTitled = n * titledBtn + (n - 1) * gap;
     if (MicpeTaskbarShowLabels() && needTitled <= availWidth) {
         _showTitles = true;
         _btnWidth = titledBtn;
+    } else if (MicpeTaskbarShowLabels() && n > 0) {
+        int fit = (availWidth - (n - 1) * gap) / n;
+        if (fit >= DPI_SX(96)) {
+            _showTitles = true;
+            _btnWidth = fit;
+        } else {
+            _showTitles = false;
+            _btnWidth = iconBtn;
+        }
     } else {
         _showTitles = false;
         _btnWidth = iconBtn;
