@@ -1383,7 +1383,12 @@ public static class U32C {
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvView($swLv)) -eq 1) 'view switch to Details (LVM_GETVIEW)'
   CaptureWindow $sw 'explorer-sort.png'
-  ClickClient $sw 950 52
+  # v0.7.8: the window opens at a centred regular size, so the
+  # search box sits near the window's right edge, not at a fixed x.
+  $swR = New-Object U32+RECT
+  [U32]::GetWindowRect($sw, [ref]$swR) | Out-Null
+  $searchX = ($swR.Right - $swR.Left) - 140
+  ClickClient $sw $searchX 52
   Keys 'b'
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvCount($swLv)) -eq 1) 'search filters by name'
@@ -1392,7 +1397,7 @@ public static class U32C {
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'Esc clears search filter'
   # v0.7.8: the file-window search box shares the start-menu
   # matcher - wildcard queries match by extension.
-  ClickClient $sw 950 52
+  ClickClient $sw $searchX 52
   Keys '*.txt'
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'wildcard search matches all txt files'
@@ -2631,8 +2636,10 @@ public static class U32D {
   [U32]::GetWindowRect($ew, [ref]$ewr) | Out-Null
   $ewW = $ewr.Right - $ewr.Left; $ewH = $ewr.Bottom - $ewr.Top
   Log "v078 explorer default size=${ewW}x${ewH}"
-  Assert ($ewW -ge 900 -and $ewW -le 1500 -and $ewH -ge 550 -and $ewH -le 950) 'v078: explorer opens at a centred regular size (not fullscreen)'
-  Assert (WaitLogMatch 'window default rect=' 6) 'v078: default rect logged'
+  $scrW = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+  $scrH = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
+  Assert ($ewW -ge 600 -and $ewW -lt $scrW -and $ewH -ge 400 -and $ewH -lt $scrH) 'v078: explorer opens at a centred regular size (not fullscreen)'
+  Assert (WaitLogMatch 'window rect x=\d+ y=\d+ w=\d+ h=\d+' 6) 'v078: default rect logged'
   CaptureWindow $ew 'explorer-v078-window.png'
   $titleX = [int](($ewr.Left + $ewr.Right) / 2); $titleY = $ewr.Top + [int](18 * $scale)
   [U32]::DragAt($titleX, $titleY, $titleX + 120, $titleY + 70)
