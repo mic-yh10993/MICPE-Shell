@@ -2008,6 +2008,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return 0;
         }
+        if (0x0080..=0x00B0).contains(&msg) {
+            log(&format!("nc pre-match done msg=0x{msg:04X} wp={wp}"));
+        }
         match msg {
             // The client area is the whole window (our caption is
             // client-drawn); WM_NCCALCSIZE returning 0 keeps it so
@@ -2214,8 +2217,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             _ => {
-                if msg == 0x0201 || msg == 0x0202 || msg == 0x0113 {
-                    log(&format!("default arm hit msg=0x{msg:04X} WM_LBUTTONDOWN const=0x{:04X}", WM_LBUTTONDOWN));
+                if (0x0080..=0x00B0).contains(&msg) || msg == 0x0201 || msg == 0x0202 || msg == 0x0113 {
+                    log(&format!("default arm hit msg=0x{msg:04X} NCLBD=0x{:04X} NCLDBL=0x{:04X} MOUSEACT=0x{:04X}", WM_NCLBUTTONDOWN, WM_NCLBUTTONDBLCLK, WM_MOUSEACTIVATE));
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
