@@ -2838,8 +2838,19 @@ public static class U32D {
 
   # quick settings: status cluster opens panel, tiles render, slider drags
   [U32]::GetWindowRect($tray, [ref]$trayRect) | Out-Null
-  $clusterX = $trayRect.Right - [int](190 * $scale)
-  $clusterY = [int](($trayRect.Top + $trayRect.Bottom) / 2)
+  # Click the status cluster window itself (its position shifts
+  # with the notify-area width, so a fixed offset misses it).
+  $statusWin = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
+  if ($statusWin -ne [IntPtr]::Zero) {
+    $stR78 = New-Object U32+RECT
+    [U32]::GetWindowRect($statusWin, [ref]$stR78) | Out-Null
+    Log "v078 status cluster rect=$($stR78.Left),$($stR78.Top),$($stR78.Right),$($stR78.Bottom)"
+    $clusterX = [int](($stR78.Left + $stR78.Right) / 2)
+    $clusterY = [int](($stR78.Top + $stR78.Bottom) / 2)
+  } else {
+    $clusterX = $trayRect.Right - [int](150 * $scale)
+    $clusterY = [int](($trayRect.Top + $trayRect.Bottom) / 2)
+  }
   [U32]::ClickAt($clusterX, $clusterY)
   $qs = WaitWindow 'v078 quick settings' 12 { $pp = Get-Process MICPE-Panels -ErrorAction SilentlyContinue | Select-Object -First 1; if ($pp) { [U32]::FindMainWindow([uint32]$pp.Id) } else { [IntPtr]::Zero } }
   Assert ($qs -ne [IntPtr]::Zero) 'v078: status cluster opens quick settings'
