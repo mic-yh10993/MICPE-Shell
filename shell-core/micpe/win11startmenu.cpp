@@ -1475,9 +1475,10 @@ int MatchScore(LPCTSTR name, const String &queryLow)
 // --- lane 2: parallel file traversal -------------------------------------
 
 #define SM_FILESEARCH_CAP      200   // max file hits per query
-#define SM_FILESEARCH_DIRCAP   30000 // max directories visited per query
+#define SM_FILESEARCH_DIRCAP   12000 // max directories visited per query
 #define SM_FILESEARCH_MAXDEPTH 14
 #define SM_FILESEARCH_WORKERS  3
+#define SM_FILESEARCH_BUDGET_MS 8000 // publish partial results after this
 
 volatile LONG g_currentSearchGen = 0;
 
@@ -1489,10 +1490,13 @@ struct WalkState {
     LONG found;
     LONG dirsSeen;
     LONG gen;
+    DWORD startTick;
+    volatile LONG budgetHit;
     String queryLow;
     HWND hwnd;
     std::vector<SmFileHit> results;
-    WalkState() : active(0), workersLeft(0), found(0), dirsSeen(0), gen(0), hwnd(NULL)
+    WalkState() : active(0), workersLeft(0), found(0), dirsSeen(0), gen(0),
+                  startTick(0), budgetHit(0), hwnd(NULL)
     {
         InitializeCriticalSection(&cs);
     }
@@ -1502,6 +1506,22 @@ struct WalkState {
 bool WalkCancelled(const WalkState *w)
 {
     return InterlockedCompareExchange((volatile LONG *)&g_currentSearchGen, 0, 0) != w->gen;
+}
+
+// Time budget: once some hits exist and the budget elapsed, stop
+// walking and publish what we have (a full Windows tree can hold
+// the walk for minutes; search must answer, not churn). With no
+// hits yet the walk runs to its directory cap.
+bool WalkBudgetHit(WalkState *w)
+{
+    if (InterlockedCompareExchange(&w->budgetHit, 0, 0) != 0)
+        return true;
+    if (InterlockedCompareExchange(&w->found, 0, 0) > 0 &&
+        GetTickCount() - w->startTick > SM_FILESEARCH_BUDGET_MS) {
+        InterlockedExchange(&w->budgetHit, 1);
+        return true;
+    }
+    return false;
 }
 
 bool SkipDirName(LPCTSTR name)
@@ -1523,7 +1543,7 @@ void WalkProcessDir(WalkState *w, const String &dir, int depth)
     if (h == INVALID_HANDLE_VALUE)
         return;
     do {
-        if (WalkCancelled(w))
+        if (WalkCancelled(w) || WalkBudgetHit(w))
             break;
         if (_tcscmp(fd.cFileName, TEXT(".")) == 0 || _tcscmp(fd.cFileName, TEXT("..")) == 0)
             continue;
@@ -1565,7 +1585,7 @@ unsigned __stdcall WalkWorker(void *param)
 {
     WalkState *w = (WalkState *)param;
     for (;;) {
-        if (WalkCancelled(w))
+        if (WalkCancelled(w) || WalkBudgetHit(w))
             break;
         String dir;
         int depth = 0;
@@ -1618,6 +1638,7 @@ void StartFileSearch(SmState *s, LONG gen)
 {
     WalkState *w = new WalkState();
     w->gen = gen;
+    w->startTick = GetTickCount();
     w->queryLow = LowerStr(s->searchQuery.c_str());
     w->hwnd = s->hwnd;
     TCHAR roots[1024] = TEXT("");
