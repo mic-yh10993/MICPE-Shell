@@ -2641,8 +2641,15 @@ public static class U32D {
   [U32]::SetForegroundWindow($ew) | Out-Null
   Start-Sleep -Seconds 1
   $ewr = New-Object U32+RECT
-  [U32]::GetWindowRect($ew, [ref]$ewr) | Out-Null
-  $ewW = $ewr.Right - $ewr.Left; $ewH = $ewr.Bottom - $ewr.Top
+  $ewW = 0; $ewH = 0
+  # The title search can catch the window before its rect is
+  # real (run 291 measured 0x0); poll until the rect settles.
+  for ($t = 0; $t -lt 16 -and $ewW -le 0; $t++) {
+    if (-not [U32]::IsWindow($ew)) { $ew = [U32]::FindTitleContains('micpe-test', 0) }
+    [U32]::GetWindowRect($ew, [ref]$ewr) | Out-Null
+    $ewW = $ewr.Right - $ewr.Left; $ewH = $ewr.Bottom - $ewr.Top
+    if ($ewW -le 0) { Start-Sleep -Milliseconds 500 }
+  }
   Log "v078 explorer default size=${ewW}x${ewH}"
   $scrW = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
   $scrH = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
