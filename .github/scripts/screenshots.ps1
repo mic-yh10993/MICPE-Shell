@@ -876,9 +876,11 @@ public static class IconLoc {
     Assert $found "fixture (PECMD-style) start-menu shortcut exists: $lnk"
   }
   # v0.7.8 icon chain: direct read + cache; Settings takes the
-  # built-in Fluent gear.
+  # system Settings app icon when the chain yields one (runner),
+  # the built-in Fluent gear otherwise (PE). The forced-fallback
+  # gate below proves the built-in gear path separately.
   $smIconLog = Get-Content $openLog -Raw -Encoding UTF8
-  Assert ($smIconLog -match 'icon startmenu:设置 source=builtin-settings') 'start menu: Settings icon is built-in Fluent gear (log)'
+  Assert ($smIconLog -match 'icon startmenu:(设置|settings) source=(system|builtin-settings)') 'start menu: Settings icon resolved system-first (log)'
   Assert ($smIconLog -match 'icon startmenu:文件资源管理器 source=(system-known|direct|builtin)') 'start menu: Explorer icon resolved (log)'
   Assert ($smIconLog -match 'icon startmenu:记事本 source=(direct|builtin)') 'start menu: Notepad icon direct-read or built-in (log)'
   Assert ($smIconLog -match 'shown entries=([8-9]|[1-9][0-9]+) sections=') 'start menu: fixture apps enumerated (log)'
