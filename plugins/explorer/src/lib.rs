@@ -348,6 +348,14 @@ pub struct State {
     pub press_sub: i32,
     pub tracking_mouse: bool,
     pub active: bool,
+    // manual caption drag / edge resize (v0.7.8): the hit-test
+    // code that started the drag (HTCAPTION or an HT edge/corner),
+    // the screen point where it started, and the window rect then.
+    // Manual tracking replaces the DefWindowProc modal move loop,
+    // which synthetic-input CI (and slim PE shells) cannot rely on.
+    pub drag_ht: i32,
+    pub drag_start: POINT,
+    pub drag_rect: RECT,
     // view settings
     pub view_mode: i32,
     pub view_icon_size: i32,
@@ -578,6 +586,9 @@ pub fn run() {
             press_sub: -1,
             tracking_mouse: false,
             active: true,
+            drag_ht: 0,
+            drag_start: POINT::default(),
+            drag_rect: RECT::default(),
             view_mode: 4, // FVM_DETAILS
             view_icon_size: 48,
             sort_field: 0,
@@ -1701,6 +1712,75 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
     }
 }
 
+/// Begin a manual caption drag / edge resize from a
+/// WM_NCLBUTTONDOWN hit-test code. Returns true when the drag
+/// was taken over (the caller then skips DefWindowProc, whose
+/// modal move loop synthetic input and slim PE shells cannot
+/// rely on - run 278/279 evidence: NCLBUTTONDOWN returned
+/// without moving). Maximised windows keep the system path
+/// (drag-to-restore is DefWindowProc's job).
+fn drag_begin(s: &mut State, ht: i32, lp: LPARAM) -> bool {
+    const HTCAPTION: i32 = 2;
+    if ht != HTCAPTION && !(10..=17).contains(&ht) {
+        return false;
+    }
+    unsafe {
+        if IsZoomed(s.hwnd) != 0 {
+            return false;
+        }
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(s.hwnd, &mut rc) == 0 {
+            return false;
+        }
+        s.drag_ht = ht;
+        s.drag_start = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        s.drag_rect = rc;
+        SetCapture(s.hwnd);
+        log(&format!("drag begin ht={ht} at {},{} rect={},{},{},{}", s.drag_start.x, s.drag_start.y, rc.left, rc.top, rc.right, rc.bottom));
+        true
+    }
+}
+
+/// Track a manual drag: WM_MOUSEMOVE under capture carries
+/// client coordinates; convert to screen and apply the delta
+/// to the rect captured at drag start.
+fn drag_track(s: &mut State, lp: LPARAM) {
+    unsafe {
+        let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        ClientToScreen(s.hwnd, &mut pt);
+        let dx = pt.x - s.drag_start.x;
+        let dy = pt.y - s.drag_start.y;
+        let r0 = s.drag_rect;
+        let (mut l, mut t, mut r, mut b) = (r0.left, r0.top, r0.right, r0.bottom);
+        match s.drag_ht {
+            2 => {
+                l += dx;
+                t += dy;
+                r += dx;
+                b += dy;
+            }
+            10 => l += dx,       // HTLEFT
+            11 => r += dx,       // HTRIGHT
+            12 => t += dy,       // HTTOP
+            13 => { l += dx; t += dy; } // HTTOPLEFT
+            14 => { r += dx; t += dy; } // HTTOPRIGHT
+            15 => b += dy,       // HTBOTTOM
+            16 => { l += dx; b += dy; } // HTBOTTOMLEFT
+            17 => { r += dx; b += dy; } // HTBOTTOMRIGHT
+            _ => return,
+        }
+        let min_w = s.sc(560);
+        let min_h = s.sc(380);
+        if r - l < min_w {
+            if matches!(s.drag_ht, 10 | 13 | 16) { l = r - min_w; } else { r = l + min_w; }
+        }
+        if b - t < min_h {
+            if matches!(s.drag_ht, 12 | 13 | 14) { t = b - min_h; } else { b = t + min_h; }
+        }
+        SetWindowPos(s.hwnd, null_mut(), l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // window procedure
 // ---------------------------------------------------------------------------
@@ -1875,6 +1955,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if msg == WM_LBUTTONUP {
             log("LBUTTONUP pre-match handler");
+            if s.drag_ht != 0 {
+                log(&format!("drag end ht={} (client up)", s.drag_ht));
+                s.drag_ht = 0;
+                ReleaseCapture();
+                s.invalidate();
+                return 0;
+            }
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             let (zone, sub) = chrome::hit_test(s, pt);
             let (pz, ps) = (s.press_zone, s.press_sub);
@@ -1953,6 +2040,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 0
             }
             WM_MOUSEMOVE => {
+                if s.drag_ht != 0 {
+                    drag_track(s, lp);
+                    return 0;
+                }
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 if !s.tracking_mouse {
                     let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
@@ -1979,6 +2070,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_NCLBUTTONDOWN | WM_MOUSEACTIVATE => {
                 log(&format!("nc/mouseactivate msg=0x{msg:04X} wp={wp} lp=0x{:X}", lp as u32));
+                if msg == WM_NCLBUTTONDOWN && drag_begin(s, wp as i32, lp) {
+                    return 0;
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_NCLBUTTONUP | WM_CAPTURECHANGED => {
+                if s.drag_ht != 0 {
+                    log(&format!("drag end ht={} msg=0x{msg:04X}", s.drag_ht));
+                    s.drag_ht = 0;
+                    if msg == WM_NCLBUTTONUP {
+                        ReleaseCapture();
+                    }
+                    return 0;
+                }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_LBUTTONDOWN => {
