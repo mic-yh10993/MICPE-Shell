@@ -156,7 +156,11 @@ fn cached_with_source(
         return (e, src);
     }
     lock(sources()).insert(key.clone(), src);
-    icon_log(&format!("icon {key} source={} detail={detail}", src.name()));
+    icon_log(&format!(
+        "icon {key} source={} detail={detail} pid={}",
+        src.name(),
+        std::process::id()
+    ));
     (v, src)
 }
 

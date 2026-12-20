@@ -1331,8 +1331,9 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
-    StringCchPrintf(msg, 512, TEXT("icon known:%s:%d source=%s detail=%s"),
-                    name ? name : TEXT(""), size, source, detail);
+    StringCchPrintf(msg, 512, TEXT("icon known:%s:%d source=%s detail=%s pid=%lu"),
+                    name ? name : TEXT(""), size, source, detail,
+                    (unsigned long)GetCurrentProcessId());
     MicpeSeedLog(msg);
     return MicpeIconCopyChecked(canonical, size);
 }
