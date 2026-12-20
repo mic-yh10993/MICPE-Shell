@@ -2669,7 +2669,7 @@ public static class U32D {
     [U32]::GetWindowRect($ew, [ref]$ewr2) | Out-Null
     if ([Math]::Abs($ewr2.Left - $ewr.Left) -lt 60 -and (Test-Path $openLog)) {
       Log '--- open log tail (drag diagnostics) ---'
-      Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ }
+      Get-Content $openLog -Tail 200 | ForEach-Object { Log $_ }
     }
   }
   Assert ([Math]::Abs($ewr2.Left - $ewr.Left) -ge 60) 'v078: explorer window drags by title bar'

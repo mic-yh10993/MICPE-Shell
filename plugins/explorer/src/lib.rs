@@ -687,7 +687,7 @@ pub fn run() {
         let mut loop_n = 0;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             loop_n += 1;
-            if loop_n <= 60 {
+            if loop_n <= 400 {
                 log(&format!("loop[{loop_n}] msg=0x{:04X} hwnd={:p}", msg.message, msg.hwnd));
             }
             if !pretranslate(s, &msg) {
@@ -1796,6 +1796,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
             log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
+        }
+        if (0x0080..=0x00B0).contains(&msg) {
+            log(&format!("nc entry msg=0x{msg:04X} wp={wp} lp=0x{:X}", lp as u32));
         }
         if msg == WM_SYSCOMMAND {
             // Handle before the state check: taskbar minimize/restore

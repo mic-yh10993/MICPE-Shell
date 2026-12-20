@@ -333,6 +333,7 @@ pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
             if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE {
                 return HTCLIENT as LRESULT;
             }
+            crate::log(&format!("nchittest caption pt={},{} zone={zone} -> HTCAPTION", pt.x, pt.y));
             return HTCAPTION as LRESULT;
         }
         HTCLIENT as LRESULT
