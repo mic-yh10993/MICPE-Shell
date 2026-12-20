@@ -15,6 +15,20 @@
 // sections + the all-apps entry only (launches are still appended to
 // %TEMP%\micpe-recent.txt for diagnostics, never rendered).
 //
+// v0.7.8: this window is also the shell's only search surface. The
+// taskbar search button and the classic menu's search entry route
+// here (MicpeOpenWin11Search); the former standalone search panel
+// is retired. Search runs two lanes over one matcher (substring /
+// pinyin-initial / fuzzy / wildcard, scored): the app index (the
+// enumerated entries plus the settings pages) answers instantly,
+// and a parallel file traversal (work-queue directory walk in the
+// spirit of seeyebe's snub/rq/fq, MIT — algorithm reimplemented
+// here, no code copied; see the file-search section below) streams
+// file hits in underneath. Icons are direct-read (the target's own
+// icon resource via PrivateExtractIcons, cached; settings entries
+// take the built-in Fluent gear), never the SHGetFileInfo chain
+// that returned generic placeholders in PE.
+//
 // Layout constants below are 96-dpi logical pixels; every coordinate is
 // scaled through DPI_SX/DPI_SY at use time. CI screenshot checks key off
 // these formulas:
@@ -50,13 +64,19 @@
 #include "../resource.h"
 #pragma comment(lib, "msimg32.lib") // AlphaBlend (power glyph mask)
 #include <shlobj.h>
+#include <process.h> // _beginthreadex (file-search workers)
 #include <vector>
 #include <string>
+#include <deque>
+#include <map>
 #include <algorithm>
 #include <time.h>
 #include <math.h>
 
 #define MICPE_STARTMENU_CLASS TEXT("MicpeStartMenu")
+// Posted by the file-search workers when a generation finishes;
+// wParam carries the generation so stale results are dropped.
+#define WM_SM_FILESEARCH_DONE (WM_APP + 43)
 
 // 96-dpi layout constants (see header comment).
 #define SM_WIN_W        640
@@ -214,19 +234,17 @@ void FreeEntryIcons(std::vector<SmEntry> &entries)
     }
 }
 
-// Pinyin initial of the first character. GB2312 level-1 hanzi are
+// Pinyin initial of one character. GB2312 level-1 hanzi are
 // ordered by pinyin inside the encoding, so the CP936 code of the
 // character maps to its initial through the boundary table below.
-// Level-2 hanzi (radical order), digits and symbols land in '#'.
-TCHAR PinyinInitial(LPCTSTR name)
+// Level-2 hanzi (radical order), digits and symbols return '#'
+// for grouping; the search matcher uses the same table per
+// character to build a name's initial sequence.
+TCHAR PinyinInitialOfChar(WCHAR wc)
 {
-    if (!name || !*name)
-        return TEXT('#');
-    TCHAR c = name[0];
-    if ((c >= TEXT('A') && c <= TEXT('Z')) || (c >= TEXT('a') && c <= TEXT('z')))
-        return (TCHAR)toupper(c);
+    if ((wc >= TEXT('A') && wc <= TEXT('Z')) || (wc >= TEXT('a') && wc <= TEXT('z')))
+        return (TCHAR)toupper(wc);
     char mb[4] = {0};
-    WCHAR wc = (WCHAR)c;
     int n = WideCharToMultiByte(936, 0, &wc, 1, mb, (int)sizeof(mb), NULL, NULL);
     if (n != 2)
         return TEXT('#');
@@ -251,10 +269,18 @@ TCHAR PinyinInitial(LPCTSTR name)
     return letter;
 }
 
-// Same dead-link criterion the first-run seed prune applies: a shortcut
-// whose filesystem target is absent from this image is dead; PIDL
-// targets carry no filesystem path and are kept. The menu only hides
-// dead entries; deleting files stays with the seed prune.
+TCHAR PinyinInitial(LPCTSTR name)
+{
+    if (!name || !*name)
+        return TEXT('#');
+    return PinyinInitialOfChar((WCHAR)name[0]);
+}
+
+// Dead-link criterion: a shortcut whose filesystem target is
+// absent from this image is dead; PIDL targets carry no
+// filesystem path and are kept. The menu only hides dead
+// entries; deleting files is not the shell's business (PECMD
+// rebuilds the shortcut set at boot).
 bool LinkTargetAlive(LPCTSTR linkPath)
 {
     IShellLink *link = NULL;
@@ -371,10 +397,20 @@ HICON BuiltinAppIcon(int size)
     return (HICON)LoadImage(NULL, IDI_APPLICATION, IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
 }
 
-// v0.7.1: file/app icons come from the system chain first; a blank
-// icon or the generic placeholder (pixel-identical to the system's
-// generic document/app icon) counts as "system could not provide
-// one" and the built-in icon for the entry type is used instead.
+// v0.7.8 icon chain (direct read + cache): an entry's icon comes
+// from the target's own icon resource (PrivateExtractIcons on the
+// .lnk icon location, else on the resolved target), pixel-checked
+// so a blank PE extraction never reaches the screen; results are
+// cached per (path, index, size) for the process lifetime. The
+// SHGetFileInfo chain is gone from this surface: in PE it handed
+// back generic placeholders (the v0.7.7 field report: the old
+// standalone search showed generic icons everywhere). Settings
+// entries take the built-in Fluent gear; the File Explorer entry
+// keeps the shared system-known icon (MicpeSystemKnownIcon, itself
+// a registry/imageres direct read) ahead of the built-in folder.
+// Anything unresolvable falls back to the built-in icon for the
+// entry type. MICPE_ICON_FORCE_FALLBACK=1 still forces the
+// built-in route everywhere (CI evidence switch).
 bool IconForceFallback()
 {
     static int force = -1;
@@ -386,25 +422,75 @@ bool IconForceFallback()
     return force != 0;
 }
 
-// System image-list indexes of the generic document / generic app
-// icons: an entry resolving to one of these counts as "system could
-// not provide a real icon" (exact at any icon size).
-void GenericIconIndexes(int &docIdx, int &appIdx)
+// Direct-read icon cache: prototypes live for the process; callers
+// receive owned copies (CopyImage) so entry teardown stays simple.
+std::map<String, HICON> &DirectIconCache()
 {
-    static int cachedDoc = -2, cachedApp = -2;
-    if (cachedDoc == -2) {
-        SHFILEINFO sfi;
-        memset(&sfi, 0, sizeof(sfi));
-        cachedDoc = SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                                  sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
-                        ? sfi.iIcon : -1;
-        memset(&sfi, 0, sizeof(sfi));
-        cachedApp = SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                                  sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
-                        ? sfi.iIcon : -1;
+    static std::map<String, HICON> cache;
+    return cache;
+}
+
+// Extract icon `index` from `path` at `size` px by reading the
+// file's own icon resources. Returns an owned HICON or NULL when
+// the file carries no usable icon (missing file, no icon
+// resource, or a blank extraction). Failures are cached too (as
+// NULL) so a broken target is probed once per size.
+HICON DirectReadIcon(LPCTSTR path, int index, int size)
+{
+    if (!path || !*path || size <= 0)
+        return NULL;
+    TCHAR keyBuf[MAX_PATH + 32];
+    _sntprintf(keyBuf, COUNTOF(keyBuf), TEXT("%s|%d|%d"), path, index, size);
+    String key(keyBuf);
+    std::map<String, HICON> &cache = DirectIconCache();
+    std::map<String, HICON>::iterator it = cache.find(key);
+    if (it != cache.end()) {
+        if (!it->second)
+            return NULL;
+        return (HICON)CopyImage(it->second, IMAGE_ICON, size, size, 0);
     }
-    docIdx = cachedDoc;
-    appIdx = cachedApp;
+    HICON icon = NULL;
+    UINT id = 0;
+    UINT got = PrivateExtractIcons(path, index, size, size, &icon, &id, 1, 0);
+    if (got == 0 || !icon || !IconHasVisiblePixels(icon)) {
+        if (icon)
+            DestroyIcon(icon);
+        cache[key] = NULL;
+        return NULL;
+    }
+    cache[key] = icon;
+    return (HICON)CopyImage(icon, IMAGE_ICON, size, size, 0);
+}
+
+// The .lnk's own icon location (path + index), when it carries
+// one. Returns an empty string when the shortcut leaves its icon
+// to the target.
+String ResolveLinkIconLocation(LPCTSTR linkPath, int *indexOut)
+{
+    String out;
+    if (indexOut)
+        *indexOut = 0;
+    IShellLink *link = NULL;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                IID_IShellLink, (void **)&link)) || !link)
+        return out;
+    IPersistFile *persist = NULL;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+        if (SUCCEEDED(persist->Load(linkPath, STGM_READ))) {
+            TCHAR iconPath[MAX_PATH] = TEXT("");
+            int iconIndex = 0;
+            if (SUCCEEDED(link->GetIconLocation(iconPath, MAX_PATH, &iconIndex)) && iconPath[0]) {
+                TCHAR expanded[MAX_PATH];
+                DWORD len = ExpandEnvironmentStrings(iconPath, expanded, MAX_PATH);
+                out = (len > 0 && len <= MAX_PATH) ? expanded : iconPath;
+                if (indexOut)
+                    *indexOut = iconIndex;
+            }
+        }
+        persist->Release();
+    }
+    link->Release();
+    return out;
 }
 
 String ResolveLinkTargetPath(LPCTSTR linkPath)
@@ -431,20 +517,60 @@ String ResolveLinkTargetPath(LPCTSTR linkPath)
     return out;
 }
 
+// Built-in icon for a filesystem path (folder or by extension);
+// the fallback when direct read yields nothing usable.
+HICON BuiltinIconForPath(LPCTSTR path, int size)
+{
+    int resId = IDI_MICPE_FILE;
+    DWORD attrs = path ? GetFileAttributes(path) : INVALID_FILE_ATTRIBUTES;
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+        resId = IDI_MICPE_FOLDER;
+    } else if (path) {
+        String low(path);
+        for (size_t i = 0; i < low.size(); ++i)
+            low[i] = (TCHAR)_totlower(low[i]);
+        size_t dot = low.rfind(TEXT('.'));
+        size_t slash = low.rfind(TEXT('\\'));
+        String ext = (dot == String::npos || (slash != String::npos && dot < slash))
+                         ? String() : low.substr(dot + 1);
+        if (ext == TEXT("jpg") || ext == TEXT("jpeg") || ext == TEXT("png") || ext == TEXT("bmp") ||
+            ext == TEXT("gif") || ext == TEXT("webp") || ext == TEXT("tif") || ext == TEXT("tiff"))
+            resId = IDI_MICPE_IMAGE;
+        else if (ext == TEXT("txt") || ext == TEXT("md") || ext == TEXT("log") || ext == TEXT("ini") || ext == TEXT("rtf"))
+            resId = IDI_MICPE_TEXT;
+        else if (ext == TEXT("zip") || ext == TEXT("7z") || ext == TEXT("rar") || ext == TEXT("tar") ||
+                 ext == TEXT("gz") || ext == TEXT("iso"))
+            resId = IDI_MICPE_ARCHIVE;
+        else if (ext == TEXT("mp3") || ext == TEXT("wav") || ext == TEXT("flac") || ext == TEXT("ogg") || ext == TEXT("m4a"))
+            resId = IDI_MICPE_MUSIC;
+        else if (ext == TEXT("mp4") || ext == TEXT("mkv") || ext == TEXT("avi") || ext == TEXT("mov") || ext == TEXT("webm"))
+            resId = IDI_MICPE_VIDEO;
+        else if (ext == TEXT("lnk"))
+            resId = IDI_MICPE_SHORTCUT;
+        else if (ext == TEXT("exe") || ext == TEXT("dll") || ext == TEXT("msi") || ext == TEXT("com") || ext == TEXT("scr"))
+            resId = IDI_MICPE_APP;
+    }
+    HICON icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(resId),
+                                  IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    return icon ? icon : BuiltinAppIcon(size);
+}
+
 HICON BuiltinIconForEntry(const SmEntry &entry, int size)
 {
-    int resId = IDI_MICPE_APP;
     if (entry.pidl) {
-        resId = IDI_MICPE_COMPUTER;
-    } else if (!entry.linkPath.empty()) {
+        HICON icon = (HICON)LoadImage(GetModuleHandle(NULL),
+                                      MAKEINTRESOURCE(IDI_MICPE_COMPUTER),
+                                      IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        return icon ? icon : BuiltinAppIcon(size);
+    }
+    if (!entry.linkPath.empty()) {
         String target = ResolveLinkTargetPath(entry.linkPath.c_str());
         if (!target.empty()) {
-            // v0.7.5: the File Explorer entry (MICPE-Explorer.exe or
-            // the core exe seed) falls back to the built-in folder
-            // icon, the closest built-in to the File Explorer app
-            // icon, not the generic app icon.
             size_t slash = target.rfind(TEXT('\\'));
             String fileName = slash == String::npos ? target : target.substr(slash + 1);
+            // The File Explorer entry falls back to the built-in
+            // folder icon, the closest built-in to the File
+            // Explorer app icon; Settings to the built-in gear.
             TCHAR selfPath[MAX_PATH] = TEXT("");
             GetModuleFileName(NULL, selfPath, MAX_PATH);
             if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
@@ -460,39 +586,11 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
                                               IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
                 return icon ? icon : BuiltinAppIcon(size);
             }
-            DWORD attrs = GetFileAttributes(target.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-                resId = IDI_MICPE_FOLDER;
-            } else {
-                String low = target;
-                for (size_t i = 0; i < low.size(); ++i)
-                    low[i] = (TCHAR)_totlower(low[i]);
-                size_t dot = low.rfind(TEXT('.'));
-                String ext = dot == String::npos ? String() : low.substr(dot + 1);
-                if (ext == TEXT("jpg") || ext == TEXT("jpeg") || ext == TEXT("png") || ext == TEXT("bmp") ||
-                    ext == TEXT("gif") || ext == TEXT("webp") || ext == TEXT("tif") || ext == TEXT("tiff"))
-                    resId = IDI_MICPE_IMAGE;
-                else if (ext == TEXT("txt") || ext == TEXT("md") || ext == TEXT("log") || ext == TEXT("ini") || ext == TEXT("rtf"))
-                    resId = IDI_MICPE_TEXT;
-                else if (ext == TEXT("zip") || ext == TEXT("7z") || ext == TEXT("rar") || ext == TEXT("tar") ||
-                         ext == TEXT("gz") || ext == TEXT("iso"))
-                    resId = IDI_MICPE_ARCHIVE;
-                else if (ext == TEXT("mp3") || ext == TEXT("wav") || ext == TEXT("flac") || ext == TEXT("ogg") || ext == TEXT("m4a"))
-                    resId = IDI_MICPE_MUSIC;
-                else if (ext == TEXT("mp4") || ext == TEXT("mkv") || ext == TEXT("avi") || ext == TEXT("mov") || ext == TEXT("webm"))
-                    resId = IDI_MICPE_VIDEO;
-                else if (ext == TEXT("lnk"))
-                    resId = IDI_MICPE_SHORTCUT;
-                else if (ext == TEXT("exe") || ext == TEXT("dll") || ext == TEXT("msi") || ext == TEXT("com") || ext == TEXT("scr"))
-                    resId = IDI_MICPE_APP;
-                else
-                    resId = IDI_MICPE_FILE;
-            }
+            return BuiltinIconForPath(target.c_str(), size);
         }
+        return BuiltinIconForPath(entry.linkPath.c_str(), size);
     }
-    HICON icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(resId),
-                                  IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
-    return icon ? icon : BuiltinAppIcon(size);
+    return BuiltinAppIcon(size);
 }
 
 // v0.7.4: entries whose target is the Settings component or File
@@ -533,25 +631,17 @@ LPCTSTR KnownIconNameForEntry(const SmEntry &entry)
     return NULL;
 }
 
-// Settings-page entries share one icon: the system-known Settings
-// icon, falling back to the built-in gear (IDI_CONFIG, resource
-// 139) and then to the generic built-in app icon. The returned
-// prototype is copied per entry by the caller.
+// Settings entries share one icon: the built-in Fluent gear
+// (IDI_MICPE_SETTINGS, resource 320) — settings is our own
+// surface, so its icon is built-in by rule (v0.7.8), with the old
+// IDI_CONFIG gear and the generic built-in app icon as further
+// resorts. The returned prototype is copied per entry by the
+// caller.
 HICON LoadSettingsPrototypeIcon(int size)
 {
-    HICON icon = NULL;
-    if (!IconForceFallback())
-        icon = MicpeSystemKnownIcon(TEXT("settings"), size);
-    if (icon) {
-        SmLog(TEXT("icon startmenu:settings source=system"));
-        return icon;
-    }
     SmLog(TEXT("icon startmenu:settings source=builtin"));
-    // v0.7.6: the built-in Fluent Settings gear (resource 320)
-    // is the PE fallback when SystemSettings.exe is absent; the
-    // old IDI_CONFIG gear stays as the next resort.
-    icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
-                            IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+    HICON icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                                  IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
     if (icon && IconHasVisiblePixels(icon))
         return icon;
     if (icon)
@@ -561,60 +651,58 @@ HICON LoadSettingsPrototypeIcon(int size)
     return icon ? icon : BuiltinAppIcon(size);
 }
 
-HICON LoadEntryIcon(const SmEntry &entry, int size, bool large)
+HICON LoadEntryIcon(const SmEntry &entry, int size, bool /*large*/)
 {
-    // v0.7.4: system-known icon first for Settings / File Explorer
-    // targets; the existing SHGetFileInfo -> built-in chain below
-    // stays as the fallback when no system icon is usable.
     LPCTSTR knownName = KnownIconNameForEntry(entry);
-    if (!IconForceFallback()) {
-        if (knownName) {
-            HICON known = MicpeSystemKnownIcon(knownName, size);
-            if (known) {
-                SmLog(TEXT("icon startmenu:%s source=system-known"),
-                      entry.name.c_str());
-                return known;
-            }
-        }
-    }
-    // v0.7.6: the Settings entry must never fall through to the
-    // generic SHGetFileInfo chain when the system chain is empty
-    // (PE without SystemSettings.exe rendered it blank); the
-    // built-in Fluent gear is its fallback.
+    // Settings is our own surface: built-in Fluent gear, always.
     if (knownName && _tcscmp(knownName, TEXT("settings")) == 0) {
         SmLog(TEXT("icon startmenu:%s source=builtin-settings"), entry.name.c_str());
         return LoadSettingsPrototypeIcon(size);
     }
-    SHFILEINFO sfi = {0};
-    UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-    DWORD_PTR ok = 0;
     if (!IconForceFallback()) {
-        if (entry.pidl) {
-            ok = SHGetFileInfo((LPCTSTR)entry.pidl, 0, &sfi, sizeof(sfi),
-                               flags | SHGFI_PIDL);
-        } else if (!entry.linkPath.empty()) {
-            ok = SHGetFileInfo(entry.linkPath.c_str(), 0, &sfi, sizeof(sfi), flags);
+        // File Explorer keeps the shared system-known icon (a
+        // registry/imageres direct read inside
+        // MicpeSystemKnownIcon); MICPE-Explorer.exe carries no
+        // meaningful icon resource of its own.
+        if (knownName && _tcscmp(knownName, TEXT("explorer")) == 0) {
+            HICON known = MicpeSystemKnownIcon(knownName, size);
+            if (known) {
+                SmLog(TEXT("icon startmenu:%s source=system-known"), entry.name.c_str());
+                return known;
+            }
+        }
+        // Direct read: the shortcut's icon location first, then
+        // the resolved target's own icon resource.
+        if (!entry.linkPath.empty()) {
+            int iconIndex = 0;
+            String iconLoc = ResolveLinkIconLocation(entry.linkPath.c_str(), &iconIndex);
+            if (!iconLoc.empty()) {
+                HICON icon = DirectReadIcon(iconLoc.c_str(), iconIndex, size);
+                if (icon) {
+                    SmLog(TEXT("icon startmenu:%s source=direct"), entry.name.c_str());
+                    return icon;
+                }
+            }
+            String target = ResolveLinkTargetPath(entry.linkPath.c_str());
+            if (!target.empty()) {
+                HICON icon = DirectReadIcon(target.c_str(), 0, size);
+                if (icon) {
+                    SmLog(TEXT("icon startmenu:%s source=direct"), entry.name.c_str());
+                    return icon;
+                }
+            }
         }
     }
-    // v0.7.1: system icon first; blank or generic placeholder falls
-    // back to the built-in icon for the entry type.
-    int docIdx = -1, appIdx = -1;
-    GenericIconIndexes(docIdx, appIdx);
-    bool generic = (docIdx >= 0 && sfi.iIcon == docIdx) || (appIdx >= 0 && sfi.iIcon == appIdx);
-    if (ok && sfi.hIcon && !generic && IconHasVisiblePixels(sfi.hIcon)) {
-        SmLog(TEXT("icon startmenu:%s source=system"), entry.name.c_str());
-        return sfi.hIcon;
-    }
-    if (sfi.hIcon)
-        DestroyIcon(sfi.hIcon);
     SmLog(TEXT("icon startmenu:%s source=builtin"), entry.name.c_str());
     return BuiltinIconForEntry(entry, size);
 }
 
 
 // ---------------------------------------------------------------------------
-// enumeration: core seed folders (start-menu root + Programs, user and
-// common), deduplicated by display name, user layer first
+// enumeration: the start-menu folders (start-menu root + Programs,
+// user and common), deduplicated by display name, user layer
+// first. v0.7.8: PECMD creates these shortcuts at boot; the shell
+// only reads them (it no longer seeds shortcuts itself).
 // ---------------------------------------------------------------------------
 
 bool NameInList(const std::vector<SmEntry> &entries, LPCTSTR name)
@@ -990,6 +1078,16 @@ struct SmAllRow {
     SmAllRow() : isHeader(false), letter(0), entry(-1) {}
 };
 
+// One file-search hit (the traversal lane). icon24 is owned.
+struct SmFileHit {
+    String name;    // file name (display)
+    String path;    // full path
+    bool isDir;
+    int score;      // matcher score, higher is better
+    HICON icon24;
+    SmFileHit() : isDir(false), score(0), icon24(NULL) {}
+};
+
 struct SmState {
     HWND hwnd;
     HWND hwndBar;
@@ -1011,6 +1109,10 @@ struct SmState {
     std::vector<std::vector<int> > sectionEntries;
     std::vector<SmAllRow> allRows;
     std::vector<int> searchHits;       // indices: >=0 entries, <0 settings (-1-idx)
+    std::vector<SmFileHit> fileHits;   // traversal lane, shown after searchHits
+    String searchQuery;                // current query text ("" on the home page)
+    LONG searchGen;                    // file-search generation; stale results dropped
+    bool fileSearchPending;            // a traversal for searchGen is still running
     SmPage page;
     SmSection section;
     int selSec;       // selected section (SEC_PINNED focus)
@@ -1061,6 +1163,7 @@ struct SmState {
           hwndSecEdit(NULL), secEditProc(NULL),
           fontTitle(NULL), fontBody(NULL), fontSmall(NULL), fontGroup(NULL),
           page(PAGE_HOME), section(SEC_SEARCH),
+          searchGen(0), fileSearchPending(false),
           selSec(0), selPos(0), selAll(0), selSearch(0),
           hoverSec(-1), hoverPos(-1), hoverTitleSec(-1),
           hoverAll(-1), hoverSearch(-1),
@@ -1219,34 +1322,415 @@ void RebuildDerived(SmState *s)
     if (s->selAll >= (int)s->allRows.size()) s->selAll = 0;
 }
 
-bool ContainsCi(LPCTSTR haystack, LPCTSTR needle)
+// ---------------------------------------------------------------------------
+// search engine (v0.7.8): one matcher, two lanes.
+//
+// Matcher spec (mirrored in plugins/explorer/src/browser.rs so the
+// start menu and the file-window search box rank identically):
+//   wildcard (* ?)        400
+//   name prefix           300
+//   name substring        200
+//   pinyin-initial prefix 180   (query is ASCII letters/digits)
+//   pinyin-initial substr 150
+//   fuzzy subsequence     100 - gaps (floor 10)
+// Matching is case-insensitive. A name's pinyin-initial sequence
+// maps each character to its lower-case initial (ASCII letters
+// and digits map to themselves; level-2 hanzi without a table
+// initial are skipped), so "sz" finds 设置 and "wjzy" finds
+// 文件资源管理器.
+//
+// Lane 1 (app index) scores the enumerated entries + settings
+// pages synchronously. Lane 2 (file traversal) walks every fixed
+// / removable drive on worker threads with a shared directory
+// queue — the parallel-traversal shape of seeyebe's snub (later
+// rq, now fq; MIT License, verified 2026-12-20 against the
+// repository's LICENSE/README). The algorithm is reimplemented
+// here for the shell (FindFirstFileEx large-fetch batches,
+// reparse points never followed, result/dir caps, generation
+// cancellation); no snub code is copied. Results post back as
+// WM_SM_FILESEARCH_DONE and merge under the app hits.
+// ---------------------------------------------------------------------------
+
+String LowerStr(LPCTSTR text)
 {
-    if (!*needle)
-        return true;
-    size_t hlen = _tcslen(haystack), nlen = _tcslen(needle);
-    if (nlen > hlen)
-        return false;
-    for (size_t i = 0; i + nlen <= hlen; ++i) {
-        if (_tcsnicmp(haystack + i, needle, nlen) == 0)
-            return true;
+    String out(text ? text : TEXT(""));
+    for (size_t i = 0; i < out.size(); ++i)
+        out[i] = (TCHAR)_totlower(out[i]);
+    return out;
+}
+
+// Iterative glob match (* = any run, ? = one char) on already
+// lower-cased strings.
+bool WildcardMatch(const String &pattern, const String &text)
+{
+    size_t p = 0, t = 0;
+    size_t starP = String::npos, starT = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == TEXT('?') || pattern[p] == text[t])) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == TEXT('*')) {
+            starP = p++;
+            starT = t;
+        } else if (starP != String::npos) {
+            p = starP + 1;
+            t = ++starT;
+        } else {
+            return false;
+        }
     }
-    return false;
+    while (p < pattern.size() && pattern[p] == TEXT('*'))
+        ++p;
+    return p == pattern.size();
+}
+
+String InitialsOf(LPCTSTR name)
+{
+    String out;
+    if (!name)
+        return out;
+    for (size_t i = 0; name[i]; ++i) {
+        WCHAR wc = (WCHAR)name[i];
+        if ((wc >= TEXT('a') && wc <= TEXT('z')) || (wc >= TEXT('0') && wc <= TEXT('9'))) {
+            out += (TCHAR)wc;
+        } else if (wc >= TEXT('A') && wc <= TEXT('Z')) {
+            out += (TCHAR)(wc - TEXT('A') + TEXT('a'));
+        } else {
+            TCHAR initial = PinyinInitialOfChar(wc);
+            if (initial != TEXT('#'))
+                out += (TCHAR)_totlower(initial);
+        }
+    }
+    return out;
+}
+
+bool QueryIsAsciiAlnum(const String &q)
+{
+    if (q.empty())
+        return false;
+    for (size_t i = 0; i < q.size(); ++i) {
+        TCHAR c = q[i];
+        bool ok = (c >= TEXT('a') && c <= TEXT('z')) || (c >= TEXT('0') && c <= TEXT('9'));
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+// Fuzzy subsequence: every query char appears in order. Score
+// decays with the gaps inside the matched span.
+int FuzzyScore(const String &nameLow, const String &q)
+{
+    size_t ni = 0;
+    long first = -1, last = -1;
+    for (size_t qi = 0; qi < q.size(); ++qi) {
+        bool found = false;
+        while (ni < nameLow.size()) {
+            if (nameLow[ni] == q[qi]) {
+                if (first < 0)
+                    first = (long)ni;
+                last = (long)ni;
+                ++ni;
+                found = true;
+                break;
+            }
+            ++ni;
+        }
+        if (!found)
+            return 0;
+    }
+    long gaps = (last - first + 1) - (long)q.size();
+    int score = 100 - (int)gaps * 2;
+    return score < 10 ? 10 : score;
+}
+
+int MatchScore(LPCTSTR name, const String &queryLow)
+{
+    if (!name || queryLow.empty())
+        return 0;
+    String nameLow = LowerStr(name);
+    bool wildcard = queryLow.find(TEXT('*')) != String::npos ||
+                    queryLow.find(TEXT('?')) != String::npos;
+    if (wildcard)
+        return WildcardMatch(queryLow, nameLow) ? 400 : 0;
+    int best = 0;
+    if (nameLow.compare(0, queryLow.size(), queryLow) == 0)
+        best = 300;
+    else if (nameLow.find(queryLow) != String::npos)
+        best = 200;
+    if (QueryIsAsciiAlnum(queryLow)) {
+        String initials = InitialsOf(name);
+        if (!initials.empty()) {
+            if (initials.compare(0, queryLow.size(), queryLow) == 0)
+                best = max(best, 180);
+            else if (initials.find(queryLow) != String::npos)
+                best = max(best, 150);
+        }
+    }
+    if (best == 0)
+        best = FuzzyScore(nameLow, queryLow);
+    return best;
+}
+
+// --- lane 2: parallel file traversal -------------------------------------
+
+#define SM_FILESEARCH_CAP      200   // max file hits per query
+#define SM_FILESEARCH_DIRCAP   30000 // max directories visited per query
+#define SM_FILESEARCH_MAXDEPTH 14
+#define SM_FILESEARCH_WORKERS  3
+
+volatile LONG g_currentSearchGen = 0;
+
+struct WalkState {
+    CRITICAL_SECTION cs;
+    std::deque<std::pair<String, int> > queue; // (dir, depth)
+    int active;
+    int workersLeft;
+    LONG found;
+    LONG dirsSeen;
+    LONG gen;
+    String queryLow;
+    HWND hwnd;
+    std::vector<SmFileHit> results;
+    WalkState() : active(0), workersLeft(0), found(0), dirsSeen(0), gen(0), hwnd(NULL)
+    {
+        InitializeCriticalSection(&cs);
+    }
+    ~WalkState() { DeleteCriticalSection(&cs); }
+};
+
+bool WalkCancelled(const WalkState *w)
+{
+    return InterlockedCompareExchange((volatile LONG *)&g_currentSearchGen, 0, 0) != w->gen;
+}
+
+bool SkipDirName(LPCTSTR name)
+{
+    return _tcsicmp(name, TEXT("$RECYCLE.BIN")) == 0 ||
+           _tcsicmp(name, TEXT("System Volume Information")) == 0 ||
+           _tcsicmp(name, TEXT("Recovery")) == 0;
+}
+
+void WalkProcessDir(WalkState *w, const String &dir, int depth)
+{
+    String pattern = dir;
+    if (!pattern.empty() && pattern[pattern.size() - 1] != TEXT('\\'))
+        pattern += TEXT("\\");
+    pattern += TEXT("*");
+    WIN32_FIND_DATA fd;
+    HANDLE h = FindFirstFileEx(pattern.c_str(), FindExInfoBasic, &fd,
+                               FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        if (WalkCancelled(w))
+            break;
+        if (_tcscmp(fd.cFileName, TEXT(".")) == 0 || _tcscmp(fd.cFileName, TEXT("..")) == 0)
+            continue;
+        bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        String path = dir;
+        if (!path.empty() && path[path.size() - 1] != TEXT('\\'))
+            path += TEXT("\\");
+        path += fd.cFileName;
+        int score = MatchScore(fd.cFileName, w->queryLow);
+        if (score > 0) {
+            EnterCriticalSection(&w->cs);
+            if ((int)w->results.size() < SM_FILESEARCH_CAP) {
+                SmFileHit hit;
+                hit.name = fd.cFileName;
+                hit.path = path;
+                hit.isDir = isDir;
+                hit.score = score;
+                w->results.push_back(hit);
+                InterlockedIncrement(&w->found);
+            }
+            LeaveCriticalSection(&w->cs);
+            if (InterlockedCompareExchange(&w->found, 0, 0) >= SM_FILESEARCH_CAP)
+                break;
+        }
+        if (isDir && depth < SM_FILESEARCH_MAXDEPTH &&
+            !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            !SkipDirName(fd.cFileName)) {
+            if (InterlockedIncrement(&w->dirsSeen) <= SM_FILESEARCH_DIRCAP) {
+                EnterCriticalSection(&w->cs);
+                w->queue.push_back(std::make_pair(path, depth + 1));
+                LeaveCriticalSection(&w->cs);
+            }
+        }
+    } while (FindNextFile(h, &fd));
+    FindClose(h);
+}
+
+unsigned __stdcall WalkWorker(void *param)
+{
+    WalkState *w = (WalkState *)param;
+    for (;;) {
+        if (WalkCancelled(w))
+            break;
+        String dir;
+        int depth = 0;
+        bool have = false;
+        EnterCriticalSection(&w->cs);
+        if (!w->queue.empty()) {
+            dir = w->queue.front().first;
+            depth = w->queue.front().second;
+            w->queue.pop_front();
+            ++w->active;
+            have = true;
+        }
+        int active = w->active;
+        LeaveCriticalSection(&w->cs);
+        if (!have) {
+            if (active == 0)
+                break; // queue drained and nobody is producing
+            Sleep(2);
+            continue;
+        }
+        WalkProcessDir(w, dir, depth);
+        EnterCriticalSection(&w->cs);
+        --w->active;
+        LeaveCriticalSection(&w->cs);
+    }
+    EnterCriticalSection(&w->cs);
+    bool last = --w->workersLeft == 0;
+    LeaveCriticalSection(&w->cs);
+    if (last) {
+        // Publish even when cancelled: the UI drops stale
+        // generations, and a cancelled job must still release
+        // its state exactly once.
+        if (!WalkCancelled(w)) {
+            std::sort(w->results.begin(), w->results.end(),
+                      [](const SmFileHit &a, const SmFileHit &b) {
+                          if (a.score != b.score)
+                              return a.score > b.score;
+                          return _tcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+                      });
+            if (!PostMessage(w->hwnd, WM_SM_FILESEARCH_DONE, (WPARAM)w->gen, (LPARAM)w))
+                delete w; // window gone: nobody will take ownership
+        } else {
+            delete w;
+        }
+    }
+    return 0;
+}
+
+void StartFileSearch(SmState *s, LONG gen)
+{
+    WalkState *w = new WalkState();
+    w->gen = gen;
+    w->queryLow = LowerStr(s->searchQuery.c_str());
+    w->hwnd = s->hwnd;
+    TCHAR roots[1024] = TEXT("");
+    DWORD n = GetLogicalDriveStrings(COUNTOF(roots) - 1, roots);
+    if (n > 0 && n < COUNTOF(roots)) {
+        for (LPCTSTR root = roots; *root; root += _tcslen(root) + 1) {
+            UINT type = GetDriveType(root);
+            if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE)
+                continue;
+            if (GetFileAttributes(root) == INVALID_FILE_ATTRIBUTES)
+                continue;
+            w->queue.push_back(std::make_pair(String(root), 0));
+        }
+    }
+    if (w->queue.empty()) {
+        delete w;
+        s->fileSearchPending = false;
+        return;
+    }
+    w->workersLeft = SM_FILESEARCH_WORKERS;
+    s->fileSearchPending = true;
+    int spawned = 0;
+    for (int i = 0; i < SM_FILESEARCH_WORKERS; ++i) {
+        uintptr_t th = _beginthreadex(NULL, 0, WalkWorker, w, 0, NULL);
+        if (th) {
+            CloseHandle((HANDLE)th);
+            ++spawned;
+        } else {
+            EnterCriticalSection(&w->cs);
+            --w->workersLeft;
+            LeaveCriticalSection(&w->cs);
+        }
+    }
+    if (spawned == 0) {
+        // No worker ever ran, so nobody else can own `w`.
+        delete w;
+        s->fileSearchPending = false;
+    }
+}
+
+void FreeFileHits(SmState *s)
+{
+    for (size_t i = 0; i < s->fileHits.size(); ++i) {
+        if (s->fileHits[i].icon24) {
+            DestroyIcon(s->fileHits[i].icon24);
+            s->fileHits[i].icon24 = NULL;
+        }
+    }
+    s->fileHits.clear();
+}
+
+// Cancel any running traversal (new query, menu hidden): bumping
+// the generation makes every worker exit at its next check.
+void CancelFileSearch(SmState *s)
+{
+    LONG gen = InterlockedIncrement(&s->searchGen);
+    InterlockedExchange(&g_currentSearchGen, gen);
+    s->fileSearchPending = false;
+}
+
+// Combined search-row model: rows [0, searchHits) are app/settings
+// hits, rows after that are file hits.
+int SearchRowCount(const SmState *s)
+{
+    return (int)s->searchHits.size() + (int)s->fileHits.size();
+}
+
+bool SearchRowIsFile(const SmState *s, int row)
+{
+    return row >= (int)s->searchHits.size() && row < SearchRowCount(s);
 }
 
 void ApplySearch(SmState *s, LPCTSTR query)
 {
+    s->searchQuery = query ? query : TEXT("");
+    LONG gen = InterlockedIncrement(&s->searchGen);
+    InterlockedExchange(&g_currentSearchGen, gen);
+    FreeFileHits(s);
+    s->fileSearchPending = false;
     s->searchHits.clear();
-    for (size_t i = 0; i < s->entries.size(); ++i) {
-        if (ContainsCi(s->entries[i].name.c_str(), query))
-            s->searchHits.push_back((int)i);
-    }
-    for (size_t i = 0; i < s->settings.size(); ++i) {
-        if (ContainsCi(s->settings[i].name.c_str(), query))
-            s->searchHits.push_back(-1 - (int)i);
+    if (!s->searchQuery.empty()) {
+        String q = LowerStr(s->searchQuery.c_str());
+        struct Scored { int score; int code; String name; };
+        std::vector<Scored> scored;
+        for (size_t i = 0; i < s->entries.size(); ++i) {
+            int score = MatchScore(s->entries[i].name.c_str(), q);
+            if (score > 0) {
+                Scored sc; sc.score = score; sc.code = (int)i; sc.name = s->entries[i].name;
+                scored.push_back(sc);
+            }
+        }
+        for (size_t i = 0; i < s->settings.size(); ++i) {
+            int score = MatchScore(s->settings[i].name.c_str(), q);
+            if (score > 0) {
+                Scored sc; sc.score = score; sc.code = -1 - (int)i; sc.name = s->settings[i].name;
+                scored.push_back(sc);
+            }
+        }
+        std::sort(scored.begin(), scored.end(), [](const Scored &a, const Scored &b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            return _tcsicmp(a.name.c_str(), b.name.c_str()) < 0;
+        });
+        for (size_t i = 0; i < scored.size(); ++i)
+            s->searchHits.push_back(scored[i].code);
+        StartFileSearch(s, gen);
     }
     s->selSearch = 0;
     s->scrollSearch = 0;
-    s->page = *query ? PAGE_SEARCH : PAGE_HOME;
+    s->page = s->searchQuery.empty() ? PAGE_HOME : PAGE_SEARCH;
+    SmLog(TEXT("search q=%s apps=%d filesearch=%s gen=%ld"),
+          s->searchQuery.c_str(), (int)s->searchHits.size(),
+          s->fileSearchPending ? TEXT("running") : TEXT("off"), gen);
 }
 
 // ---------------------------------------------------------------------------
@@ -1373,7 +1857,7 @@ int AllContentH(const SmState *s)
 
 int SearchContentH(const SmState *s)
 {
-    return (int)s->searchHits.size() * SY(SM_SEARCH_ROW_H);
+    return SearchRowCount(s) * SY(SM_SEARCH_ROW_H);
 }
 
 int ClampScroll(int scroll, int contentH, int viewH)
@@ -1782,41 +2266,63 @@ void DrawSearch(HDC dc, SmState *s)
     RECT view = {SX(SM_PAD), SY(SM_HEADER_Y), s->winW - SX(SM_PAD), FooterTop(s) - SY(8)};
     int viewH = view.bottom - view.top;
     s->scrollSearch = ClampScroll(s->scrollSearch, SearchContentH(s), viewH);
-    if (s->searchHits.empty()) {
+    int rows = SearchRowCount(s);
+    if (rows == 0) {
         SelectObject(dc, s->fontBody);
         SetTextColor(dc, t.textDim);
-        DrawText(dc, TEXT("没有找到匹配的应用"), -1, &view,
-                 DT_LEFT | DT_TOP | DT_SINGLELINE);
+        DrawText(dc, s->fileSearchPending ? TEXT("正在搜索文件…") : TEXT("没有找到匹配的应用或文件"),
+                 -1, &view, DT_LEFT | DT_TOP | DT_SINGLELINE);
         return;
     }
     HRGN clip = CreateRectRgn(view.left, view.top, view.right, view.bottom);
     SelectClipRgn(dc, clip);
     int rowH = SY(SM_SEARCH_ROW_H);
-    for (size_t i = 0; i < s->searchHits.size(); ++i) {
-        RECT r = {view.left, view.top + (int)i * rowH - s->scrollSearch,
-                  view.right, view.top + ((int)i + 1) * rowH - s->scrollSearch};
+    int iconSize = SX(SM_ALL_ICON);
+    for (int i = 0; i < rows; ++i) {
+        RECT r = {view.left, view.top + i * rowH - s->scrollSearch,
+                  view.right, view.top + (i + 1) * rowH - s->scrollSearch};
         if (r.bottom < view.top || r.top > view.bottom)
             continue;
-        bool selected = s->selSearch == (int)i;
-        if (selected || s->hoverSearch == (int)i)
+        bool selected = s->selSearch == i;
+        if (selected || s->hoverSearch == i)
             FillRoundRect(dc, r, SX(6), selected ? t.pressed : t.hover);
-        int hit = s->searchHits[i];
-        const SmEntry &e = hit >= 0 ? s->entries[hit] : s->settings[-1 - hit];
-        int iconSize = SX(SM_ALL_ICON);
         int iy = r.top + (rowH - iconSize) / 2;
-        if (e.icon24)
-            DrawIconEx(dc, r.left + SX(8), iy, e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
-        RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top,
-                         r.right - SX(64), r.bottom};
-        SelectObject(dc, s->fontBody);
-        SetTextColor(dc, t.text);
-        DrawText(dc, e.name.c_str(), -1, &nameRect,
-                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         RECT tagRect = {r.right - SX(64), r.top, r.right - SX(8), r.bottom};
-        SelectObject(dc, s->fontSmall);
-        SetTextColor(dc, t.textDim);
-        DrawText(dc, hit >= 0 ? TEXT("应用") : TEXT("设置"), -1, &tagRect,
-                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        if (!SearchRowIsFile(s, i)) {
+            int hit = s->searchHits[i];
+            const SmEntry &e = hit >= 0 ? s->entries[hit] : s->settings[-1 - hit];
+            if (e.icon24)
+                DrawIconEx(dc, r.left + SX(8), iy, e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+            RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top,
+                             r.right - SX(64), r.bottom};
+            SelectObject(dc, s->fontBody);
+            SetTextColor(dc, t.text);
+            DrawText(dc, e.name.c_str(), -1, &nameRect,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(dc, s->fontSmall);
+            SetTextColor(dc, t.textDim);
+            DrawText(dc, hit >= 0 ? TEXT("应用") : TEXT("设置"), -1, &tagRect,
+                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        } else {
+            const SmFileHit &fh = s->fileHits[i - (int)s->searchHits.size()];
+            if (fh.icon24)
+                DrawIconEx(dc, r.left + SX(8), iy, fh.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+            // File rows carry the name over the parent path, so
+            // same-named files stay distinguishable.
+            RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top + SY(2),
+                             r.right - SX(64), r.top + SY(22)};
+            SelectObject(dc, s->fontBody);
+            SetTextColor(dc, t.text);
+            DrawText(dc, fh.name.c_str(), -1, &nameRect,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            RECT pathRect = {nameRect.left, r.top + SY(22), r.right - SX(64), r.bottom - SY(2)};
+            SelectObject(dc, s->fontSmall);
+            SetTextColor(dc, t.textDim);
+            DrawText(dc, fh.path.c_str(), -1, &pathRect,
+                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            DrawText(dc, fh.isDir ? TEXT("文件夹") : TEXT("文件"), -1, &tagRect,
+                     DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
     }
     SelectClipRgn(dc, NULL);
     DeleteObject(clip);
@@ -1890,20 +2396,33 @@ void PaintWindow(HDC dc, SmState *s)
     // press-drag ghost (All-Apps / search rows dragged toward
     // the desktop): icon + name pill following the pointer.
     if (s->pressDragging && s->pressPage != 0) {
-        int code = s->pressPage == 1 ? s->allRows[s->pressRow].entry : s->searchHits[s->pressRow];
-        const SmEntry &e = CellEntry(s, code);
+        HICON ghostIcon = NULL;
+        String ghostName;
+        if (s->pressPage == 1) {
+            const SmEntry &e = CellEntry(s, s->allRows[s->pressRow].entry);
+            ghostIcon = e.icon24;
+            ghostName = e.name;
+        } else if (SearchRowIsFile(s, s->pressRow)) {
+            const SmFileHit &fh = s->fileHits[s->pressRow - (int)s->searchHits.size()];
+            ghostIcon = fh.icon24;
+            ghostName = fh.name;
+        } else {
+            const SmEntry &e = CellEntry(s, s->searchHits[s->pressRow]);
+            ghostIcon = e.icon24;
+            ghostName = e.name;
+        }
         RECT ghost = {s->dragPt.x - SX(90), s->dragPt.y - SY(18),
                       s->dragPt.x + SX(90), s->dragPt.y + SY(18)};
         FillRoundRect(dc, ghost, SX(8), t.hover);
         StrokeRoundRect(dc, ghost, SX(8), t.accent);
         int iconSize = SX(SM_ALL_ICON);
-        if (e.icon24)
+        if (ghostIcon)
             DrawIconEx(dc, ghost.left + SX(8), ghost.top + (SY(36) - iconSize) / 2,
-                       e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+                       ghostIcon, iconSize, iconSize, 0, NULL, DI_NORMAL);
         SelectObject(dc, s->fontBody);
         SetTextColor(dc, t.text);
         RECT nameRect = {ghost.left + SX(40), ghost.top, ghost.right - SX(6), ghost.bottom};
-        DrawText(dc, e.name.c_str(), -1, &nameRect,
+        DrawText(dc, ghostName.c_str(), -1, &nameRect,
                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     DrawFooter(dc, s);
@@ -2049,7 +2568,7 @@ int HitSearch(SmState *s, POINT pt)
     if (!PtIn(view, pt))
         return -1;
     int idx = (pt.y - view.top + s->scrollSearch) / SY(SM_SEARCH_ROW_H);
-    return idx >= 0 && idx < (int)s->searchHits.size() ? idx : -1;
+    return idx >= 0 && idx < SearchRowCount(s) ? idx : -1;
 }
 
 // 1 power, 2 all-apps button, 3 back button, -1 none
@@ -2092,6 +2611,9 @@ void HideMenu(SmState *s, bool fromActivationLoss)
 {
     if (!s || !s->hwnd || !IsWindowVisible(s->hwnd))
         return;
+    // A hidden menu runs no traversal: cancel the file search so
+    // workers stop touching the disk behind the user's back.
+    CancelFileSearch(s);
     // Persist an in-progress rename instead of losing it on hide.
     if (s->editSec >= 0)
         CommitSectionEdit(s, true);
@@ -2165,6 +2687,95 @@ void LaunchHit(SmState *s, int hit)
         int idx = -1 - hit;
         if (idx >= 0 && idx < (int)s->settings.size())
             LaunchEntry(s, s->settings[idx]);
+    }
+}
+
+// File hits open through the same core open chain as a desktop
+// double-click: by PIDL, so folders route into the core file
+// window and files invoke their registered verb.
+void LaunchFileHit(SmState *s, const SmFileHit &hit)
+{
+    SHELLEXECUTEINFO sei = {0};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.hwnd = s->hwndBar ? s->hwndBar : s->hwnd;
+    sei.nShow = SW_SHOWNORMAL;
+    LPITEMIDLIST pidl = ILCreateFromPath(hit.path.c_str());
+    if (pidl) {
+        sei.fMask |= SEE_MASK_IDLIST;
+        sei.lpIDList = pidl;
+    } else {
+        sei.lpFile = hit.path.c_str();
+    }
+    BOOL ok = ShellExecuteEx(&sei);
+    DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+    if (sei.hProcess)
+        CloseHandle(sei.hProcess);
+    if (pidl)
+        ILFree(pidl);
+    SmLog(TEXT("filesearch launch name=%s path=%s ok=%d err=%lu"),
+          hit.name.c_str(), hit.path.c_str(), ok ? 1 : 0, err);
+    HideMenu(s, false);
+    if (!ok) {
+        TCHAR msg[512];
+        _sntprintf(msg, COUNTOF(msg), TEXT("无法打开“%s”（错误 %lu）。详情见 %%TEMP%%\\micpe-open.log。"),
+                   hit.name.c_str(), err);
+        MessageBox(sei.hwnd, msg, TEXT("MICPE-Shell"), MB_OK | MB_ICONWARNING);
+    }
+}
+
+void LaunchSearchRow(SmState *s, int row)
+{
+    if (row < 0 || row >= SearchRowCount(s))
+        return;
+    if (SearchRowIsFile(s, row))
+        LaunchFileHit(s, s->fileHits[row - (int)s->searchHits.size()]);
+    else
+        LaunchHit(s, s->searchHits[row]);
+}
+
+// Right-click menu for a file hit: open, or open the containing
+// folder with the item selected (SHOpenFolderAndSelectItems,
+// the same route OpenFileLocation uses for app entries).
+CtxMenuInterfaces *ResolveOwnIfs(HMENU, void *ctx);
+
+void ShowFileMenu(SmState *s, const SmFileHit &hit, POINT screenPt)
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu)
+        return;
+    AppendMenu(menu, MF_STRING, SM_ID_OPEN, TEXT("打开"));
+    AppendMenu(menu, MF_STRING, SM_ID_OPENLOC, TEXT("打开所在位置"));
+    s->menuOpen = true;
+    UINT id = MicpeTrackWin11Menu(menu, screenPt.x, screenPt.y, s->hwnd, ResolveOwnIfs, NULL, 0);
+    s->menuOpen = false;
+    s->menuCloseTick = GetTickCount();
+    DestroyMenu(menu);
+    if (id == SM_ID_OPEN) {
+        LaunchFileHit(s, hit);
+    } else if (id == SM_ID_OPENLOC) {
+        LPITEMIDLIST pidl = ILCreateFromPath(hit.path.c_str());
+        if (pidl) {
+            IShellFolder *parent = NULL;
+            LPCITEMIDLIST child = NULL;
+            HRESULT hr = SHBindToParent(pidl, IID_IShellFolder, (void **)&parent, &child);
+            if (SUCCEEDED(hr) && parent) {
+                LPITEMIDLIST parentPidl = ILClone(pidl);
+                if (parentPidl) {
+                    ILRemoveLastID(parentPidl);
+                    hr = SHOpenFolderAndSelectItems(parentPidl, 1, &child, 0);
+                    if (FAILED(hr))
+                        SmLog(TEXT("filesearch openloc failed path=%s hr=0x%08lx"),
+                              hit.path.c_str(), (long)hr);
+                    ILFree(parentPidl);
+                }
+                parent->Release();
+            }
+            ILFree(pidl);
+        }
+        HideMenu(s, false);
+    } else if (IsWindowVisible(s->hwnd)) {
+        SetForegroundWindow(s->hwnd);
     }
 }
 
@@ -2688,6 +3299,61 @@ bool FinishDesktopDrop(SmState *s, int code, POINT screenPt)
     return CreateDesktopShortcut(s, code);
 }
 
+// Same drop for a file-search hit: the shortcut targets the file
+// itself (user-initiated creation; the shell no longer seeds
+// desktop shortcuts on its own — PECMD owns those, v0.7.8).
+bool FinishDesktopDropFile(SmState *s, const SmFileHit &hit, POINT screenPt)
+{
+    if (!IsDesktopPoint(screenPt)) {
+        SmLog(TEXT("desktop-drop file=%s result=invalid-target"), hit.path.c_str());
+        return false;
+    }
+    String name = hit.name;
+    if (!hit.isDir) {
+        size_t dot = name.rfind(TEXT('.'));
+        if (dot != String::npos && dot > 0)
+            name = name.substr(0, dot);
+    }
+    TCHAR desktopDir[MAX_PATH] = TEXT("");
+    if (!SHGetSpecialFolderPath(NULL, desktopDir, CSIDL_DESKTOPDIRECTORY, FALSE))
+        return false;
+    String linkPath;
+    for (int n = 1; n < 100; ++n) {
+        TCHAR buf[MAX_PATH];
+        if (n == 1)
+            _sntprintf_s(buf, MAX_PATH, _TRUNCATE, TEXT("%s\\%s.lnk"), desktopDir, name.c_str());
+        else
+            _sntprintf_s(buf, MAX_PATH, _TRUNCATE, TEXT("%s\\%s (%d).lnk"), desktopDir, name.c_str(), n);
+        if (GetFileAttributes(buf) == INVALID_FILE_ATTRIBUTES) {
+            linkPath = buf;
+            break;
+        }
+    }
+    if (linkPath.empty())
+        return false;
+    IShellLink *link = NULL;
+    bool ok = false;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   IID_IShellLink, (void **)&link)) && link) {
+        link->SetPath(hit.path.c_str());
+        String workDir = hit.path;
+        size_t slash = workDir.rfind(TEXT('\\'));
+        if (slash != String::npos)
+            link->SetWorkingDirectory(workDir.substr(0, slash).c_str());
+        IPersistFile *persist = NULL;
+        if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+            ok = SUCCEEDED(persist->Save(linkPath.c_str(), TRUE));
+            persist->Release();
+        }
+        link->Release();
+    }
+    SmLog(TEXT("desktop-shortcut file=%s result=%s path=%s"), hit.path.c_str(),
+          ok ? TEXT("created") : TEXT("failed"), linkPath.c_str());
+    if (ok)
+        SHChangeNotify(SHCNE_CREATE, SHCNF_PATH, linkPath.c_str(), NULL);
+    return ok;
+}
+
 // Right-click menu: our verbs on top (open / open file location /
 // 固定到分区 submenu / 取消固定), then the shell's own items from
 // IContextMenu, obtained through SHBindToParent so the parent folder
@@ -2971,10 +3637,10 @@ void ReloadData(SmState *s)
     s->entries = EnumerateEntries();
     s->settings.clear();
     AddSettingsEntries(s->settings);
-    // v0.7.4: settings entries carry the system-known Settings
-    // icon (built-in gear IDI_CONFIG only as fallback). One
-    // prototype per size is loaded and copied per entry, since
-    // every entry owns its icons (FreeEntryIcons destroys them).
+    // v0.7.8: settings entries carry the built-in Fluent gear.
+    // One prototype per size is loaded and copied per entry,
+    // since every entry owns its icons (FreeEntryIcons destroys
+    // them).
     {
         int sz32 = DPI_SX(SM_PIN_ICON);
         int sz24 = DPI_SX(SM_ALL_ICON);
@@ -2994,12 +3660,24 @@ void ReloadData(SmState *s)
     RebuildDerived(s);
     s->scrollPinned = 0;
     s->scrollAll = 0;
+    // Entry indices changed under any live search: re-run the
+    // current query against the fresh index (also restarts the
+    // file traversal for the new generation).
+    if (s->page == PAGE_SEARCH && !s->searchQuery.empty())
+        ApplySearch(s, s->searchQuery.c_str());
 }
 
 void ShowMenu(SmState *s)
 {
     s->theme = LoadTheme();
     ReloadData(s);
+    // Fresh open = fresh search state (the edit clear below also
+    // routes through ApplySearch(""), which cancels any traversal
+    // a previous open left behind).
+    CancelFileSearch(s);
+    FreeFileHits(s);
+    s->searchHits.clear();
+    s->searchQuery.clear();
     s->page = PAGE_HOME;
     s->section = SEC_SEARCH;
     s->selSec = 0;
@@ -3118,8 +3796,8 @@ void ActivateSelection(SmState *s)
 {
     switch (s->section) {
     case SEC_SEARCH:
-        if (s->page == PAGE_SEARCH && !s->searchHits.empty())
-            LaunchHit(s, s->searchHits[s->selSearch]);
+        if (s->page == PAGE_SEARCH && SearchRowCount(s) > 0)
+            LaunchSearchRow(s, s->selSearch);
         break;
     case SEC_PINNED:
         LaunchCell(s, s->selSec, s->selPos);
@@ -3130,8 +3808,8 @@ void ActivateSelection(SmState *s)
             LaunchEntry(s, s->entries[s->allRows[s->selAll].entry]);
         break;
     case SEC_RESULTS:
-        if (s->selSearch >= 0 && s->selSearch < (int)s->searchHits.size())
-            LaunchHit(s, s->searchHits[s->selSearch]);
+        if (s->selSearch >= 0 && s->selSearch < SearchRowCount(s))
+            LaunchSearchRow(s, s->selSearch);
         break;
     case SEC_FOOTER:
         ShowPowerMenu(s);
@@ -3234,7 +3912,7 @@ bool HandleKey(SmState *s, WPARAM key)
             s->selAll = StepAppRow(s, s->selAll, 1);
             EnsureVisibleAll(s);
         } else if (s->section == SEC_RESULTS) {
-            if (s->selSearch + 1 < (int)s->searchHits.size()) ++s->selSearch;
+            if (s->selSearch + 1 < SearchRowCount(s)) ++s->selSearch;
             EnsureVisibleSearch(s);
         }
         InvalidateRect(s->hwnd, NULL, FALSE);
@@ -3435,6 +4113,7 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (s->fontGroup) DeleteObject(s->fontGroup);
         FreeEntryIcons(s->entries);
         FreeEntryIcons(s->settings);
+        FreeFileHits(s);
         return 0;
     case WM_SIZE:
         s->winW = LOWORD(lp);
@@ -3483,6 +4162,54 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
+    case WM_SM_FILESEARCH_DONE: {
+        // wParam = generation, lParam = WalkState* (owned here now).
+        WalkState *w = (WalkState *)lp;
+        LONG gen = (LONG)wp;
+        if (w && gen == s->searchGen && s->page == PAGE_SEARCH) {
+            FreeFileHits(s);
+            s->fileHits = w->results;
+            // Icons load on the UI thread through the same
+            // direct-read cache as app entries: the file's own
+            // icon resource for executables/links, the built-in
+            // by type otherwise.
+            int iconSize = DPI_SX(SM_ALL_ICON);
+            for (size_t i = 0; i < s->fileHits.size(); ++i) {
+                SmFileHit &fh = s->fileHits[i];
+                fh.icon24 = NULL;
+                if (!IconForceFallback()) {
+                    String low = LowerStr(fh.path.c_str());
+                    bool direct = fh.isDir == false &&
+                        (low.size() >= 4 &&
+                         (low.compare(low.size() - 4, 4, TEXT(".exe")) == 0 ||
+                          low.compare(low.size() - 4, 4, TEXT(".dll")) == 0 ||
+                          low.compare(low.size() - 4, 4, TEXT(".lnk")) == 0 ||
+                          low.compare(low.size() - 4, 4, TEXT(".ico")) == 0));
+                    if (direct) {
+                        String target = fh.path;
+                        if (low.compare(low.size() - 4, 4, TEXT(".lnk")) == 0) {
+                            String resolved = ResolveLinkTargetPath(fh.path.c_str());
+                            if (!resolved.empty())
+                                target = resolved;
+                        }
+                        fh.icon24 = DirectReadIcon(target.c_str(), 0, iconSize);
+                    }
+                }
+                if (!fh.icon24)
+                    fh.icon24 = BuiltinIconForPath(fh.path.c_str(), iconSize);
+            }
+            s->fileSearchPending = false;
+            if (s->selSearch >= SearchRowCount(s))
+                s->selSearch = SearchRowCount(s) > 0 ? SearchRowCount(s) - 1 : 0;
+            SmLog(TEXT("filesearch done q=%s files=%d gen=%ld"),
+                  s->searchQuery.c_str(), (int)s->fileHits.size(), gen);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else {
+            SmLog(TEXT("filesearch stale gen=%ld current=%ld dropped"), gen, s->searchGen);
+        }
+        delete w;
+        return 0;
+    }
     case WM_ACTIVATE:
         // The grace windows cover the activation shuffle while a menu
         // surface above us tears down and foreground returns here, and
@@ -3727,8 +4454,13 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             RECT client;
             GetClientRect(hwnd, &client);
             if (wasDragging && !PtIn(client, upPt)) {
-                int code = page == 1 ? s->allRows[row].entry : s->searchHits[row];
-                FinishDesktopDrop(s, code, screenPt);
+                if (page == 1) {
+                    FinishDesktopDrop(s, s->allRows[row].entry, screenPt);
+                } else if (SearchRowIsFile(s, row)) {
+                    FinishDesktopDropFile(s, s->fileHits[row - (int)s->searchHits.size()], screenPt);
+                } else {
+                    FinishDesktopDrop(s, s->searchHits[row], screenPt);
+                }
                 InvalidateRect(hwnd, NULL, FALSE);
             } else if (page == 1) {
                 if (HitAll(s, upPt) == row) {
@@ -3740,7 +4472,7 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             } else {
                 if (HitSearch(s, upPt) == row) {
                     SmLog(TEXT("search-click launch row=%d"), row);
-                    LaunchHit(s, s->searchHits[row]);
+                    LaunchSearchRow(s, row);
                 } else {
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
@@ -3870,7 +4602,10 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             int hs = HitSearch(s, pt);
             if (hs >= 0) {
                 SmLog(TEXT("rclick menu search row=%d"), hs);
-                ShowEntryMenu(s, s->searchHits[hs], screenPt);
+                if (SearchRowIsFile(s, hs))
+                    ShowFileMenu(s, s->fileHits[hs - (int)s->searchHits.size()], screenPt);
+                else
+                    ShowEntryMenu(s, s->searchHits[hs], screenPt);
                 return 0;
             }
         }
@@ -3934,6 +4669,31 @@ BOOL MicpeToggleWin11StartMenu(HWND hwndBar)
 BOOL MicpeWin11StartMenuVisible()
 {
     return g_sm && g_sm->hwnd && IsWindowVisible(g_sm->hwnd);
+}
+
+BOOL MicpeOpenWin11Search(HWND hwndBar)
+{
+    if (!EnsureWindow(hwndBar))
+        return FALSE;
+    SmState *s = g_sm;
+    if (IsWindowVisible(s->hwnd)) {
+        // Already open: the search button just hands focus to
+        // the search box (Esc / outside click closes, as with
+        // the start button's own toggle semantics split).
+        SetForegroundWindow(s->hwnd);
+        SetSection(s, SEC_SEARCH);
+        SmLog(TEXT("search entry: focused existing menu"));
+        return TRUE;
+    }
+    if (s->hideTick && GetTickCount() - s->hideTick < 300) {
+        // The click that just closed us through activation loss
+        // is this same search-button click: stay closed.
+        s->hideTick = 0;
+        return TRUE;
+    }
+    ShowMenu(s); // lands on the home page with the search box focused
+    SmLog(TEXT("search entry: opened unified search surface"));
+    return TRUE;
 }
 
 void MicpeHideWin11StartMenu()

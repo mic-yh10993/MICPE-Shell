@@ -109,42 +109,79 @@ impl Pidl {
             }
         }
     }
-    pub fn is_my_computer(&self) -> bool {
-        unsafe {
-            let mut pc: *mut ITEMIDLIST = null_mut();
-            if SHParseDisplayName(wide("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").as_ptr(), null_mut(), &mut pc, 0, null_mut()) == 0 && !pc.is_null() {
-                let eq = ILIsEqual(self.0, pc) != 0;
-                ILFree(pc);
-                eq
-            } else {
-                false
+    /// v0.7.8: direct CLSID recognition from the PIDL bytes. The
+    /// first SHITEMID of a desktop-level namespace PIDL carries the
+    /// folder's CLSID in GUID binary layout; matching it against
+    /// the known table needs no shell call at all — in particular
+    /// no GetAttributesOf, whose drive-item queries can block on
+    /// volume/network probing (the desktop This PC no-reaction
+    /// field failure). Returns the stable known name ("thispc",
+    /// "recycle", ...) when the PIDL is exactly that namespace
+    /// root (a single item), None otherwise.
+    pub fn known_clsid(&self) -> Option<&'static str> {
+        let size = self.size();
+        if size < 2 + 16 {
+            return None;
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(self.0 as *const u8, size) };
+        let cb = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        if cb < 2 + 16 || cb > size {
+            return None;
+        }
+        // exactly one item: the terminator follows immediately
+        if cb + 2 != size {
+            return None;
+        }
+        let item = &bytes[2..cb];
+        for (name, clsid) in winrust_common::desktop::KNOWN_CLSIDS {
+            if let Some(guid) = winrust_common::desktop::guid_bytes(clsid) {
+                if item.windows(16).any(|w| w == guid) {
+                    return Some(name);
+                }
             }
         }
+        None
+    }
+    pub fn is_my_computer(&self) -> bool {
+        self.known_clsid() == Some("thispc")
     }
     /// v0.7.1: our own Chinese name for the well-known shell folders
     /// whose display name would otherwise follow the image language
     /// (This PC / Recycle Bin / Network). Breadcrumb segments and the
     /// window title use this so the own UI stays Chinese on any
     /// image; drive volume labels and folder names remain system data.
+    /// v0.7.8: decided from the PIDL bytes (known_clsid), no
+    /// SHParseDisplayName round-trips on the title/crumb path.
     pub fn own_name(&self) -> Option<&'static str> {
-        const KNOWN: [(&str, &str); 3] = [
-            ("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "此电脑"),
-            ("::{645FF040-5081-101B-9F08-00AA002F954E}", "回收站"),
-            ("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "网络"),
-        ];
-        for (clsid, name) in KNOWN {
-            unsafe {
-                let mut pc: *mut ITEMIDLIST = null_mut();
-                if SHParseDisplayName(wide(clsid).as_ptr(), null_mut(), &mut pc, 0, null_mut()) == 0 && !pc.is_null() {
-                    let eq = ILIsEqual(self.0, pc) != 0;
-                    ILFree(pc);
-                    if eq {
-                        return Some(name);
-                    }
-                }
-            }
+        match self.known_clsid() {
+            Some("thispc") => Some("此电脑"),
+            Some("recycle") => Some("回收站"),
+            Some("network") => Some("网络"),
+            _ => None,
         }
-        None
+    }
+    /// Folder or file, decided without shell attribute queries:
+    /// a known namespace root is a folder; a filesystem path is a
+    /// folder when it is a directory; a namespace parsing name
+    /// ("::{CLSID}") is a folder; anything else with a path is a
+    /// file. Unknown namespace PIDLs (no path, no known CLSID, no
+    /// parsing CLSID) report folder=true so the caller routes them
+    /// through navigation/new-window, whose BindToObject failure is
+    /// logged — never a silent GetAttributesOf block.
+    pub fn is_folder_like(&self) -> bool {
+        if self.known_clsid().is_some() {
+            return true;
+        }
+        let path = self.file_path();
+        if !path.is_empty() {
+            return std::path::Path::new(&path).is_dir();
+        }
+        let parsing = self.name(SIGDN_DESKTOPABSOLUTEPARSING);
+        if parsing.starts_with("::{") || parsing.starts_with("shell:") {
+            return true;
+        }
+        log(&format!("is_folder_like unknown pidl parsing='{parsing}' -> folder route"));
+        true
     }
     pub fn file_path(&self) -> String {
         unsafe {
@@ -232,6 +269,11 @@ pub fn reload_msg() -> u32 {
 
 pub const WM_FE_SELCHANGED: u32 = WM_APP + 41;
 pub const WM_FE_SHELLNOTIFY: u32 = WM_APP + 42;
+/// Async icon completion (shell_icon::request_file_icon posts this:
+/// wParam = resolved HICON, lParam = request sequence).
+pub const WM_FE_ICON_READY: u32 = WM_APP + 43;
+/// Async navigation-drive enumeration finished (wParam = generation).
+pub const WM_FE_NAVDRIVES: u32 = WM_APP + 44;
 const IDC_ADDR_EDIT: usize = 9001;
 const IDC_SEARCH: usize = 9002;
 const IDC_STATUS: usize = 9003;
@@ -337,6 +379,15 @@ pub struct State {
     // change-notify registration returned 0 in CI, so item freshness
     // (rename labels etc.) is guaranteed by our own watcher instead.
     pub watch_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    // v0.7.8: navigation-pane drive children are enumerated on a
+    // worker thread (drive label queries must never block the UI
+    // thread); the worker fills nav_drives_slot and posts
+    // WM_FE_NAVDRIVES with the generation it served.
+    pub nav_drives_slot: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    pub nav_drive_entries: Vec<(String, String)>,
+    pub nav_drives_gen: u64,
+    pub nav_drives_pending: bool,
+    pub nav_drives_done: bool,
 }
 
 impl State {
@@ -365,6 +416,40 @@ fn dpi_scale(hwnd: HWND) -> f32 {
         let s = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
         ReleaseDC(hwnd, dc);
         if s > 0.0 { s } else { 1.0 }
+    }
+}
+
+/// The primary work area (screen minus taskbar), falling back to
+/// the full screen when SPI_GETWORKAREA is unavailable.
+fn work_area() -> RECT {
+    unsafe {
+        let mut rc: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rc as *mut _ as *mut _, 0) != 0 && rc.right > rc.left && rc.bottom > rc.top {
+            return rc;
+        }
+        RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) }
+    }
+}
+
+/// Default window geometry: 1100x720 logical px at the system DPI,
+/// clamped to 85% of the work area, centred in it.
+fn default_window_rect() -> (i32, i32, i32, i32) {
+    let wa = work_area();
+    let scale = dpi_scale(null_mut());
+    let (ww, wh) = ((wa.right - wa.left).max(320), (wa.bottom - wa.top).max(240));
+    let w = ((1100.0 * scale).round() as i32).min(ww * 85 / 100).max(320);
+    let h = ((720.0 * scale).round() as i32).min(wh * 85 / 100).max(240);
+    (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
+}
+
+/// Force the non-client frame plus client area to repaint now.
+/// With WM_NCCALCSIZE returning 0 the client area covers the
+/// caption row, so a synchronous client paint after any system
+/// NC drawing (WM_SETTEXT/WM_SETICON/activation) leaves no system
+/// button frame visible (v0.7.8 NC takeover).
+fn force_frame_repaint(hwnd: HWND) {
+    unsafe {
+        RedrawWindow(hwnd, null_mut(), null_mut(), RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW);
     }
 }
 
@@ -414,7 +499,7 @@ pub fn run() {
         log("no target pidl resolved; exiting 4");
         std::process::exit(4);
     };
-    log(&format!("start target={}", target.name(SIGDN_DESKTOPABSOLUTEPARSING)));
+    log(&format!("start target={} known={}", target.name(SIGDN_DESKTOPABSOLUTEPARSING), target.known_clsid().unwrap_or("-")));
 
     unsafe {
         // OleInitialize (not bare CoInitializeEx): DefView clipboard
@@ -514,6 +599,11 @@ pub fn run() {
             status_tries: 0,
             probed800: false,
             watch_stop: None,
+            nav_drives_slot: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            nav_drive_entries: Vec::new(),
+            nav_drives_gen: 0,
+            nav_drives_pending: false,
+            nav_drives_done: false,
         });
         let state_ptr = Box::into_raw(state);
 
@@ -522,9 +612,15 @@ pub fn run() {
         // GetWindowText returns an empty string by design, which would
         // hide the folder name from taskbar/Alt-Tab/test harnesses.
         let style = WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+        // v0.7.8: a regular centred window (1100x720 logical, at
+        // most 85% of the work area), never a default-maximised
+        // full-screen frame (field: the window opened occupying
+        // the whole screen and could not be moved/resized).
+        let (win_x, win_y, win_w, win_h) = default_window_rect();
+        log(&format!("window rect x={win_x} y={win_y} w={win_w} h={win_h}"));
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW, class.as_ptr(), wide("文件资源管理器").as_ptr(), style,
-            CW_USEDEFAULT, CW_USEDEFAULT, 1100, 700, null_mut(), null_mut(), inst, state_ptr as *const _,
+            win_x, win_y, win_w, win_h, null_mut(), null_mut(), inst, state_ptr as *const _,
         );
         if hwnd.is_null() {
             log("CreateWindowEx failed; exiting 4");
@@ -607,6 +703,24 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
         if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
             if handle_frame_key(s, msg) { return true; }
         }
+        // v0.7.8: Enter opens the selection through our token-free
+        // chain, before DefView's accelerator turns it into a
+        // shell32 default-verb invoke (ERROR_NO_TOKEN in PE).
+        // A label edit in progress keeps its Enter (rename commit).
+        if msg.message == WM_KEYDOWN && msg.wParam as u16 == VK_RETURN {
+            let focus = GetFocus();
+            if focus != s.h_addr_edit && focus != s.h_search_edit {
+                let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0) != 0;
+                if !editing {
+                    let item = selected_item_index(s);
+                    if item >= 0 {
+                        log(&format!("enter open item={item}"));
+                        open_item_index(s, item, OpenMode::Default);
+                        return true;
+                    }
+                }
+            }
+        }
         // Only key messages go to the view's accelerator translation,
         // and only an exact S_OK consumes the message: S_FALSE (not
         // translated) is a success HRESULT, so a Result::is_ok check
@@ -662,6 +776,15 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
         if alt && vk == VK_UP { browser::go_up(s); return true; }
         if ctrl && shift && vk == b'N' as u16 { commands::new_folder(s); return true; }
         if ctrl && vk == b'N' as u16 {
+            if let Some(p) = &s.pidl {
+                browser::open_new_window(p);
+            }
+            return true;
+        }
+        if ctrl && vk == b'T' as u16 {
+            // New-tab request: tabs map to a new window until a
+            // tab strip exists (logged for CI).
+            log("tab-open via=ctrl+t fallback=new-window");
             if let Some(p) = &s.pidl {
                 browser::open_new_window(p);
             }
@@ -750,188 +873,102 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
 #[link(name = "comctl32")]
 unsafe extern "system" {
     fn ImageList_GetIconSize(himl: *mut std::ffi::c_void, cx: *mut i32, cy: *mut i32) -> i32;
-    fn ImageList_Draw(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, style: u32) -> i32;
-    fn ImageList_DrawEx(himl: *mut std::ffi::c_void, i: i32, hdc: HDC, x: i32, y: i32, cx: i32, cy: i32, bk: u32, fg: u32, style: u32) -> i32;
 }
+
+// (v0.7.1-v0.7.3 drew replacement icons synchronously in paint
+// after blank/generic verdicts on DefView's image list; v0.7.8
+// replaces that with the async route below — the system-first
+// resolution itself lives in shell_icon::request_file_icon.)
 
 // ---------------------------------------------------------------------------
-// v0.7.1: file-icon fallback. File icons come from the system chain
-// first (DefView's image list); an icon that draws nothing (blank) or
-// is the generic placeholder (pixel-identical to the system's generic
-// document/app icon) counts as "system could not provide one" and a
-// replacement icon is drawn instead. Verdicts are cached per (image
-// list, index). MICPE_ICON_FORCE_FALLBACK=1 forces the fallback path
-// for CI evidence.
-// v0.7.3: the replacement is itself system-first — shell_icon::file
-// resolves the item's registry DefaultIcon (extension -> ProgID ->
-// DefaultIcon) and system resources with pixel checks before any
-// built-in Fluent icon, so a PE image list failure no longer drops
-// straight to built-in artwork when the registry route works.
+// v0.7.8: asynchronous file icons. The file view never waits on
+// SHGetFileInfo (or any shell extraction) on the UI thread: each
+// item draws the placeholder request_file_icon returns at once,
+// and WM_FE_ICON_READY replaces it with the resolved icon and
+// repaints only the affected icon rects. Item paths are cached
+// per (folder, item count) so paint does no per-item COM calls.
+// The navigation pane keeps the synchronous known() direct-read
+// route (chrome::draw_glyph). GPL-3.0-or-later.
 // ---------------------------------------------------------------------------
 
-fn icon_force_fallback() -> bool {
-    static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
+#[derive(Clone, Copy)]
+enum IconSlot {
+    Pending(isize),
+    Ready(isize),
 }
 
-/// 16x16 pixel signature of image-list entry `i`, drawn with
-/// ImageList_Draw (the same path the listview itself uses, so the
-/// list's own alpha convention is honoured); None when blank.
-/// Comparing signatures rendered any other way (DrawIconEx on a
-/// GetIcon copy) is unreliable: the local DefView list and the
-/// system list store alpha differently and the renders diverge.
-unsafe fn list_icon_signature(himl: isize, i: i32) -> Option<[u32; 1024]> {
-    let px = 32;
-    let dc = CreateCompatibleDC(null_mut());
-    if dc.is_null() {
-        return Some([0xFFFF_00FF; 1024]);
-    }
-    let mut bmi: BITMAPINFO = std::mem::zeroed();
-    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = px;
-    bmi.bmiHeader.biHeight = -px;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    let mut bits: *mut std::ffi::c_void = null_mut();
-    let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-    if bmp.is_null() || bits.is_null() {
-        DeleteDC(dc);
-        return Some([0xFFFF_00FF; 1024]);
-    }
-    let old = SelectObject(dc, bmp as _);
-    let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
-    pixels.fill(0xFFFF_00FF);
-    // DrawEx scales to 32x32 whatever the list's native icon size is
-    // (the local DefView list and the system list differ), so both
-    // signatures cover the whole artwork at the same scale.
-    ImageList_DrawEx(himl as *mut std::ffi::c_void, i, dc, 0, 0, px, px, 0xFFFF_FFFF, 0xFFFF_FFFF, 0x0001);
-    let mut sig = [0u32; 1024];
-    sig.copy_from_slice(pixels);
-    let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
-    SelectObject(dc, old);
-    DeleteObject(bmp as _);
-    DeleteDC(dc);
-    if changed < 12 { None } else { Some(sig) }
+thread_local! {
+    static ICON_SLOTS: std::cell::RefCell<std::collections::HashMap<(String, i32), IconSlot>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static ITEM_PATHS: std::cell::RefCell<(String, Vec<(String, bool)>)> =
+        std::cell::RefCell::new((String::new(), Vec::new()));
 }
 
-/// True when the shell resolves this item's icon to the generic
-/// document/application artwork. Decided on the shell side: the
-/// system icon index SHGetFileInfo returns for the item's path is
-/// compared with the generic indexes from the same call on probe
-/// names (apples to apples). Pixel comparison against DefView's
-/// local list proved unreliable (the local and system lists render
-/// alpha differently), and the listview's iImage values are local
-/// indexes that cannot be compared with system indexes.
-fn item_is_generic(s: &State, item: i32) -> bool {
-    let (doc_idx, app_idx) = generic_indexes();
-    if doc_idx < 0 && app_idx < 0 {
-        return false;
+/// One list item's (path, is_folder) from the per-folder cache.
+/// The path is the filesystem path when the item has one, else its
+/// desktop parsing name ("::{CLSID}" for namespace items), which
+/// request_file_icon resolves through the registry CLSID route.
+/// Rebuilt only when the folder or the item count changes.
+fn cached_item_path(s: &State, item: i32) -> (String, bool) {
+    if item < 0 {
+        return (String::new(), false);
     }
-    let mut path = String::new();
-    if let Some(fv) = commands::folder_view2(s) {
-        unsafe {
-            if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
-                if let Ok(it) = items.GetItemAt(item as u32) {
-                    if let Ok(p) = it.GetDisplayName(windows::Win32::UI::Shell::SIGDN_FILESYSPATH) {
-                        path = p.to_string().unwrap_or_default();
-                        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
-                    }
-                }
-            }
-        }
-    }
-    if path.is_empty() {
-        return false;
-    }
-    unsafe {
-        let mut fi: SHFILEINFOW = std::mem::zeroed();
-        let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
-        if SHGetFileInfoW(wide(&path).as_ptr(), 0, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
-            return false;
-        }
-        let generic = fi.iIcon == doc_idx || fi.iIcon == app_idx;
-        log(&format!("icon-verdict item={item} sys_index={} doc={doc_idx} app={app_idx} generic={generic}", fi.iIcon));
-        generic
-    }
-}
-
-/// System image-list indexes of the generic document / generic app
-/// icons, from SHGetFileInfo on probe names (same call item_is_generic
-/// makes on real paths, so the indexes are directly comparable).
-fn generic_indexes() -> (i32, i32) {
-    static IDX: std::sync::OnceLock<(i32, i32)> = std::sync::OnceLock::new();
-    *IDX.get_or_init(|| unsafe {
-        let probe = |name: &str| -> i32 {
-            let mut fi: SHFILEINFOW = std::mem::zeroed();
-            let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
-            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 {
-                return -1;
-            }
-            fi.iIcon
-        };
-        (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
-    })
-}
-
-/// True when this item's list icon is blank or the shell resolves
-/// the item to generic artwork; verdicts cached per (image list,
-/// index) since items sharing an index share a type.
-unsafe fn list_icon_bad(s: &State, himl: isize, i: i32, item: i32) -> bool {
-    if icon_force_fallback() {
-        return true;
-    }
-    thread_local! {
-        static VERDICTS: std::cell::RefCell<std::collections::HashMap<(isize, i32), bool>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    if let Some(v) = VERDICTS.with_borrow(|c| c.get(&(himl, i)).copied()) {
-        return v;
-    }
-    let bad = item_is_generic(s, item) || list_icon_signature(himl, i).is_none();
-    VERDICTS.with_borrow_mut(|c| {
-        c.insert((himl, i), bad);
-    });
-    bad
-}
-
-/// One list item's path for icon resolution: the filesystem path
-/// when it has one, else its desktop parsing name ("::{CLSID}" for
-/// namespace items like This PC / Recycle Bin), which
-/// shell_icon::file resolves through the registry CLSID route.
-fn item_path(s: &State, item: i32) -> (String, bool) {
-    let mut is_folder = false;
-    let mut path = String::new();
-    if let Some(fv) = commands::folder_view2(s) {
-        unsafe {
-            if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
-                if let Ok(it) = items.GetItemAt(item as u32) {
-                    if let Ok(attrs) = it.GetAttributes(windows::Win32::System::SystemServices::SFGAO_FOLDER) {
-                        is_folder = attrs.0 & windows::Win32::System::SystemServices::SFGAO_FOLDER.0 != 0;
-                    }
-                    for sigdn in [windows::Win32::UI::Shell::SIGDN_FILESYSPATH, windows::Win32::UI::Shell::SIGDN_DESKTOPABSOLUTEPARSING] {
-                        if let Ok(p) = it.GetDisplayName(sigdn) {
-                            path = p.to_string().unwrap_or_default();
-                            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
-                            if !path.is_empty() {
-                                break;
+    let count = commands::folder_view2(s)
+        .and_then(|fv| unsafe { fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).ok() })
+        .unwrap_or(0);
+    let key = format!("{}|{count}", s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default());
+    ITEM_PATHS.with_borrow_mut(|(k, v)| {
+        if *k != key {
+            *k = key;
+            v.clear();
+            if let Some(fv) = commands::folder_view2(s) {
+                unsafe {
+                    if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
+                        if let Ok(n) = items.GetCount() {
+                            for i in 0..n {
+                                let mut path = String::new();
+                                if let Ok(it) = items.GetItemAt(i) {
+                                    for sigdn in [windows::Win32::UI::Shell::SIGDN_FILESYSPATH, windows::Win32::UI::Shell::SIGDN_DESKTOPABSOLUTEPARSING] {
+                                        if let Ok(p) = it.GetDisplayName(sigdn) {
+                                            path = p.to_string().unwrap_or_default();
+                                            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
+                                            if !path.is_empty() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                let is_folder = if path.starts_with("::{") {
+                                    true
+                                } else if !path.is_empty() {
+                                    std::path::Path::new(&path).is_dir()
+                                } else {
+                                    false
+                                };
+                                v.push((path, is_folder));
                             }
                         }
                     }
                 }
             }
         }
-    }
-    (path, is_folder)
+        v.get(item as usize).cloned().unwrap_or_default()
+    })
 }
 
 /// Built-in icon kind for one list item (folder / drive / by extension).
 fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
-    let (path, is_folder) = item_path(s, item);
+    let (path, is_folder) = cached_item_path(s, item);
     let low = path.to_lowercase();
     let b = path.as_bytes();
     if b.len() >= 2 && b[1] == b':' && b.len() <= 3 {
         return "drive";
+    }
+    if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
+        return "thispc";
+    }
+    if low.contains("645ff040-5081-101b-9f08-00aa002f954e") {
+        return "recycle";
     }
     if is_folder {
         return if low.ends_with("\\desktop") {
@@ -964,21 +1001,35 @@ fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
     }
 }
 
-/// Draw the replacement icon for `item` centred in `rc`, used when
-/// DefView's image-list icon is blank or generic. v0.7.3: the
-/// replacement itself is system-first — shell_icon::file resolves
-/// the item's registry DefaultIcon / system chain with pixel checks
-/// (DefView's list can be broken in PE while direct extraction
-/// works), and only its built-in fallback draws the Fluent icon.
-/// MICPE_ICON_FORCE_FALLBACK=1 forces the built-in route inside
-/// shell_icon, matching list_icon_bad's forced verdict.
-unsafe fn draw_fallback_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) {
+/// The icon to draw for `path` right now: the resolved icon when
+/// ready, else the placeholder from the one outstanding
+/// request_file_icon call (deduped here so paint never spawns a
+/// worker per frame).
+fn async_icon(s: &State, path: &str, px: i32) -> isize {
+    let key = (path.to_lowercase(), px);
+    if let Some(slot) = ICON_SLOTS.with_borrow(|c| c.get(&key).copied()) {
+        return match slot {
+            IconSlot::Ready(i) => i,
+            IconSlot::Pending(ph) => ph,
+        };
+    }
+    let ph = winrust_common::shell_icon::request_file_icon(path, px, s.hwnd as isize, WM_FE_ICON_READY);
+    ICON_SLOTS.with_borrow_mut(|c| {
+        c.insert(key, IconSlot::Pending(ph));
+    });
+    log(&format!("icon-request path='{path}' px={px} placeholder={ph}"));
+    ph
+}
+
+/// Draw `item`'s icon centred in `rc`: the async resolved icon or
+/// its placeholder. Never blocks on shell extraction.
+unsafe fn draw_item_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) {
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
     let px = w.min(h).clamp(12, 64);
-    let (path, _) = item_path(s, item);
+    let (path, _) = cached_item_path(s, item);
     let icon = if !path.is_empty() {
-        winrust_common::shell_icon::file(&path, px)
+        async_icon(s, &path, px)
     } else {
         winrust_common::shell_icon::known(fallback_kind(s, item, text), px)
     };
@@ -987,8 +1038,217 @@ unsafe fn draw_fallback_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RE
     }
 }
 
+/// WM_FE_ICON_READY: at least one pending icon resolved. Re-query
+/// the pending set (request_file_icon now returns the cached real
+/// icon), mark the changed ones Ready, and repaint only their
+/// icon rects in the listview.
+fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
+    log(&format!("icon-ready icon={} seq={}", wp as isize, lp));
+    let pending: Vec<((String, i32), isize)> = ICON_SLOTS.with_borrow(|c| {
+        c.iter()
+            .filter_map(|(k, v)| match v {
+                IconSlot::Pending(ph) => Some((k.clone(), *ph)),
+                IconSlot::Ready(_) => None,
+            })
+            .collect()
+    });
+    let mut changed: Vec<String> = Vec::new();
+    for ((path, px), ph) in pending {
+        let v = winrust_common::shell_icon::request_file_icon(&path, px, s.hwnd as isize, WM_FE_ICON_READY);
+        if v != 0 && v != ph {
+            ICON_SLOTS.with_borrow_mut(|c| {
+                c.insert((path.clone(), px), IconSlot::Ready(v));
+            });
+            changed.push(path);
+        }
+    }
+    log(&format!("icon-ready applied={}", changed.len()));
+    if changed.is_empty() {
+        return;
+    }
+    unsafe {
+        if !s.h_listview.is_null() && IsWindow(s.h_listview) != 0 {
+            let count = SendMessageW(s.h_listview, 0x1004, 0, 0) as i32; // LVM_GETITEMCOUNT
+            let mut repainted = 0;
+            for item in 0..count {
+                let (path, _) = cached_item_path(s, item);
+                if changed.iter().any(|c| c.eq_ignore_ascii_case(&path)) {
+                    let mut irc: RECT = std::mem::zeroed();
+                    irc.left = 1; // LVIR_ICON
+                    if SendMessageW(s.h_listview, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM) != 0 {
+                        InvalidateRect(s.h_listview, &irc, 0);
+                        repainted += 1;
+                    }
+                }
+            }
+            log(&format!("icon-ready repainted={repainted}"));
+            if repainted == 0 {
+                s.invalidate();
+            }
+        } else {
+            s.invalidate();
+        }
+    }
+}
+
+/// How an item open was requested. Default is the double-click
+/// policy (folders open a new window, v0.7.8); SameWindow is the
+/// explicit in-window navigation (nav pane, breadcrumbs, context
+/// "打开"); NewWindow is the explicit new-window/new-tab request
+/// (middle click, Ctrl+T, context menu entries — tabs map to a
+/// new window until a tab strip exists, logged as such).
+#[derive(Clone, Copy, PartialEq)]
+pub enum OpenMode {
+    Default,
+    SameWindow,
+    NewWindow,
+}
+
+fn shell_execute_idlist(s: &State, p: &Pidl) -> bool {
+    unsafe {
+        let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
+        sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = SEE_MASK_IDLIST | SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI;
+        sei.hwnd = s.hwnd;
+        sei.lpIDList = p.as_ptr() as *mut std::ffi::c_void;
+        sei.nShow = SW_SHOWNORMAL as i32;
+        let ok = ShellExecuteExW(&mut sei) != 0;
+        let err = if ok { 0 } else { GetLastError() };
+        log(&format!("shell-execute-idlist ok={} lasterr={err}", ok as u8));
+        ok
+    }
+}
+
+/// Resolve a .lnk through IShellLinkW (the explorer owns the
+/// windows-crate COM machinery; launch::open_file stays COM-free).
+fn resolve_link(path: &str) -> Option<Pidl> {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf: IPersistFile = link.cast().ok()?;
+        pf.Load(windows::core::PCWSTR(wide(path).as_ptr()), windows::Win32::System::Com::STGM_READ).ok()?;
+        // GetIDList only: IShellLinkW::GetPath is feature-gated
+        // behind Win32_Storage_FileSystem in the windows crate,
+        // which this component does not enable; the target PIDL
+        // carries the path (Pidl::file_path) anyway.
+        let pidl = link.GetIDList().ok()?;
+        Pidl::from_raw(pidl as *mut ITEMIDLIST)
+    }
+}
+
+/// Open one absolute PIDL through the token-free chain (v0.7.8):
+/// folders navigate or open a new window per mode; files go
+/// through launch::open_file (self-resolved association +
+/// CreateProcess); shortcuts resolve first; namespace files with
+/// no filesystem path fall back to ShellExecuteEx on the IDList,
+/// logged. Nothing here calls GetAttributesOf or ShellExecuteEx
+/// on the primary path.
+pub fn open_pidl(s: &mut State, p: Pidl, mode: OpenMode) {
+    open_pidl_depth(s, p, mode, 0);
+}
+
+fn open_pidl_depth(s: &mut State, p: Pidl, mode: OpenMode, depth: u32) {
+    let known = p.known_clsid();
+    let path = p.file_path();
+    let is_folder = p.is_folder_like();
+    log(&format!("open-pidl known={} path='{path}' folder={} mode={} depth={depth}", known.unwrap_or("-"), is_folder as u8, match mode { OpenMode::Default => "default", OpenMode::SameWindow => "same", OpenMode::NewWindow => "new" }));
+    if is_folder {
+        match mode {
+            OpenMode::SameWindow => {
+                browser::navigate(s, p, true);
+            }
+            _ => {
+                browser::open_new_window(&p);
+            }
+        }
+        return;
+    }
+    // file
+    if path.is_empty() {
+        // namespace file without a filesystem path: IDList route
+        shell_execute_idlist(s, &p);
+        return;
+    }
+    let ext = std::path::Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext == "lnk" && depth < 4 {
+        match resolve_link(&path) {
+            Some(target) => {
+                log(&format!("open-link path='{path}' target='{}'", target.file_path()));
+                open_pidl_depth(s, target, mode, depth + 1);
+                return;
+            }
+            None => {
+                log(&format!("open-link path='{path}' resolve-failed"));
+            }
+        }
+    }
+    if !winrust_common::launch::open_file(&path) {
+        log(&format!("open-pidl file fallback idlist path='{path}'"));
+        shell_execute_idlist(s, &p);
+    }
+}
+
+/// Open listview item `item` (double-click / Enter / middle-click).
+pub fn open_item_index(s: &mut State, item: i32, mode: OpenMode) {
+    use windows::core::Interface as _;
+    if item < 0 {
+        return;
+    }
+    let Some(fv) = commands::folder_view2(s) else { return };
+    unsafe {
+        if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
+            if let Ok(it) = items.GetItemAt(item as u32) {
+                let mut abs: *mut ITEMIDLIST = null_mut();
+                if SHGetIDListFromObject(it.as_raw(), &mut abs) == 0 {
+                    if let Some(p) = Pidl::from_raw(abs) {
+                        open_pidl(s, p, mode);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    log(&format!("open-item failed item={item}"));
+}
+
+pub fn selected_item_index(s: &State) -> i32 {
+    if s.h_listview.is_null() {
+        return -1;
+    }
+    unsafe { SendMessageW(s.h_listview, LVM_GETNEXTITEM, -1isize as WPARAM, LVNI_SELECTED as LPARAM) as i32 }
+}
+
+fn lv_hit_item(lv: HWND, lp: LPARAM) -> i32 {
+    unsafe {
+        let mut ht: LVHITTESTINFO = std::mem::zeroed();
+        ht.pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+        SendMessageW(lv, LVM_HITTEST, 0, &mut ht as *mut _ as LPARAM) as i32
+    }
+}
+
 pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, refdata: usize) -> LRESULT {
     unsafe {
+        // v0.7.8: intercept the listview double-click before
+        // DefView sees it. DefView's own default command goes
+        // through shell32's association machinery, which fails
+        // with ERROR_NO_TOKEN in the SYSTEM session; our chain
+        // (open_pidl) is token-free.
+        if msg == WM_NOTIFY && lp != 0 {
+            let code = *(lp as *const i32).add(4); // NMHDR.code
+            let from_lv = *(lp as *const HWND) == (*(refdata as *const State)).h_listview;
+            if code == -3 && from_lv {
+                // NM_DBLCLK
+                let s = &mut *(refdata as *mut State);
+                let item = selected_item_index(s);
+                log(&format!("dblclick item={item}"));
+                if item >= 0 {
+                    open_item_index(s, item, OpenMode::Default);
+                }
+                return 0;
+            }
+        }
         let r = DefSubclassProc(hwnd, msg, wp, lp);
         if msg == WM_NOTIFY && lp != 0 {
             let code = *(lp as *const i32).add(4); // NMHDR.code (after hwndFrom+idFrom on 64-bit: offset 16)
@@ -1006,17 +1266,17 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     let s = &*(refdata as *const State);
                     let lv = *(lp as *const HWND);
                     let hdc = *((lp as *const u8).add(32) as *const HDC);
-                    // v0.7.1: postpaint runs in both themes now — dark
-                    // repaints labels as before; both themes replace
-                    // blank/generic system icons with built-in ones.
+                    // v0.7.8: postpaint draws every item's icon
+                    // through the async route (placeholder first,
+                    // resolved icon after WM_FE_ICON_READY); dark
+                    // also repaints labels. No SHGetFileInfo, no
+                    // per-item COM on this path.
                     if !hdc.is_null() {
                         let count = SendMessageW(lv, 0x1004, 0, 0) as i32;
-                        let himl = SendMessageW(lv, 0x1002, 1, 0);
                         let font = SendMessageW(lv, WM_GETFONT, 0, 0);
                         let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
                         SetBkMode(hdc, TRANSPARENT as i32);
                         SetTextColor(hdc, s.theme.text);
-                        let mut fallback_items = 0;
                         for item in 0..count {
                             let mut lrc: RECT = std::mem::zeroed();
                             lrc.left = 2; // LVIR_LABEL
@@ -1035,40 +1295,22 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             lvi.pszText = text.as_mut_ptr();
                             lvi.cchTextMax = 260;
                             SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
-                            let bad = himl != 0 && lvi.iImage >= 0 && list_icon_bad(s, himl, lvi.iImage, item);
-                            if bad {
-                                fallback_items += 1;
-                            }
+                            let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
                             if s.theme.dark {
                                 let brush = CreateSolidBrush(face);
                                 FillRect(hdc, &lrc, brush);
                                 DeleteObject(brush as _);
-                                if himl != 0 && lvi.iImage >= 0 {
-                                    if bad {
-                                        let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
-                                        draw_fallback_icon(hdc, s, item, &name, &irc);
-                                    } else {
-                                        ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, irc.left, irc.top, 0x0001);
-                                    }
-                                }
+                                draw_item_icon(hdc, s, item, &name, &irc);
                                 let mut tr = lrc;
                                 tr.left += 2;
                                 DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                            } else if bad {
-                                // light theme: DefView already drew the
-                                // (blank/generic) icon; cover it with
-                                // the built-in one on the item face
+                            } else {
+                                // light theme: cover DefView's icon
+                                // with the async one on the item face
                                 let brush = CreateSolidBrush(face);
                                 FillRect(hdc, &irc, brush);
                                 DeleteObject(brush as _);
-                                let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
-                                draw_fallback_icon(hdc, s, item, &name, &irc);
-                            }
-                        }
-                        if fallback_items > 0 {
-                            static LAST_FALLBACK: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-                            if LAST_FALLBACK.swap(fallback_items, std::sync::atomic::Ordering::Relaxed) != fallback_items {
-                                log(&format!("icon-fallback items={fallback_items} forced={}", icon_force_fallback()));
+                                draw_item_icon(hdc, s, item, &name, &irc);
                             }
                         }
                         if !of.is_null() {
@@ -1126,19 +1368,12 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             let mut cx = 16;
                             let mut cy = 16;
                             ImageList_GetIconSize(himl as *mut std::ffi::c_void, &mut cx, &mut cy);
-                            // v0.7.1: blank/generic system icons fall
-                            // back to the built-in icon for the type
-                            if list_icon_bad(s, himl, lvi.iImage, item) {
-                                static SUBITEM_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                                if !SUBITEM_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                                    log(&format!("icon-fallback items=1 subitem forced={}", icon_force_fallback()));
-                                }
-                                let irc = RECT { left: rc.left + 2, top: rc.top + (rc.bottom - rc.top - cy) / 2, right: rc.left + 2 + cx, bottom: rc.top + (rc.bottom - rc.top - cy) / 2 + cy };
-                                let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
-                                draw_fallback_icon(hdc, s, item, &name, &irc);
-                            } else {
-                                ImageList_Draw(himl as *mut std::ffi::c_void, lvi.iImage, hdc, rc.left + 2, rc.top + (rc.bottom - rc.top - cy) / 2, 0x0001);
-                            }
+                            // v0.7.8: the async icon (placeholder
+                            // until WM_FE_ICON_READY), never a
+                            // synchronous shell extraction here
+                            let irc = RECT { left: rc.left + 2, top: rc.top + (rc.bottom - rc.top - cy) / 2, right: rc.left + 2 + cx, bottom: rc.top + (rc.bottom - rc.top - cy) / 2 + cy };
+                            let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
+                            draw_item_icon(hdc, s, item, &name, &irc);
                             icon_w = cx + 4;
                         }
                         SetBkMode(hdc, TRANSPARENT as i32);
@@ -1179,6 +1414,28 @@ pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM,
                 return 0;
             }
             log("context menu: falling back to DefView menu");
+        }
+        // v0.7.8: double-click and middle-click open through our
+        // token-free chain, never DefView's shell32 default
+        // command (ERROR_NO_TOKEN in the SYSTEM session).
+        if msg == WM_LBUTTONDBLCLK {
+            let item = lv_hit_item(hwnd, lp);
+            if item >= 0 {
+                let s = &mut *(refdata as *mut State);
+                log(&format!("lv dblclick item={item}"));
+                open_item_index(s, item, OpenMode::Default);
+                return 0;
+            }
+        }
+        if msg == WM_MBUTTONDOWN {
+            let item = lv_hit_item(hwnd, lp);
+            if item >= 0 {
+                let s = &mut *(refdata as *mut State);
+                let (path, is_folder) = cached_item_path(s, item);
+                log(&format!("lv middleclick item={item} path='{path}' folder={} (tab request -> new window)", is_folder as u8));
+                open_item_index(s, item, if is_folder { OpenMode::NewWindow } else { OpenMode::Default });
+                return 0;
+            }
         }
         DefSubclassProc(hwnd, msg, wp, lp)
     }
@@ -1229,6 +1486,10 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
         let mut ht: LVHITTESTINFO = std::mem::zeroed();
         ht.pt = cpt;
         let hit = SendMessageW(lv, LVM_HITTEST, 0, &mut ht as *mut _ as LPARAM) as i32;
+        // v0.7.8: the selected item's PIDL, kept for the open-chain
+        // intercept below (open/new-window verbs never reach
+        // InvokeCommand's shell32 association machinery).
+        let mut sel_open: Option<Pidl> = None;
         let pcm: windows::Win32::UI::Shell::IContextMenu = if hit >= 0 {
             // right-click on an unselected item selects it alone (DefView behavior)
             let st = SendMessageW(lv, LVM_GETITEMSTATE, hit as WPARAM, LVIS_SELECTED as LPARAM);
@@ -1247,6 +1508,7 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                 log("context menu: empty selection pidls, falling back");
                 return false;
             }
+            sel_open = sel.first().and_then(|p| p.clone_pidl());
             let rel: Vec<*const windows::Win32::UI::Shell::Common::ITEMIDLIST> = sel.iter().map(|p| ILFindLastID(p.as_ptr()) as *const _).collect();
             if rel.iter().any(|r| r.is_null()) {
                 log("context menu: null child pidl, falling back");
@@ -1281,6 +1543,20 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             DestroyMenu(hmenu);
             return false;
         }
+        // v0.7.8: explicit new-window / new-tab entries for folder
+        // items (the PE shell32 menu may not offer them). IDs sit
+        // above the QueryContextMenu range; the invoke intercept
+        // below handles them.
+        const ID_OPEN_NEW_WINDOW: u32 = 0x8001;
+        const ID_OPEN_NEW_TAB: u32 = 0x8002;
+        if let Some(sel) = &sel_open {
+            if sel.is_folder_like() {
+                AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
+                AppendMenuW(hmenu, MF_STRING, ID_OPEN_NEW_WINDOW as usize, wide("在新窗口打开").as_ptr());
+                AppendMenuW(hmenu, MF_STRING, ID_OPEN_NEW_TAB as usize, wide("在新标签页打开").as_ptr());
+                log("context menu: appended new-window/new-tab entries");
+            }
+        }
         // Guard the whole menu chain: a panic or a faulting shell
         // extension callback must degrade to the DefView menu
         // with a crash-log trail, not take the window down.
@@ -1293,6 +1569,50 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             }
         };
         if id >= 1 {
+            // v0.7.8 open-chain intercept: open/new-window/new-tab
+            // verbs (and our appended entries) run through
+            // open_pidl — self-resolved association + CreateProcess
+            // — never InvokeCommand's shell32 route, which fails
+            // with ERROR_NO_TOKEN in the SYSTEM session.
+            let verb_of = |mid: u32| -> String {
+                let mut vbuf = [0u16; 64];
+                if mid == 0 || mid == u32::MAX {
+                    return String::new();
+                }
+                let vr = pcm.GetCommandString((mid - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
+                if vr.is_ok() {
+                    String::from_utf16_lossy(&vbuf[..vbuf.iter().position(|&c| c == 0).unwrap_or(0)])
+                } else {
+                    String::new()
+                }
+            };
+            if id == ID_OPEN_NEW_WINDOW || id == ID_OPEN_NEW_TAB {
+                if id == ID_OPEN_NEW_TAB {
+                    log("tab-open via=context-menu fallback=new-window");
+                }
+                if let Some(sel) = sel_open.take() {
+                    open_pidl(s, sel, OpenMode::NewWindow);
+                }
+                DestroyMenu(hmenu);
+                return true;
+            }
+            let verb_pre = verb_of(id);
+            if sel_open.is_some() && (verb_pre.eq_ignore_ascii_case("open") || verb_pre.eq_ignore_ascii_case("explore") || verb_pre.eq_ignore_ascii_case("opennewtab") || verb_pre.eq_ignore_ascii_case("opennewprocess") || verb_pre.eq_ignore_ascii_case("opennewwindow")) {
+                let mode = if verb_pre.eq_ignore_ascii_case("open") || verb_pre.eq_ignore_ascii_case("explore") {
+                    OpenMode::SameWindow
+                } else {
+                    if verb_pre.eq_ignore_ascii_case("opennewtab") {
+                        log("tab-open via=verb fallback=new-window");
+                    }
+                    OpenMode::NewWindow
+                };
+                log(&format!("context menu open-intercept verb='{verb_pre}'"));
+                if let Some(sel) = sel_open.take() {
+                    open_pidl(s, sel, mode);
+                }
+                DestroyMenu(hmenu);
+                return true;
+            }
             let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
             ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
             ici.fMask = 0x0000_4000 | 0x2000_0000; // CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE
@@ -1313,18 +1633,6 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             // DefView's New>Folder starts its rename edit off shell
             // notifications, which do not flow in this process (register
             // returns 0); drive the rename ourselves like new_folder does.
-            let verb_of = |mid: u32| -> String {
-                let mut vbuf = [0u16; 64];
-                if mid == 0 || mid == u32::MAX {
-                    return String::new();
-                }
-                let vr = pcm.GetCommandString((mid - 1) as usize, windows::Win32::UI::Shell::GCS_VERBW, None, windows::core::PSTR(vbuf.as_mut_ptr() as *mut u8), 64);
-                if vr.is_ok() {
-                    String::from_utf16_lossy(&vbuf[..vbuf.iter().position(|&c| c == 0).unwrap_or(0)])
-                } else {
-                    String::new()
-                }
-            };
             let verb = verb_of(id);
             // submenu ids (New > Folder) often have no verb of their own;
             // detect membership in the New submenu instead
@@ -1397,7 +1705,56 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if msg == WM_SETTEXT || msg == WM_GETTEXT || msg == WM_GETTEXTLENGTH {
             let r = DefWindowProcW(hwnd, msg, wp, lp);
             log(&format!("wndproc text msg=0x{msg:04X} wp={wp} -> {r}"));
+            if msg == WM_SETTEXT {
+                // v0.7.8: DefWindowProc redraws the system caption
+                // (Win7 buttons) on a text change; our caption is
+                // client-drawn, so repaint the frame synchronously
+                // over it — no system-button frame shows through.
+                force_frame_repaint(hwnd);
+            }
             return r;
+        }
+        if msg == WM_SETICON {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            force_frame_repaint(hwnd);
+            return r;
+        }
+        if msg == WM_ACTIVATE {
+            let r = DefWindowProcW(hwnd, msg, wp, lp);
+            s.active = (wp & 0xFFFF) != 0; // WA_INACTIVE = 0
+            force_frame_repaint(hwnd);
+            return r;
+        }
+        if msg == WM_FE_ICON_READY {
+            on_icon_ready(s, wp, lp);
+            return 0;
+        }
+        if msg == WM_FE_NAVDRIVES {
+            commands::on_nav_drives(s, wp as u64);
+            return 0;
+        }
+        if msg == WM_MBUTTONDOWN {
+            // Middle-click on a nav entry or breadcrumb segment:
+            // explicit new-window (tab) open.
+            let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
+            let (zone, sub) = chrome::hit_test(s, pt);
+            match zone {
+                chrome::ZONE_NAV if sub >= 0 && (sub as usize) < s.nav.len() => {
+                    if let Some(p) = s.nav[sub as usize].pidl.as_ref().and_then(|p| p.clone_pidl()) {
+                        log(&format!("middleclick nav idx={sub} (tab request -> new window)"));
+                        browser::open_new_window(&p);
+                    }
+                    return 0;
+                }
+                chrome::ZONE_CRUMB if sub >= 0 && (sub as usize) < s.crumbs.len() => {
+                    if let Some(p) = s.crumbs[sub as usize].pidl.clone_pidl() {
+                        log(&format!("middleclick crumb idx={sub} (tab request -> new window)"));
+                        browser::open_new_window(&p);
+                    }
+                    return 0;
+                }
+                _ => {}
+            }
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
             log(&format!("pre-match msg=0x{msg:04X} stylemsg=0x{:04X}", winrust_common::style::msg()));
@@ -1502,13 +1859,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         match msg {
+            // The client area is the whole window (our caption is
+            // client-drawn); WM_NCCALCSIZE returning 0 keeps it so
+            // for both wParam forms.
             WM_NCCALCSIZE => 0,
             WM_NCHITTEST => chrome::nc_hit_test(s, lp),
+            // Fully ours: no system NC painting at all (returning 0
+            // without DefWindowProc). The caption row is repainted
+            // by WM_PAINT; activation/text/icon changes force that
+            // repaint synchronously (see the pre-match handlers).
             WM_NCPAINT => 0,
             WM_NCACTIVATE => {
                 s.active = wp != 0;
-                s.invalidate();
+                force_frame_repaint(hwnd);
                 1
+            }
+            WM_WINDOWPOSCHANGED => {
+                let r = DefWindowProcW(hwnd, msg, wp, lp);
+                let pos = &*(lp as *const WINDOWPOS);
+                if pos.flags & SWP_FRAMECHANGED != 0 {
+                    force_frame_repaint(hwnd);
+                }
+                r
             }
             WM_ERASEBKGND => 1,
             WM_PAINT => {
@@ -1530,13 +1902,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_SIZE => {
                 chrome::layout(s);
                 chrome::apply_corner(s);
-                s.invalidate();
+                // Frame repaint with the client paint: a resize
+                // must never leave a system-drawn frame strip.
+                RedrawWindow(hwnd, null_mut(), null_mut(), RDW_FRAME | RDW_INVALIDATE);
                 0
             }
             WM_GETMINMAXINFO => {
                 let mmi = &mut *(lp as *mut MINMAXINFO);
                 mmi.ptMinTrackSize.x = s.sc(560);
                 mmi.ptMinTrackSize.y = s.sc(380);
+                // Maximise fills the work area, not the raw screen
+                // (taskbar stays visible; v0.7.8 default geometry).
+                let wa = work_area();
+                mmi.ptMaxPosition.x = wa.left;
+                mmi.ptMaxPosition.y = wa.top;
+                mmi.ptMaxSize.x = wa.right - wa.left;
+                mmi.ptMaxSize.y = wa.bottom - wa.top;
+                mmi.ptMaxTrackSize.x = wa.right - wa.left;
+                mmi.ptMaxTrackSize.y = wa.bottom - wa.top;
                 0
             }
             WM_MOUSEMOVE => {

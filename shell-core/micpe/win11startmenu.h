@@ -30,6 +30,16 @@ BOOL MicpeWin11StartMenuVisible();
 // Hide the Win11 start menu if it is visible (no-op otherwise).
 void MicpeHideWin11StartMenu();
 
+// v0.7.8: the single search surface. The taskbar search button and
+// the classic menu's search entry both land here: the Win11 start
+// menu opens (or, when already visible, stays open) with keyboard
+// focus in its search box, so every search entry point shares one
+// result set, one icon chain and one keyboard model (arrows move,
+// Enter opens, Esc clears/closes). Returns TRUE when handled;
+// FALSE when the window could not be created (logged), so the
+// caller may fall back to the classic menu.
+BOOL MicpeOpenWin11Search(HWND hwndBar);
+
 // Implemented in taskbar/desktopbar.cpp next to the ShowOrHideStartMenu
 // route point: mirror the menu's open state onto whichever start
 // button is visible (Win11 glyph button or classic button). The Win11

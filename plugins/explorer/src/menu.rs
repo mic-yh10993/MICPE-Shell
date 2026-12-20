@@ -7,6 +7,17 @@
 //! pills, separators and chevrons in the unified theme. Any failure
 //! falls back to the system menu (the caller logs it), never to a
 //! dead right-click.
+//!
+//! v0.7.8 UAF fix (field: submenu hover garble/flicker/crash): the
+//! submenu's MenuState Box was a local of open_submenu; it dropped
+//! when open_submenu returned while the child window's
+//! GWLP_USERDATA still pointed at it, so every submenu paint/hover
+//! read freed Item text. MenuState ownership now transfers into
+//! the window (Box::into_raw at creation, reclaimed exactly once
+//! in WM_DESTROY), for the root menu and submenus alike. Item text
+//! is an owned String in the MenuState, so its lifetime covers the
+//! whole menu lifetime; paint only ever reads through the live
+//! window state. GPL-3.0-or-later.
 
 use crate::chrome;
 use crate::{log, wide, State, Theme};
@@ -422,6 +433,22 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
             mii.cch = buf.len() as u32;
             GetMenuItemInfoW(hmenu, i as u32, 1, &mut mii);
             let raw = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]);
+            // Owner-draw items (and lazily populated submenu items)
+            // can report an empty MIIM_STRING text; GetMenuStringW
+            // is the second source. The text is copied into an
+            // owned String either way — paint never reads the
+            // HMENU's buffer (v0.7.8 UAF audit).
+            let raw = if raw.is_empty() && mii.fType & MFT_SEPARATOR == 0 {
+                let mut sbuf = [0u16; 256];
+                let n = GetMenuStringW(hmenu, i as u32, sbuf.as_mut_ptr(), sbuf.len() as i32, MF_BYPOSITION);
+                if n > 0 {
+                    String::from_utf16_lossy(&sbuf[..n as usize])
+                } else {
+                    raw
+                }
+            } else {
+                raw
+            };
             let (text, access) = strip_access(&raw);
             let separator = mii.fType & MFT_SEPARATOR != 0;
             let owner_draw = mii.fType & MFT_OWNERDRAW != 0;
@@ -651,7 +678,10 @@ fn paint(hwnd: HWND, s: &MenuState) {
                 }
                 continue;
             }
-            if matches!(it.bitmap_state, BitmapState::SystemAlpha | BitmapState::SystemOpaque(_)) {
+            if matches!(it.bitmap_state, BitmapState::SystemAlpha | BitmapState::SystemOpaque(_)) && !it.bitmap.is_null() && (it.bitmap as usize) >= 0x10000 {
+                // Handle-validity guard (v0.7.8): the bitmap is
+                // borrowed from the HMENU; a callback/system bitmap
+                // value must never reach the blit calls.
                 let mdc = CreateCompatibleDC(mem);
                 let obm = SelectObject(mdc, it.bitmap);
                 let mut bi: BITMAP = std::mem::zeroed();
@@ -744,6 +774,7 @@ fn close_child(hwnd: HWND, s: &mut MenuState) {
 fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
     unsafe {
         if idx < 0 || idx as usize >= s.items.len() {
+            log(&format!("submenu open refused idx={idx} items={}", s.items.len()));
             return;
         }
         let it = s.items[idx as usize].clone();
@@ -777,6 +808,12 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
             hmenu: it.submenu,
             ignore_up: opening_ignore_up(),
         });
+        // CI evidence: every submenu item's owned text, so a hover
+        // screenshot can be checked against readable text (v0.7.8).
+        log(&format!("submenu open parent-item={idx} items={}", child_state.items.len()));
+        for (i, cit) in child_state.items.iter().enumerate() {
+            log(&format!("submenu item idx={i} id={} text='{}' submenu={} disabled={} verb={} icon={}", cit.id, cit.text, !cit.submenu.is_null(), cit.disabled, cit.verb, icon_source_name(cit)));
+        }
         log_menu_icons(&child_state.items, "rust-sub");
         measure(&mut child_state);
         let mut wr: RECT = std::mem::zeroed();
@@ -792,7 +829,9 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
         if y + child_state.height > sh {
             y = (sh - child_state.height).max(0);
         }
-        let child = create_menu_window(&mut child_state, x, y);
+        // Ownership of child_state transfers into the window here
+        // (v0.7.8 UAF fix): the Box must outlive this function.
+        let child = create_menu_window(child_state, x, y);
         if !child.is_null() {
             s.child = child;
             ShowWindow(child, SW_SHOWNOACTIVATE);
@@ -805,12 +844,19 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
     }
 }
 
+/// Destroy a menu window and its open submenu chain. The
+/// MenuState Box is reclaimed in WM_DESTROY (exactly once: the
+/// USERDATA slot is cleared there first).
 fn destroy_menu(hwnd: HWND) {
     unsafe {
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return;
+        }
         let sp = state_of(hwnd);
         if !sp.is_null() {
             let child = (*sp).child;
             if !child.is_null() {
+                (*sp).child = null_mut();
                 destroy_menu(child);
             }
         }
@@ -818,24 +864,29 @@ fn destroy_menu(hwnd: HWND) {
     }
 }
 
-fn create_menu_window(s: &mut MenuState, x: i32, y: i32) -> HWND {
+/// Create a menu window owning `state`: the Box is leaked into
+/// GWLP_USERDATA and reclaimed in WM_DESTROY. On creation failure
+/// the Box is dropped here and null is returned.
+fn create_menu_window(state: Box<MenuState>, x: i32, y: i32) -> HWND {
     unsafe {
         let inst = GetModuleHandleW(null_mut());
         let class = wide(MENU_CLASS);
+        let (w, h, scale, owner) = (state.width, state.height, state.scale, state.owner);
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class.as_ptr(),
             wide("").as_ptr(),
             WS_POPUP,
-            x, y, s.width, s.height,
-            s.owner, null_mut(), inst, null_mut(),
+            x, y, w, h,
+            owner, null_mut(), inst, null_mut(),
         );
         if hwnd.is_null() {
+            drop(state);
             return null_mut();
         }
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, s as *mut MenuState as isize);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         let radius = winrust_common::style::mic_theme().radius.max(4);
-        let rgn = CreateRoundRectRgn(0, 0, s.width + 1, s.height + 1, sc(s.scale, radius * 2), sc(s.scale, radius * 2));
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(scale, radius * 2), sc(scale, radius * 2));
         SetWindowRgn(hwnd, rgn, 1);
         hwnd
     }
@@ -881,7 +932,15 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         let s = &mut *sp;
         match msg {
             WM_PAINT => {
-                paint(hwnd, s);
+                // A panic in paint (or in an extension's draw
+                // callback) must degrade to closing the menu with a
+                // crash-log trail, never unwind through the window
+                // procedure (v0.7.8 guard).
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| paint(hwnd, s)));
+                if r.is_err() {
+                    crate::crash_log("context menu paint panicked; closing menu");
+                    close_chain(s, 0);
+                }
                 0
             }
             WM_ERASEBKGND => 1,
@@ -889,7 +948,23 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
                 let idx = hit_item(s, pt);
                 if idx != s.hover {
+                    // Bounds guard (v0.7.8): hover repaint reads
+                    // items[idx]; hit_item already bounds it, but
+                    // the hover path never trusts an index blindly.
+                    if idx >= s.items.len() as i32 {
+                        crate::crash_log(&format!("menu hover index out of range idx={idx} items={}", s.items.len()));
+                        s.hover = -1;
+                        InvalidateRect(hwnd, null_mut(), 0);
+                        return 0;
+                    }
                     s.hover = idx;
+                    // CI hook: the hovered item's owned text, so a
+                    // hover screenshot can be matched to readable
+                    // text item by item.
+                    if idx >= 0 {
+                        let it = &s.items[idx as usize];
+                        log(&format!("menu-hover surface={} idx={idx} text='{}' submenu={}", if hwnd == s.root { "root" } else { "sub" }, it.text, !it.submenu.is_null()));
+                    }
                     InvalidateRect(hwnd, null_mut(), 0);
                     if idx >= 0 && !s.items[idx as usize].submenu.is_null() {
                         s.submenu_timer_item = idx;
@@ -981,7 +1056,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     v if v == VK_RIGHT => {
                         let idx = s.hover;
-                        if idx >= 0 && !s.items[idx as usize].submenu.is_null() {
+                        if idx >= 0 && (idx as usize) < s.items.len() && !s.items[idx as usize].submenu.is_null() {
                             open_submenu(hwnd, s, idx);
                             if !s.child.is_null() {
                                 SetFocus(s.child);
@@ -1055,7 +1130,21 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 close_chain(s, 0);
                 0
             }
-            WM_DESTROY => 0,
+            WM_DESTROY => {
+                // Reclaim the MenuState Box exactly once (v0.7.8
+                // ownership): clear the slot first so no re-entrant
+                // message can see the freed state, destroy any
+                // child chain, then drop. `s` is not touched after
+                // the drop.
+                let child = s.child;
+                s.child = null_mut();
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if !child.is_null() {
+                    destroy_menu(child);
+                }
+                drop(Box::from_raw(sp));
+                0
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
@@ -1151,27 +1240,37 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
         if y + root_state.height > sh {
             y = (pt.y - root_state.height).max(0);
         }
-        let hwnd = create_menu_window(&mut root_state, x, y);
+        let item_count = root_state.items.len();
+        // Ownership transfers into the window (v0.7.8): from here
+        // the root state is reached through state_of(hwnd), and
+        // WM_DESTROY reclaims it.
+        let hwnd = create_menu_window(root_state, x, y);
         if hwnd.is_null() {
             log("context menu: window creation failed");
             return 0;
         }
-        root_state.root = hwnd;
+        let root_ptr = state_of(hwnd);
+        if root_ptr.is_null() {
+            log("context menu: root state missing after creation");
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        (*root_ptr).root = hwnd;
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
-        log_menu_icons(&root_state.items, "rust");
-        HOOK_ROOT.with(|r| *r.borrow_mut() = root_state.as_mut() as *mut MenuState);
+        log_menu_icons(&(*root_ptr).items, "rust");
+        HOOK_ROOT.with(|r| *r.borrow_mut() = root_ptr);
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(menu_mouse_hook), GetModuleHandleW(null_mut()), 0);
         InvalidateRect(hwnd, null_mut(), 1);
         UpdateWindow(hwnd);
-        log(&format!("context menu shown items={} at {x},{y}", root_state.items.len()));
-        for it in root_state.items.iter() {
+        log(&format!("context menu shown items={item_count} at {x},{y}"));
+        for it in (*root_ptr).items.iter() {
             log(&format!("menu item id={} text='{}' access={:?} submenu={} disabled={} verb={} icon={}", it.id, it.text, it.access, !it.submenu.is_null(), it.disabled, it.verb, icon_source_name(it)));
         }
         // modal loop (TrackPopupMenu semantics)
         let mut msg: MSG = std::mem::zeroed();
-        while !root_state.done {
+        while !(*root_ptr).done {
             let r = GetMessageW(&mut msg, null_mut(), 0, 0);
             if r <= 0 {
                 break;
@@ -1179,7 +1278,7 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let result = root_state.result;
+        let result = (*root_ptr).result;
         if !hook.is_null() {
             UnhookWindowsHookEx(hook);
         }

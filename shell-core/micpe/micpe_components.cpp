@@ -14,6 +14,10 @@
 #include <shellapi.h>
 #include <tchar.h>
 #include <strsafe.h>
+#include <map>
+#include <mutex>
+#include <string>
+#include <vector>
 
 static void MicpeLog(LPCTSTR text)
 {
@@ -164,42 +168,6 @@ BOOL MicpeDirUsable(LPCTSTR dirPath)
 // First-run seeding
 // ---------------------------------------------------------------------------
 
-// Create a .lnk file if it does not exist yet. Exactly one of targetPath /
-// targetPidl describes the target. workDir and iconPath may be NULL;
-// iconIndex is the icon resource index in iconPath (negative = resource
-// id, e.g. -311 for a built-in ICO in the core exe). A NULL iconPath
-// leaves the icon to the shell, which resolves it from the target.
-static void MicpeCreateShortcut(LPCTSTR linkPath, LPCTSTR targetPath,
-                                LPCITEMIDLIST targetPidl, LPCTSTR workDir,
-                                LPCTSTR iconPath, int iconIndex)
-{
-    if (GetFileAttributes(linkPath) != INVALID_FILE_ATTRIBUTES)
-        return; // already seeded; never overwrite the user's shortcut
-
-    IShellLink *link = NULL;
-    HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
-                                  IID_IShellLink, (void **)&link);
-    if (FAILED(hr) || !link)
-        return;
-
-    if (targetPidl)
-        link->SetIDList(targetPidl);
-    else if (targetPath)
-        link->SetPath(targetPath);
-    if (workDir)
-        link->SetWorkingDirectory(workDir);
-    if (iconPath)
-        link->SetIconLocation(iconPath, iconIndex);
-
-    IPersistFile *persist = NULL;
-    hr = link->QueryInterface(IID_IPersistFile, (void **)&persist);
-    if (SUCCEEDED(hr) && persist) {
-        persist->Save(linkPath, TRUE);
-        persist->Release();
-    }
-    link->Release();
-}
-
 // TRUE when path names an existing file (not a directory).
 static BOOL MicpeFileExists(LPCTSTR path)
 {
@@ -208,64 +176,9 @@ static BOOL MicpeFileExists(LPCTSTR path)
            !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// MICPE-Shell v0.5.1: prune a seeded shortcut whose filesystem target no
-// longer exists in this image. MicpeCreateShortcut never overwrites an
-// existing .lnk, so a stale dead link (left by an older image or a
-// pre-seeded profile, e.g. a 注册表编辑器 link in an image without
-// regedit.exe) would otherwise stay dead forever. PIDL targets (此电脑)
-// carry no filesystem path and are kept.
-static void MicpePruneDeadShortcut(LPCTSTR linkPath)
-{
-    if (GetFileAttributes(linkPath) == INVALID_FILE_ATTRIBUTES)
-        return;
-    IShellLink *link = NULL;
-    HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
-                                  IID_IShellLink, (void **)&link);
-    if (FAILED(hr) || !link)
-        return;
-    IPersistFile *persist = NULL;
-    hr = link->QueryInterface(IID_IPersistFile, (void **)&persist);
-    if (SUCCEEDED(hr) && persist) {
-        if (SUCCEEDED(persist->Load(linkPath, STGM_READ))) {
-            TCHAR target[MAX_PATH] = TEXT("");
-            WIN32_FIND_DATA fd;
-            hr = link->GetPath(target, MAX_PATH, &fd, SLGP_RAWPATH);
-            if (SUCCEEDED(hr) && target[0]) {
-                TCHAR expanded[MAX_PATH];
-                DWORD len = ExpandEnvironmentStrings(target, expanded, MAX_PATH);
-                LPCTSTR check = (len > 0 && len <= MAX_PATH) ? expanded : target;
-                BOOL fsPath = (check[1] == TEXT(':')) ||
-                              (check[0] == TEXT('\\') && check[1] == TEXT('\\'));
-                if (fsPath && !MicpeFileExists(check)) {
-                    MicpeLog(TEXT("pruning dead seeded shortcut"));
-                    DeleteFile(linkPath);
-                }
-            }
-        }
-        persist->Release();
-    }
-    link->Release();
-}
-
-static void MicpePruneSeededShortcuts(LPCTSTR dir)
-{
-    static const LPCTSTR names[] = {
-        TEXT("设置"), TEXT("任务管理器"), TEXT("此电脑"),
-        TEXT("文件资源管理器"), TEXT("记事本"), TEXT("命令提示符"),
-        TEXT("注册表编辑器"), TEXT("画图"), TEXT("Windows PowerShell"),
-    };
-    if (!dir || !*dir)
-        return;
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
-        TCHAR linkPath[MAX_PATH];
-        if (SUCCEEDED(StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\%s.lnk"), dir, names[i])))
-            MicpePruneDeadShortcut(linkPath);
-    }
-}
-
 // Expand a %SystemRoot%-relative tool path and verify the tool exists.
-// Returns FALSE when the tool is absent from this PE image, so the start
-// menu never gains dead shortcuts.
+// Returns FALSE when the tool is absent from this PE image (used by
+// the system-known icon routes to locate system app executables).
 static BOOL MicpeSystemToolPath(LPCTSTR relativePath, LPTSTR buffer, DWORD bufferChars)
 {
     TCHAR pattern[MAX_PATH];
@@ -369,14 +282,239 @@ static void MicpeToWide(LPCTSTR s, LPWSTR out, int outChars)
 #endif
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.8: process-wide icon cache + direct resource reads.
+//
+// PE field evidence (run 350): SHGetFileInfo blocks the UI thread
+// for minutes, icon extraction stalls enumeration, and the same
+// icon was re-resolved (and re-logged) dozens of times. Icons now
+// resolve once per process: the cache holds shared HICONs (never
+// destroyed, negative results included) and callers receive owned
+// copies. The direct route reads icon groups straight out of PE
+// resources (LoadLibraryEx data-file/image-resource +
+// RT_GROUP_ICON + CreateIconFromResourceEx), bypassing the shell
+// icon services; imageres.dll / shell32.dll fall back to their
+// .mun resource files. Every result is pixel-checked.
+// ---------------------------------------------------------------------------
+
+static std::mutex &MicpeIconCacheMutex()
+{
+    static std::mutex m;
+    return m;
+}
+
+static std::map<std::wstring, HICON> &MicpeIconCacheMap()
+{
+    static std::map<std::wstring, HICON> c;
+    return c;
+}
+
+// TRUE when `key` was already resolved (sharedOut may be NULL: a
+// cached negative result).
+static bool MicpeIconCacheLookup(const std::wstring &key, HICON &sharedOut)
+{
+    std::lock_guard<std::mutex> lock(MicpeIconCacheMutex());
+    std::map<std::wstring, HICON>::const_iterator it = MicpeIconCacheMap().find(key);
+    if (it == MicpeIconCacheMap().end())
+        return false;
+    sharedOut = it->second;
+    return true;
+}
+
+// Store `shared` (may be NULL) under `key`; on a lost race the
+// first icon wins and the duplicate is destroyed. Callers must
+// re-lookup to get the canonical icon.
+static void MicpeIconCacheStore(const std::wstring &key, HICON shared)
+{
+    std::lock_guard<std::mutex> lock(MicpeIconCacheMutex());
+    if (MicpeIconCacheMap().find(key) == MicpeIconCacheMap().end())
+        MicpeIconCacheMap()[key] = shared;
+    else if (shared)
+        DestroyIcon(shared);
+}
+
+// Cache key "kind:lower(name):size".
+static std::wstring MicpeIconKey(LPCTSTR kind, LPCTSTR name, int size)
+{
+    WCHAR wkind[32];
+    WCHAR wname[MAX_PATH + 64];
+    MicpeToWide(kind, wkind, 32);
+    MicpeToWide(name ? name : TEXT(""), wname, MAX_PATH + 64);
+    std::wstring key = wkind;
+    key += L":";
+    for (WCHAR *p = wname; *p; ++p) {
+        WCHAR c = *p;
+        if (c >= L'A' && c <= L'Z')
+            c = (WCHAR)(c - L'A' + L'a');
+        key += c;
+    }
+    WCHAR tail[32];
+    StringCchPrintfW(tail, 32, L":%d", size);
+    key += tail;
+    return key;
+}
+
+// An owned, pixel-checked copy of a shared cached icon.
+static HICON MicpeIconCopyChecked(HICON shared, int size)
+{
+    if (!shared)
+        return NULL;
+    HICON copy = (HICON)CopyImage(shared, IMAGE_ICON, size, size, 0);
+    if (copy && MicpeIconUsable(copy, size))
+        return copy;
+    if (copy)
+        DestroyIcon(copy);
+    return NULL;
+}
+
+struct MicpeGroupName {
+    bool isId;
+    WORD id;
+    WCHAR name[64];
+};
+
+static BOOL CALLBACK MicpeCollectGroupName(HMODULE, LPCWSTR, LPWSTR lpName, LONG_PTR lParam)
+{
+    std::vector<MicpeGroupName> *names = (std::vector<MicpeGroupName> *)lParam;
+    MicpeGroupName g;
+    g.isId = false;
+    g.id = 0;
+    g.name[0] = 0;
+    if (((ULONG_PTR)lpName >> 16) == 0) {
+        g.isId = true;
+        g.id = (WORD)(ULONG_PTR)lpName;
+    } else {
+        lstrcpynW(g.name, lpName, 64);
+    }
+    names->push_back(g);
+    return TRUE;
+}
+
+// The icon group `index` out of an already-loaded data-file
+// module, pixel-checked. A negative index names a resource id;
+// a non-negative index is the ordinal in resource-directory
+// order, matching PrivateExtractIconsW.
+static HICON MicpeDirectResourceFromModule(HMODULE mod, int index, int size)
+{
+    LPCWSTR groupName = NULL;
+    WCHAR nameBuf[64] = {0};
+    if (index < 0) {
+        groupName = MAKEINTRESOURCEW((WORD)(-index));
+    } else {
+        std::vector<MicpeGroupName> names;
+        EnumResourceNamesW(mod, RT_GROUP_ICON, MicpeCollectGroupName, (LONG_PTR)&names);
+        if ((size_t)index >= names.size())
+            return NULL;
+        if (names[index].isId)
+            groupName = MAKEINTRESOURCEW(names[index].id);
+        else {
+            lstrcpynW(nameBuf, names[index].name, 64);
+            groupName = nameBuf;
+        }
+    }
+    HRSRC hrsrc = FindResourceW(mod, groupName, RT_GROUP_ICON);
+    if (!hrsrc)
+        return NULL;
+    HGLOBAL hglob = LoadResource(mod, hrsrc);
+    if (!hglob)
+        return NULL;
+    const BYTE *dir = (const BYTE *)LockResource(hglob);
+    if (!dir)
+        return NULL;
+    int iconId = LookupIconIdFromDirectoryEx((PBYTE)dir, TRUE, size, size, LR_DEFAULTCOLOR);
+    if (iconId <= 0)
+        return NULL;
+    hrsrc = FindResourceW(mod, MAKEINTRESOURCEW(iconId), RT_ICON);
+    if (!hrsrc)
+        return NULL;
+    DWORD resSize = SizeofResource(mod, hrsrc);
+    hglob = LoadResource(mod, hrsrc);
+    if (!hglob || resSize == 0)
+        return NULL;
+    const BYTE *bits = (const BYTE *)LockResource(hglob);
+    if (!bits)
+        return NULL;
+    HICON icon = CreateIconFromResourceEx((PBYTE)bits, resSize, TRUE, 0x00030000, size, size, LR_DEFAULTCOLOR);
+    if (!icon)
+        icon = CreateIconFromResourceEx((PBYTE)bits, resSize, TRUE, 0x00030000, 0, 0, LR_DEFAULTCOLOR);
+    if (!icon)
+        return NULL;
+    if (!MicpeIconUsable(icon, size)) {
+        DestroyIcon(icon);
+        return NULL;
+    }
+    return icon;
+}
+
+// The shared (cached) direct-read icon for (path, index, size),
+// or NULL. The path itself is tried first (the loader redirects
+// system dlls to their .mun); imageres.dll / shell32.dll then try
+// the .mun sibling and the Win11 SystemResources location.
+static HICON MicpeDirectResourceShared(LPCTSTR path, int index, int size)
+{
+    TCHAR keyName[MAX_PATH + 32];
+    StringCchPrintf(keyName, MAX_PATH + 32, TEXT("%s,%d"), path, index);
+    std::wstring key = MicpeIconKey(TEXT("direct"), keyName, size);
+    HICON shared = NULL;
+    if (MicpeIconCacheLookup(key, shared))
+        return shared;
+
+    TCHAR candidates[3][MAX_PATH];
+    int candCount = 0;
+    StringCchCopy(candidates[candCount++], MAX_PATH, path);
+    LPCTSTR base = _tcsrchr(path, TEXT('\\'));
+    base = base ? base + 1 : path;
+    if (_tcsicmp(base, TEXT("imageres.dll")) == 0 || _tcsicmp(base, TEXT("shell32.dll")) == 0) {
+        if (SUCCEEDED(StringCchPrintf(candidates[candCount], MAX_PATH, TEXT("%s.mun"), path)))
+            ++candCount;
+        TCHAR sysRes[MAX_PATH];
+        DWORD elen = ExpandEnvironmentStrings(TEXT("%SystemRoot%\\SystemResources\\"), sysRes, MAX_PATH);
+        if (elen > 0 && elen <= MAX_PATH &&
+            SUCCEEDED(StringCchPrintf(candidates[candCount], MAX_PATH, TEXT("%s%s.mun"), sysRes, base)))
+            ++candCount;
+    }
+
+    HICON result = NULL;
+    for (int i = 0; i < candCount && !result; ++i) {
+        if (!MicpeFileExists(candidates[i]))
+            continue;
+        WCHAR wpath[MAX_PATH];
+        MicpeToWide(candidates[i], wpath, MAX_PATH);
+        HMODULE mod = LoadLibraryExW(wpath, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+        if (!mod)
+            continue;
+        result = MicpeDirectResourceFromModule(mod, index, size);
+        FreeLibrary(mod);
+    }
+    MicpeIconCacheStore(key, result);
+    HICON canonical = NULL;
+    MicpeIconCacheLookup(key, canonical);
+    return canonical;
+}
+
+HICON MicpeDirectResourceIcon(LPCTSTR path, int index, int size)
+{
+    if (!path || !*path)
+        return NULL;
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    return MicpeIconCopyChecked(MicpeDirectResourceShared(path, index, size), size);
+}
+
 // TRUE when the icon resource (path, index) extracts at 32px and
 // draws real pixels. A negative index names a resource id
-// (imageres.dll,-109); PrivateExtractIconsW handles both, and .ico
-// files as well.
+// (imageres.dll,-109). v0.7.8: the direct resource read runs
+// first (pixel-checked inside, process-cached, so repeat probes
+// are free); PrivateExtractIconsW remains the fallback and also
+// covers .ico files.
 static BOOL MicpeProbeIconResource(LPCTSTR path, int index)
 {
     if (!path || !*path || !MicpeFileExists(path))
         return FALSE;
+    if (MicpeDirectResourceShared(path, index, 32))
+        return TRUE;
     WCHAR wpath[MAX_PATH];
     MicpeToWide(path, wpath, MAX_PATH);
     HICON icon = NULL;
@@ -648,26 +786,123 @@ static int MicpeProbeExtRegistry(LPCTSTR ext, LPCTSTR exePath, LPTSTR reason, DW
     return MicpeProbeClassesRegistry(sfaKey, NULL, exePath, reason, reasonChars);
 }
 
+// v0.7.8: SHGetFileInfo behind a worker thread + 2s timeout.
+// The shell icon services can block for minutes in a slim PE
+// (run 350); the caller (UI thread or the seeding path) gives up
+// after 2s and the worker destroys any late icon. The job is
+// reference-counted so neither side can free it under the other.
+struct MicpeShellIconJob {
+    TCHAR name[MAX_PATH];
+    DWORD attrs;
+    UINT flags;
+    HICON icon;
+    int iconIndex;
+    BOOL got;
+    HANDLE done;
+    volatile LONG abandoned;
+    volatile LONG refs;
+};
+
+static void MicpeShellIconJobRelease(MicpeShellIconJob *job)
+{
+    if (InterlockedDecrement(&job->refs) == 0) {
+        if (job->icon)
+            DestroyIcon(job->icon);
+        if (job->done)
+            CloseHandle(job->done);
+        delete job;
+    }
+}
+
+static DWORD WINAPI MicpeShellIconWorker(LPVOID param)
+{
+    MicpeShellIconJob *job = (MicpeShellIconJob *)param;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    SHFILEINFO fi;
+    ZeroMemory(&fi, sizeof(fi));
+    DWORD_PTR rc = SHGetFileInfo(job->name, job->attrs, &fi, sizeof(fi), job->flags);
+    HICON icon = (rc != 0 && fi.hIcon) ? fi.hIcon : NULL;
+    if (InterlockedCompareExchange(&job->abandoned, 0, 0) != 0) {
+        if (icon)
+            DestroyIcon(icon);
+    } else {
+        job->icon = icon;
+        job->iconIndex = fi.iIcon;
+        job->got = rc != 0;
+    }
+    SetEvent(job->done);
+    if (SUCCEEDED(hr))
+        CoUninitialize();
+    MicpeShellIconJobRelease(job);
+    return 0;
+}
+
+// Guarded SHGetFileInfo: TRUE when the call completed within 2s
+// and returned a result. iconOut (when non-NULL) receives the
+// owned HICON; indexOut (when non-NULL) the system icon index.
+static BOOL MicpeShellFileInfoGuarded(LPCTSTR name, DWORD attrs, UINT flags,
+                                      HICON *iconOut, int *indexOut)
+{
+    if (iconOut)
+        *iconOut = NULL;
+    if (indexOut)
+        *indexOut = -1;
+    MicpeShellIconJob *job = new MicpeShellIconJob();
+    ZeroMemory(job, sizeof(*job));
+    StringCchCopy(job->name, MAX_PATH, name);
+    job->attrs = attrs;
+    job->flags = flags;
+    job->iconIndex = -1;
+    job->refs = 2;
+    job->done = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (!job->done) {
+        delete job;
+        return FALSE;
+    }
+    HANDLE th = CreateThread(NULL, 0, MicpeShellIconWorker, job, 0, NULL);
+    if (!th) {
+        CloseHandle(job->done);
+        delete job;
+        return FALSE;
+    }
+    CloseHandle(th);
+    BOOL ok = FALSE;
+    if (WaitForSingleObject(job->done, 2000) == WAIT_OBJECT_0) {
+        ok = job->got;
+        if (job->icon && iconOut) {
+            *iconOut = job->icon;
+            job->icon = NULL;
+        }
+        if (indexOut)
+            *indexOut = job->iconIndex;
+    } else {
+        InterlockedExchange(&job->abandoned, 1);
+    }
+    MicpeShellIconJobRelease(job);
+    return ok;
+}
+
 // System image-list indexes of the generic document / generic app
 // icons (same probes as the Rust side): an SHGetFileInfo result
 // landing on one of these is a placeholder, not a system icon.
+// v0.7.8: probed once behind the timeout guard (std::call_once,
+// so worker threads cannot race the initialisation).
 static void MicpeGenericIconIndexes(int *docIdx, int *appIdx)
 {
-    static int cachedDoc = -2, cachedApp = -2;
-    if (cachedDoc == -2) {
-        cachedDoc = -1;
-        cachedApp = -1;
-        static const LPCTSTR names[2] = { TEXT("micpe-probe.zzz9"), TEXT("micpe-probe.exe") };
-        int *outs[2] = { &cachedDoc, &cachedApp };
-        for (int i = 0; i < 2; ++i) {
-            SHFILEINFO fi;
-            ZeroMemory(&fi, sizeof(fi));
-            DWORD_PTR rc = SHGetFileInfo(names[i], FILE_ATTRIBUTE_NORMAL, &fi, sizeof(fi),
-                                         SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-            if (rc != 0)
-                *outs[i] = fi.iIcon;
-        }
-    }
+    static int cachedDoc = -1, cachedApp = -1;
+    static std::once_flag once;
+    std::call_once(once, []() {
+        int idx = -1;
+        if (MicpeShellFileInfoGuarded(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL,
+                                      SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
+                                      NULL, &idx))
+            cachedDoc = idx;
+        idx = -1;
+        if (MicpeShellFileInfoGuarded(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL,
+                                      SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
+                                      NULL, &idx))
+            cachedApp = idx;
+    });
     *docIdx = cachedDoc;
     *appIdx = cachedApp;
 }
@@ -679,12 +914,11 @@ static BOOL MicpeShellProbeClsid(LPCTSTR clsid)
 {
     TCHAR name[MAX_PATH];
     StringCchPrintf(name, MAX_PATH, TEXT("::%s"), clsid);
-    SHFILEINFO fi;
-    ZeroMemory(&fi, sizeof(fi));
-    if (SHGetFileInfo(name, 0, &fi, sizeof(fi), SHGFI_ICON | SHGFI_LARGEICON) == 0 || !fi.hIcon)
+    HICON icon = NULL;
+    if (!MicpeShellFileInfoGuarded(name, 0, SHGFI_ICON | SHGFI_LARGEICON, &icon, NULL) || !icon)
         return FALSE;
-    BOOL ok = MicpeIconUsable(fi.hIcon, 32);
-    DestroyIcon(fi.hIcon);
+    BOOL ok = MicpeIconUsable(icon, 32);
+    DestroyIcon(icon);
     return ok;
 }
 
@@ -692,19 +926,20 @@ static BOOL MicpeShellProbeClsid(LPCTSTR clsid)
 // TRUE when SHGetFileInfo returns a usable, non-generic icon.
 static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
 {
-    SHFILEINFO fi;
-    ZeroMemory(&fi, sizeof(fi));
-    if (SHGetFileInfo(name, attrs, &fi, sizeof(fi),
-                      SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES) == 0 || !fi.hIcon)
+    HICON icon = NULL;
+    int iIcon = -1;
+    if (!MicpeShellFileInfoGuarded(name, attrs,
+                                   SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+                                   &icon, &iIcon) || !icon)
         return FALSE;
-    BOOL ok = MicpeIconUsable(fi.hIcon, 32);
-    DestroyIcon(fi.hIcon);
+    BOOL ok = MicpeIconUsable(icon, 32);
+    DestroyIcon(icon);
     if (!ok)
         return FALSE;
     if (checkGeneric) {
         int docIdx, appIdx;
         MicpeGenericIconIndexes(&docIdx, &appIdx);
-        if ((docIdx >= 0 && fi.iIcon == docIdx) || (appIdx >= 0 && fi.iIcon == appIdx))
+        if ((docIdx >= 0 && iIcon == docIdx) || (appIdx >= 0 && iIcon == appIdx))
             return FALSE;
     }
     return TRUE;
@@ -724,7 +959,9 @@ static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
 // ---------------------------------------------------------------------------
 
 // Extract one icon resource at exactly `size` px and keep it only
-// when it draws real pixels at that size.
+// when it draws real pixels at that size. v0.7.8: the direct
+// resource read runs first; PrivateExtractIconsW is the fallback
+// for resources the direct route cannot read.
 static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
 {
     if (!path || !*path || !MicpeFileExists(path))
@@ -733,6 +970,9 @@ static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
         size = 8;
     if (size > 256)
         size = 256;
+    HICON direct = MicpeDirectResourceIcon(path, index, size);
+    if (direct)
+        return direct;
     WCHAR wpath[MAX_PATH];
     MicpeToWide(path, wpath, MAX_PATH);
     HICON icon = NULL;
@@ -829,8 +1069,9 @@ static BOOL MicpeKnownFromRegistry(LPCTSTR name, LPCTSTR exePath, int size,
     return FALSE;
 }
 
-// Shell route: SHGetFileInfo on the namespace CLSID, rejected when
-// blank or when the system image-list index is one of the generic
+// Shell route: SHGetFileInfo on the namespace CLSID (v0.7.8:
+// behind the worker-thread timeout guard), rejected when blank
+// or when the system image-list index is one of the generic
 // placeholders. The icon is resized to `size` when the shell
 // handed back a different size.
 static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
@@ -838,24 +1079,24 @@ static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
 {
     TCHAR name[MAX_PATH];
     StringCchPrintf(name, MAX_PATH, TEXT("::%s"), clsid);
-    SHFILEINFO fi;
-    ZeroMemory(&fi, sizeof(fi));
     UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX |
                  (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-    if (SHGetFileInfo(name, 0, &fi, sizeof(fi), flags) == 0 || !fi.hIcon)
+    HICON shellIcon = NULL;
+    int shellIndex = -1;
+    if (!MicpeShellFileInfoGuarded(name, 0, flags, &shellIcon, &shellIndex) || !shellIcon)
         return NULL;
     int docIdx, appIdx;
     MicpeGenericIconIndexes(&docIdx, &appIdx);
-    BOOL generic = (docIdx >= 0 && fi.iIcon == docIdx) ||
-                   (appIdx >= 0 && fi.iIcon == appIdx);
-    if (generic || !MicpeIconUsable(fi.hIcon, size)) {
-        DestroyIcon(fi.hIcon);
+    BOOL generic = (docIdx >= 0 && shellIndex == docIdx) ||
+                   (appIdx >= 0 && shellIndex == appIdx);
+    if (generic || !MicpeIconUsable(shellIcon, size)) {
+        DestroyIcon(shellIcon);
         return NULL;
     }
     StringCchPrintf(detailOut, detailChars, TEXT("shell::%s"), clsid);
     ICONINFO ii;
     ZeroMemory(&ii, sizeof(ii));
-    if (GetIconInfo(fi.hIcon, &ii)) {
+    if (GetIconInfo(shellIcon, &ii)) {
         BITMAP bm;
         BOOL dimsKnown = ii.hbmColor &&
                          GetObject(ii.hbmColor, sizeof(bm), &bm) &&
@@ -867,14 +1108,14 @@ static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
         if (ii.hbmColor)
             DeleteObject(ii.hbmColor);
         if (w != size || h != size) {
-            HICON copy = (HICON)CopyImage(fi.hIcon, IMAGE_ICON, size, size, 0);
+            HICON copy = (HICON)CopyImage(shellIcon, IMAGE_ICON, size, size, 0);
             if (copy) {
-                DestroyIcon(fi.hIcon);
+                DestroyIcon(shellIcon);
                 return copy;
             }
         }
     }
-    return fi.hIcon;
+    return shellIcon;
 }
 
 // Genuine Windows app exe usable as an icon source for `name`, or
@@ -974,12 +1215,68 @@ static HICON MicpeKnownFromStock(LPCTSTR name, int size,
     return sii.hIcon;
 }
 
+// v0.7.8 direct table for the known names (ICON-DIRECTREAD-MAP):
+// settings takes the imageres gear (-67..-69), explorer the
+// imageres computer artwork (-109/-15), read straight out of the
+// resource directory before any registry or shell-service route.
+// With wantIcon set the HICON at `size` is returned; otherwise
+// the probing (path, index) location form is returned.
+static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
+                                 HICON *iconOut,
+                                 LPTSTR pathOut, DWORD pathChars, int *indexOut,
+                                 LPTSTR detailOut, DWORD detailChars)
+{
+    static const int settingsIdx[3] = { -67, -68, -69 };
+    static const int explorerIdx[2] = { -109, -15 };
+    const int *indexes = NULL;
+    int count = 0;
+    if (!name)
+        return FALSE;
+    if (_tcsicmp(name, TEXT("settings")) == 0) {
+        indexes = settingsIdx;
+        count = 3;
+    } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
+        indexes = explorerIdx;
+        count = 2;
+    } else {
+        return FALSE;
+    }
+    TCHAR imageres[MAX_PATH];
+    if (!MicpeSystemToolPath(TEXT("System32\\imageres.dll"), imageres, MAX_PATH))
+        return FALSE;
+    for (int i = 0; i < count; ++i) {
+        if (wantIcon) {
+            HICON icon = MicpeDirectResourceIcon(imageres, indexes[i], size);
+            if (!icon)
+                continue;
+            *iconOut = icon;
+        } else {
+            if (!MicpeDirectResourceShared(imageres, indexes[i], 32))
+                continue;
+            if (FAILED(StringCchCopy(pathOut, pathChars, imageres)))
+                continue;
+            *indexOut = indexes[i];
+        }
+        StringCchPrintf(detailOut, detailChars, TEXT("direct:imageres.dll,%d"), indexes[i]);
+        return TRUE;
+    }
+    return FALSE;
+}
+
 HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
 {
     if (size < 8)
         size = 8;
     if (size > 256)
         size = 256;
+    // v0.7.8: process-wide cache — each (name, size) resolves once
+    // and logs once (the PE log showed settings resolved 38
+    // times). Callers still receive an owned copy.
+    std::wstring key = MicpeIconKey(TEXT("known"), name ? name : TEXT(""), size);
+    HICON shared = NULL;
+    if (MicpeIconCacheLookup(key, shared))
+        return MicpeIconCopyChecked(shared, size);
+
     TCHAR exePath[MAX_PATH] = TEXT("");
     GetModuleFileName(NULL, exePath, MAX_PATH);
     HICON icon = NULL;
@@ -987,12 +1284,15 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     TCHAR detail[256] = TEXT("no-usable-system-icon");
     if (name && (_tcsicmp(name, TEXT("explorer")) == 0 ||
                  _tcsicmp(name, TEXT("settings")) == 0)) {
-        // v0.7.5 route order: explorer takes the genuine
-        // explorer.exe app icon only (no Folder registry/shell
-        // route); settings takes the Settings CLSID registry
-        // route, then the shell namespace icon, then the genuine
+        // v0.7.8 route order: the direct imageres table first,
+        // then explorer takes the genuine explorer.exe app icon;
+        // settings takes the Settings CLSID registry route, then
+        // the shell namespace icon (guarded), then the genuine
         // SystemSettings.exe app icon, then the stock gear.
-        if (_tcsicmp(name, TEXT("explorer")) == 0) {
+        if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                 NULL, 0, NULL, detail, 256)) {
+            source = TEXT("system");
+        } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
             if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
                                          NULL, 0, NULL, detail, 256))
                 source = TEXT("system");
@@ -1017,296 +1317,149 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
     }
+    // The resolved icon becomes the shared cached icon (NULL
+    // caches the negative verdict); only this resolving call logs.
+    MicpeIconCacheStore(key, icon);
+    HICON canonical = NULL;
+    MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
     StringCchPrintf(msg, 512, TEXT("icon known:%s:%d source=%s detail=%s"),
                     name ? name : TEXT(""), size, source, detail);
     MicpeSeedLog(msg);
-    return icon;
+    return MicpeIconCopyChecked(canonical, size);
 }
 
-// File+index form of the same routes (settings: registry, then
-// the app exe; explorer: the app exe; the shell and stock routes
-// have no file location) for seeded shortcut icon locations. TRUE
-// only when the location probes usable, so a shortcut never
-// points at a blank icon.
-static BOOL MicpeSystemKnownIconLocation(LPCTSTR name,
-                                         LPTSTR pathOut, DWORD pathChars,
-                                         int *indexOut,
-                                         LPTSTR detailOut, DWORD detailChars)
+// v0.7.8: an executable's own icon, direct resource read first
+// (inside MicpeExtractIconAtSize), process-cached by path + size
+// so task buttons and pinned icons resolve each exe once.
+HICON MicpeAppIcon(LPCTSTR exePath, int size)
 {
-    TCHAR exePath[MAX_PATH] = TEXT("");
-    GetModuleFileName(NULL, exePath, MAX_PATH);
-    if (MicpeKnownFromRegistry(name, exePath, 32, FALSE, NULL,
-                               pathOut, pathChars, indexOut,
-                               detailOut, detailChars))
-        return TRUE;
-    return MicpeKnownFromSystemFile(name, 32, FALSE, NULL,
-                                    pathOut, pathChars, indexOut,
-                                    detailOut, detailChars);
-}
-
-// Seed one "<linkName>.lnk" into one directory. v0.7.3: the icon
-// location is system-first — the target's own icon when it probes
-// usable (or no icon location at all for PIDL targets, letting the
-// shell resolve the namespace icon), the built-in ICO `builtinResId`
-// in the core exe only when the target probe fails. v0.7.4:
-// Settings / File Explorer targets take the system-known location
-// (MicpeSystemKnownIconLocation, verdict "system-known") ahead of
-// the target's own icon. An existing
-// seeded shortcut keeps its target; only a stale icon location
-// (empty, the target itself, or our core exe) is refreshed, never
-// a location the user set.
-static void MicpeSeedShortcut(LPCTSTR dir, LPCTSTR linkName, LPCTSTR targetPath,
-                              LPCITEMIDLIST targetPidl, LPCTSTR workDir,
-                              int builtinResId)
-{
-    TCHAR linkPath[MAX_PATH];
-    if (FAILED(StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\%s.lnk"), dir, linkName)))
-        return;
-
-    TCHAR corePath[MAX_PATH] = TEXT("");
-    GetModuleFileName(NULL, corePath, MAX_PATH);
-    LPCTSTR iconPath = NULL;
-    int iconIndex = 0;
-    LPCTSTR iconVerdict = TEXT("none(system-resolves)");
-    // v0.7.4: the Settings component and the File Explorer seed
-    // (target = the core exe itself) take the system-known icon
-    // location first; their own exe icons are generic. The stale
-    // refresh below already treats an icon location of the target
-    // itself or of the core exe as stale, so shortcuts seeded by
-    // older versions move onto the system-known location here.
-    TCHAR knownPath[MAX_PATH] = TEXT("");
-    int knownIndex = 0;
-    TCHAR knownDetail[192] = TEXT("");
-    LPCTSTR knownName = NULL;
-    if (targetPath) {
-        LPCTSTR targetName = _tcsrchr(targetPath, TEXT('\\'));
-        targetName = targetName ? targetName + 1 : targetPath;
-        LPCTSTR coreName = _tcsrchr(corePath, TEXT('\\'));
-        coreName = coreName ? coreName + 1 : corePath;
-        if (_tcsicmp(targetName, MICPE_EXE_SETTINGS) == 0)
-            knownName = TEXT("settings");
-        else if (_tcsicmp(targetName, TEXT("MICPE-Explorer.exe")) == 0 ||
-                 (coreName[0] && _tcsicmp(targetName, coreName) == 0) ||
-                 (corePath[0] && _tcsicmp(targetPath, corePath) == 0))
-            knownName = TEXT("explorer");
-    }
-    if (knownName &&
-        MicpeSystemKnownIconLocation(knownName, knownPath, MAX_PATH,
-                                     &knownIndex, knownDetail, 192)) {
-        iconPath = knownPath;
-        iconIndex = knownIndex;
-        iconVerdict = TEXT("system-known");
-    } else if (targetPath) {
-        if (MicpeProbeIconResource(targetPath, 0)) {
-            iconPath = targetPath;
-            iconIndex = 0;
-            iconVerdict = TEXT("system-target");
-        } else if (builtinResId > 0 && corePath[0]) {
-            iconPath = corePath;
-            iconIndex = -builtinResId;
-            iconVerdict = TEXT("builtin");
-        }
-    }
-
-    TCHAR msg[MAX_PATH + 128];
-    StringCchPrintf(msg, MAX_PATH + 128, TEXT("seed-shortcut %s icon=%s"), linkPath, iconVerdict);
+    if (!exePath || !*exePath || !MicpeFileExists(exePath))
+        return NULL;
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    std::wstring key = MicpeIconKey(TEXT("app"), exePath, size);
+    HICON shared = NULL;
+    if (MicpeIconCacheLookup(key, shared))
+        return MicpeIconCopyChecked(shared, size);
+    HICON icon = MicpeExtractIconAtSize(exePath, 0, size);
+    MicpeIconCacheStore(key, icon);
+    HICON canonical = NULL;
+    MicpeIconCacheLookup(key, canonical);
+    TCHAR msg[512];
+    StringCchPrintf(msg, 512, TEXT("icon app:%s:%d source=%s detail=%s"),
+                    exePath, size,
+                    canonical ? TEXT("system") : TEXT("none"),
+                    canonical ? TEXT("exe-resource-direct") : TEXT("no-usable-exe-icon"));
     MicpeSeedLog(msg);
-
-    if (GetFileAttributes(linkPath) == INVALID_FILE_ATTRIBUTES) {
-        MicpeCreateShortcut(linkPath, targetPath, targetPidl, workDir, iconPath, iconIndex);
-        return;
-    }
-    // Refresh a stale icon location on the already-seeded shortcut.
-    IShellLink *link = NULL;
-    HRESULT hr = CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
-                                  IID_IShellLink, (void **)&link);
-    if (FAILED(hr) || !link)
-        return;
-    IPersistFile *persist = NULL;
-    hr = link->QueryInterface(IID_IPersistFile, (void **)&persist);
-    if (SUCCEEDED(hr) && persist) {
-        if (SUCCEEDED(persist->Load(linkPath, STGM_READWRITE))) {
-            TCHAR curPath[MAX_PATH] = TEXT("");
-            int curIndex = 0;
-            link->GetIconLocation(curPath, MAX_PATH, &curIndex);
-            BOOL stale = curPath[0] == TEXT('\0') ||
-                         (targetPath && _tcsicmp(curPath, targetPath) == 0) ||
-                         (corePath[0] && _tcsicmp(curPath, corePath) == 0);
-            // v0.7.5: system-known seeds (Settings / File Explorer)
-            // are ours to keep current: when the known route
-            // resolves, refresh the icon location to it so shortcuts
-            // seeded by older versions move off the Folder / Control
-            // Panel locations onto the app icons.
-            if (knownName && iconPath == knownPath)
-                stale = TRUE;
-            if (stale) {
-                LPCTSTR wantPath = iconPath ? iconPath : TEXT("");
-                if (_tcsicmp(curPath, wantPath) != 0 || curIndex != iconIndex) {
-                    link->SetIconLocation(wantPath, iconIndex);
-                    persist->Save(linkPath, TRUE);
-                }
-            }
-        }
-        persist->Release();
-    }
-    link->Release();
+    return MicpeIconCopyChecked(canonical, size);
 }
 
-// Seed one shortcut into both start-menu layers. Either directory may be
-// empty when its special folder could not be resolved; the other layer is
-// still seeded.
-static void MicpeSeedShortcutBoth(LPCTSTR startMenuDir, LPCTSTR programsDir,
-                                  LPCTSTR linkName, LPCTSTR targetPath,
-                                  LPCITEMIDLIST targetPidl, LPCTSTR workDir,
-                                  int builtinResId)
+// An owned, pixel-checked copy of a window/class icon. The shared
+// default app icon (IDI_APPLICATION) counts as "no icon" so the
+// chain can fall through to the owning exe's resource.
+static HICON MicpeWindowCopyChecked(HICON src, int size)
 {
-    if (startMenuDir && *startMenuDir)
-        MicpeSeedShortcut(startMenuDir, linkName, targetPath, targetPidl, workDir, builtinResId);
-    if (programsDir && *programsDir)
-        MicpeSeedShortcut(programsDir, linkName, targetPath, targetPidl, workDir, builtinResId);
+    if (!src)
+        return NULL;
+    if (src == LoadIcon(NULL, IDI_APPLICATION))
+        return NULL;
+    HICON copy = (HICON)CopyImage(src, IMAGE_ICON, size, size, 0);
+    if (copy && MicpeIconUsable(copy, size))
+        return copy;
+    if (copy)
+        DestroyIcon(copy);
+    return NULL;
 }
 
-static void MicpeSeedStartMenuShortcuts()
+#ifndef PROCESS_QUERY_LIMITED_INFORMATION
+#define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
+#endif
+
+static BOOL MicpeWindowExePathInternal(HWND hwnd, LPTSTR pathOut, DWORD pathChars)
 {
-    // Which layer shows where (taskbar/startmenu.cpp, StartMenuRoot):
-    // the root menu enumerates CSIDL_STARTMENU and shows its entries at
-    // the top level (only the "Programs" folder entry itself is hidden
-    // there), while CSIDL_PROGRAMS entries appear solely inside the
-    // 程序 submenu. Seed both layers: the CSIDL_STARTMENU copies are
-    // what the user sees on first open, the CSIDL_PROGRAMS copies keep
-    // the canonical location populated. Seeding only Programs left the
-    // entries one submenu deep, which read as "not in the start menu".
-    TCHAR startMenuDir[MAX_PATH] = TEXT("");
-    if (SHGetSpecialFolderPath(NULL, startMenuDir, CSIDL_STARTMENU, TRUE))
-        SHCreateDirectoryEx(NULL, startMenuDir, NULL);
-    else
-        startMenuDir[0] = TEXT('\0');
-
-    TCHAR programsDir[MAX_PATH] = TEXT("");
-    if (SHGetSpecialFolderPath(NULL, programsDir, CSIDL_PROGRAMS, TRUE))
-        SHCreateDirectoryEx(NULL, programsDir, NULL);
-    else
-        programsDir[0] = TEXT('\0');
-
-    if (!*startMenuDir && !*programsDir)
-        return;
-
-    // MICPE-Shell v0.5.1: drop stale seeded links whose targets are not
-    // in this image before re-seeding by existence.
-    MicpePruneSeededShortcuts(startMenuDir);
-    MicpePruneSeededShortcuts(programsDir);
-
-    TCHAR moduleDir[MAX_PATH] = TEXT("");
-    MicpeModuleDirPath(moduleDir, MAX_PATH);
-
-    TCHAR targetPath[MAX_PATH];
-
-    // 设置 / 任务管理器: sibling component exes, seeded only when the
-    // component is actually present next to the core. The last
-    // argument is the built-in ICO used only when the target's own
-    // icon probes unusable (v0.7.3 system-first seeding).
-    if (MicpeSiblingPath(MICPE_EXE_SETTINGS, targetPath, MAX_PATH) &&
-        MicpeFileExists(targetPath))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("设置"),
-                              targetPath, NULL, moduleDir, 311);
-    if (MicpeSiblingPath(MICPE_EXE_TASKMGR, targetPath, MAX_PATH) &&
-        MicpeFileExists(targetPath))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("任务管理器"),
-                              targetPath, NULL, moduleDir, 311);
-
-    // 此电脑: shell namespace item, linked by PIDL so it opens the
-    // namespace folder rather than a file path. No icon location:
-    // the shell resolves the namespace icon (system-first, with the
-    // smart DefaultIcon seed as the built-in gap-filler).
-    PIDLIST_ABSOLUTE pidl = NULL;
-    if (SUCCEEDED(SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-                                     NULL, &pidl, 0, NULL)) && pidl) {
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("此电脑"),
-                              NULL, pidl, NULL, 0);
-        CoTaskMemFree(pidl);
-    }
-
-    // 文件资源管理器: the core itself (a second instance opens a file
-    // window through explorer_main when the desktop is already running).
-    TCHAR selfPath[MAX_PATH];
-    if (GetModuleFileName(NULL, selfPath, MAX_PATH) > 0)
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("文件资源管理器"),
-                              selfPath, NULL, moduleDir, 300);
-
-    // PE standard system tools. Each target is existence-checked first;
-    // a tool missing from this PE image is skipped, never seeded as a
-    // dead shortcut. notepad/regedit also exist directly under
-    // %SystemRoot% on some images, so fall back to that location.
-    if (MicpeSystemToolPath(TEXT("System32\\notepad.exe"), targetPath, MAX_PATH) ||
-        MicpeSystemToolPath(TEXT("notepad.exe"), targetPath, MAX_PATH))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("记事本"),
-                              targetPath, NULL, NULL, 304);
-
-    TCHAR system32Dir[MAX_PATH] = TEXT("");
-    ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32"), system32Dir, MAX_PATH);
-    if (MicpeSystemToolPath(TEXT("System32\\cmd.exe"), targetPath, MAX_PATH))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("命令提示符"),
-                              targetPath, NULL,
-                              *system32Dir ? system32Dir : NULL, 311);
-
-    if (MicpeSystemToolPath(TEXT("System32\\regedit.exe"), targetPath, MAX_PATH) ||
-        MicpeSystemToolPath(TEXT("regedit.exe"), targetPath, MAX_PATH))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("注册表编辑器"),
-                              targetPath, NULL, NULL, 311);
-
-    if (MicpeSystemToolPath(TEXT("System32\\mspaint.exe"), targetPath, MAX_PATH))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("画图"),
-                              targetPath, NULL, NULL, 305);
-
-    if (MicpeSystemToolPath(TEXT("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
-                            targetPath, MAX_PATH))
-        MicpeSeedShortcutBoth(startMenuDir, programsDir, TEXT("Windows PowerShell"),
-                              targetPath, NULL, NULL, 311);
-}
-
-static BOOL MicpeNameSpaceHasMyComputer(HKEY root)
-{
-    HKEY key = NULL;
-    LONG rc = RegOpenKeyEx(root,
-        TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
-        0, KEY_READ, &key);
-    if (rc != ERROR_SUCCESS)
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid)
         return FALSE;
-    RegCloseKey(key);
-    return TRUE;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc)
+        return FALSE;
+    WCHAR wpath[MAX_PATH];
+    DWORD n = MAX_PATH;
+    BOOL ok = QueryFullProcessImageNameW(proc, 0, wpath, &n);
+    CloseHandle(proc);
+    if (!ok)
+        return FALSE;
+#ifdef UNICODE
+    return SUCCEEDED(StringCchCopyW(pathOut, pathChars, wpath));
+#else
+    return WideCharToMultiByte(CP_ACP, 0, wpath, -1, pathOut, (int)pathChars, NULL, NULL) > 0;
+#endif
 }
 
-static void MicpeSeedDesktopFallback()
+#ifdef _WIN64
+#define MICPE_GCLP_HICON GCLP_HICON
+#define MICPE_GCLP_HICONSM GCLP_HICONSM
+#else
+#define MICPE_GCLP_HICON GCL_HICON
+#define MICPE_GCLP_HICONSM GCL_HICONSM
+#endif
+
+// v0.7.8: identity-first window icon for task buttons. The
+// window's own icon wins (WM_GETICON with a 200ms abort-if-hung
+// guard, then the class icons); the owning exe's identity is the
+// last stage (MICPE Settings / File Explorer through the
+// system-known icons, everything else through its exe resource).
+// Every stage is pixel-checked, so the generic placeholder never
+// replaces a good icon.
+HICON MicpeWindowIcon(HWND hwnd, int size)
 {
-    // The desktop shell view shows 此电脑 only when the NameSpace
-    // registration exists. When the PE registry lacks it, drop a plain
-    // shortcut on the desktop so the entry is never missing. The
-    // shortcut carries no icon location: the shell resolves the
-    // namespace icon system-first (the smart DefaultIcon seed fills
-    // the gap only when the system icon probes unusable).
-    // v0.7.3: no Recycle Bin desktop shortcut is ever seeded here —
-    // the Recycle Bin desktop icon is hidden by directive
-    // (HideDesktopIcons, see MicpeSeedHideRecycleDesktop); the bin
-    // stays reachable inside Explorer through its namespace
-    // registration, which is left untouched.
-    if (MicpeNameSpaceHasMyComputer(HKEY_LOCAL_MACHINE) ||
-        MicpeNameSpaceHasMyComputer(HKEY_CURRENT_USER))
-        return;
-
-    TCHAR desktopDir[MAX_PATH];
-    if (!SHGetSpecialFolderPath(NULL, desktopDir, CSIDL_DESKTOPDIRECTORY, TRUE))
-        return;
-
-    PIDLIST_ABSOLUTE pidl = NULL;
-    if (SUCCEEDED(SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-                                     NULL, &pidl, 0, NULL)) && pidl) {
-        TCHAR linkPath[MAX_PATH];
-        StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\此电脑.lnk"), desktopDir);
-        MicpeCreateShortcut(linkPath, NULL, pidl, NULL, NULL, 0);
-        MicpeSeedLog(TEXT("desktop-fallback: ThisPC shortcut seeded (icon system-resolves); recycle shortcut not seeded"));
-        CoTaskMemFree(pidl);
+    if (!hwnd || !IsWindow(hwnd))
+        return NULL;
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    UINT order[3] = {
+        size > 24 ? (UINT)ICON_BIG : (UINT)ICON_SMALL,
+        (UINT)ICON_SMALL2,
+        size > 24 ? (UINT)ICON_SMALL : (UINT)ICON_BIG,
+    };
+    for (int i = 0; i < 3; ++i) {
+        DWORD_PTR result = 0;
+        SendMessageTimeout(hwnd, WM_GETICON, order[i], 0, SMTO_ABORTIFHUNG, 200, &result);
+        HICON icon = MicpeWindowCopyChecked((HICON)result, size);
+        if (icon)
+            return icon;
     }
+    int classOrder[2] = {
+        size > 24 ? MICPE_GCLP_HICON : MICPE_GCLP_HICONSM,
+        size > 24 ? MICPE_GCLP_HICONSM : MICPE_GCLP_HICON,
+    };
+    for (int i = 0; i < 2; ++i) {
+        HICON icon = MicpeWindowCopyChecked((HICON)GetClassLongPtr(hwnd, classOrder[i]), size);
+        if (icon)
+            return icon;
+    }
+    TCHAR exePath[MAX_PATH];
+    if (MicpeWindowExePathInternal(hwnd, exePath, MAX_PATH)) {
+        LPCTSTR fileName = _tcsrchr(exePath, TEXT('\\'));
+        fileName = fileName ? fileName + 1 : exePath;
+        if (_tcsicmp(fileName, MICPE_EXE_SETTINGS) == 0)
+            return MicpeSystemKnownIcon(TEXT("settings"), size);
+        TCHAR selfPath[MAX_PATH] = TEXT("");
+        GetModuleFileName(NULL, selfPath, MAX_PATH);
+        LPCTSTR selfName = _tcsrchr(selfPath, TEXT('\\'));
+        selfName = selfName ? selfName + 1 : selfPath;
+        if (_tcsicmp(fileName, TEXT("MICPE-Explorer.exe")) == 0 ||
+            (selfName[0] && _tcsicmp(fileName, selfName) == 0))
+            return MicpeSystemKnownIcon(TEXT("explorer"), size);
+        return MicpeAppIcon(exePath, size);
+    }
+    return NULL;
 }
 
 // Write one HKCU shell verb: <classesKey>\shell\<verbKey> with the display
@@ -1784,8 +1937,15 @@ void MicpeSeedFirstRun()
 {
     // Each step is independent and best-effort; a failure anywhere must
     // not block shell startup.
-    MicpeSeedStartMenuShortcuts();
-    MicpeSeedDesktopFallback();
+    // v0.7.8: the shell no longer seeds shortcuts. PECMD (builder
+    // side) owns start-menu and desktop shortcut creation and
+    // rebuilds them at boot, so MicpeSeedStartMenuShortcuts /
+    // MicpeSeedDesktopFallback are retired; the start menu simply
+    // enumerates whatever PECMD created. Only the non-shortcut
+    // registry seeds remain here: archive/ISO verbs and the
+    // probe-driven icon seeds (target existence checks live on in
+    // those probes).
+    MicpeSeedLog(TEXT("seed shortcuts skipped: PECMD owns start-menu/desktop shortcuts"));
     MicpeSeedArchiveVerbs();
     MicpeSeedBuiltinIcons();
 }

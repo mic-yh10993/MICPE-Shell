@@ -127,16 +127,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "micpe-photoview"
-version = "0.1.0"
-dependencies = [
- "embed-resource",
- "windows",
- "windows-sys",
- "winrust-common",
-]
-
-[[package]]
 name = "micpe-settings"
 version = "0.1.0"
 dependencies = [

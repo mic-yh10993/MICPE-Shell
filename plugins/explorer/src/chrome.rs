@@ -296,6 +296,13 @@ pub fn apply_corner(s: &State) {
     }
 }
 
+/// WM_NCHITTEST for the frameless Win11 window (v0.7.8): resize
+/// borders and corners (corners grab wider than the edge strip,
+/// and reach inward past the rounded window region), HTCAPTION
+/// over the caption drag area, HTCLIENT over the caption buttons
+/// (they are client-drawn and take client mouse messages) and
+/// everywhere else. DefWindowProc turns HTCAPTION/HT* sizing
+/// codes into the system drag/resize loops.
 pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
     unsafe {
         let pt_screen = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
@@ -305,11 +312,16 @@ pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
         let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
         if IsZoomed(s.hwnd) == 0 {
             let b = s.sc(BORDER);
+            let c = s.sc(BORDER * 2 + 4); // corner grab, wider than the edge strip
             let (l, r, t, bo) = (pt.x < b, pt.x >= w - b, pt.y < b, pt.y >= h - b);
-            if t && l { return HTTOPLEFT as LRESULT; }
-            if t && r { return HTTOPRIGHT as LRESULT; }
-            if bo && l { return HTBOTTOMLEFT as LRESULT; }
-            if bo && r { return HTBOTTOMRIGHT as LRESULT; }
+            if t && pt.x < c { return HTTOPLEFT as LRESULT; }
+            if t && pt.x >= w - c { return HTTOPRIGHT as LRESULT; }
+            if bo && pt.x < c { return HTBOTTOMLEFT as LRESULT; }
+            if bo && pt.x >= w - c { return HTBOTTOMRIGHT as LRESULT; }
+            if l && pt.y < c { return HTTOPLEFT as LRESULT; }
+            if r && pt.y < c { return HTTOPRIGHT as LRESULT; }
+            if l && pt.y >= h - c { return HTBOTTOMLEFT as LRESULT; }
+            if r && pt.y >= h - c { return HTBOTTOMRIGHT as LRESULT; }
             if l { return HTLEFT as LRESULT; }
             if r { return HTRIGHT as LRESULT; }
             if t { return HTTOP as LRESULT; }

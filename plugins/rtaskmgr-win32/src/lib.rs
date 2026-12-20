@@ -1,4 +1,4 @@
-﻿#[macro_use]
+#[macro_use]
 extern crate winrust_common;
 mod app;
 mod data;
@@ -63,6 +63,21 @@ fn net_selftest(out: &str) {
 
 fn xy(l: isize) -> (i32, i32) {
     ((l & 0xFFFF) as i16 as i32, ((l >> 16) & 0xFFFF) as i16 as i32)
+}
+
+/// The core's config-reload broadcast (Settings rewrites
+/// MICPEShellthemes.mic and posts this to every top-level window).
+fn reload_msg() -> u32 {
+    static M: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    match M.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            let n: Vec<u16> = "MICPE_ShellReloadConfig\0".encode_utf16().collect();
+            let m = unsafe { winapi::um::winuser::RegisterWindowMessageW(n.as_ptr()) };
+            M.store(m, std::sync::atomic::Ordering::Relaxed);
+            m
+        }
+        m => m,
+    }
 }
 
 /// Если диспетчер уже запущен (именованный мьютекс жив), показывает его окно (даже спрятанное в трей) и возвращает true.
@@ -140,7 +155,6 @@ pub fn run_with_args(args: Vec<String>) {
     nwg::Font::builder().family("Segoe UI").size(17).build(&mut font).unwrap();
     nwg::Font::set_global_default(Some(font));
 
-    store::trim_history(10_080);
     let mut cfg = store::load();
     // the saved/default rectangle must fit the work area (a 1000x740 default at 150,60 overflows small screens)
     unsafe {
@@ -154,9 +168,9 @@ pub fn run_with_args(args: Vec<String>) {
             );
         }
     }
-    // `taskmgr /0 /startup` (так «Параметры» открывают автозагрузку) — сразу на эту страницу
-    let startup_asked = ifeo.as_deref().is_some_and(|a| a.to_lowercase().contains("/startup"));
-    let page = if startup_asked { Page::Startup } else { NAV.get(cfg.view).map_or(Page::Processes, |n| n.0) };
+    // MICPE-Shell v0.7.8: no Startup page any more, so a `/startup`
+    // invocation (Settings' old route) lands on the saved page.
+    let page = NAV.get(cfg.view).map_or(Page::Processes, |n| n.0);
 
     // иконки из ресурса exe (id 1); если ресурса нет — системная
     let embed = nwg::EmbedResource::load(None).ok();
@@ -230,14 +244,6 @@ pub fn run_with_args(args: Vec<String>) {
         last_tick: Cell::new(Instant::now()),
     });
     app.apply_theme();
-    {
-        let mut d = app.data.borrow_mut();
-        match page {
-            Page::Startup => d.load_startup(),
-            Page::History => d.load_history(),
-            _ => {}
-        }
-    }
     app.tick();
 
     // горячая клавиша Ctrl+Alt+T
@@ -246,6 +252,15 @@ pub fn run_with_args(args: Vec<String>) {
 
     let a = app.clone();
     let _raw = nwg::bind_raw_event_handler(&app.win.handle, 0x10000, move |hwnd, msg, w, l| -> Option<isize> {
+        // v0.7.8 theme sync: the unified-theme broadcasts (style
+        // changed, config reload, WM_SETTINGCHANGE) re-read the
+        // theme tokens and repaint this window in the new shade at
+        // once; tick() re-checks once a second as a backstop.
+        if msg == winrust_common::style::msg() || msg == reload_msg() || msg == WM_SETTINGCHANGE {
+            winrust_common::style::reload();
+            a.apply_theme();
+            return Some(0);
+        }
         // Win11 caption: DWM's when composition exists, self-painted without DWM (no classic buttons)
         match msg {
             WM_NCPAINT => {

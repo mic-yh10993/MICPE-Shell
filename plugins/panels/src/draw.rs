@@ -11,7 +11,7 @@ use winrust_common::dynapi::gdip::{
     SmoothingModeAntiAlias, UnitPixel,
 };
 use winrust_common::style::{card, pal, rgb, style};
-use windows_sys::Win32::{Foundation::{RECT, SIZE}, Graphics::Gdi::*};
+use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
 
 pub fn inset(rc: RECT, d: i32) -> RECT {
     RECT { left: rc.left + d, top: rc.top + d, right: rc.right - d, bottom: rc.bottom - d }
@@ -58,17 +58,15 @@ pub unsafe fn fill(dc: HDC, r: RECT, c: u32, rad: i32) {
 }
 
 pub unsafe fn text(dc: HDC, s: &str, mut r: RECT, c: u32, flags: u32) {
+    // v0.7.8 text audit: set the background mode on every call (a GDI+
+    // fill between two text calls must not leave the DC in an opaque
+    // mode that boxes the glyphs), and pass the explicit character
+    // count instead of relying on the NUL terminator of `wide`.
+    SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, c);
     let w = wide(s);
-    DrawTextW(dc, w.as_ptr(), -1, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-}
-
-/// Width of `s` in the font currently selected into `dc`.
-pub unsafe fn text_w(dc: HDC, s: &str) -> i32 {
-    let w = wide(s);
-    let mut sz: SIZE = std::mem::zeroed();
-    GetTextExtentPoint32W(dc, w.as_ptr(), w.len() as i32 - 1, &mut sz);
-    sz.cx
+    let n = w.len().saturating_sub(1) as i32;
+    DrawTextW(dc, w.as_ptr(), n, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 /// A raised rounded surface: a hairline edge (a soft shadow on the light style) around `base`.
@@ -98,6 +96,48 @@ pub unsafe fn track(dc: HDC, rc: RECT, frac: f32, enabled: bool, sc: &dyn Fn(i32
 pub unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, off: u32, mark: u8) {
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
+        // v0.7.8: no GDI+ in this image (or it failed to start) must
+        // not leave the Wi-Fi tile blank — the same arcs as GDI
+        // polylines, the dot and the cross as plain GDI.
+        let (bx, by) = (cx as f32, cy as f32 + s as f32 * 0.36);
+        let wdt = ((s as f32 * 0.12).round() as i32).max(1);
+        for i in 0..3 {
+            let r = s as f32 * (0.30 + 0.25 * i as f32);
+            let pen = CreatePen(PS_SOLID, wdt, if i < lit { on } else { off });
+            let op = SelectObject(dc, pen);
+            for k in 0..=16 {
+                let a = std::f32::consts::PI * (1.25 + 0.5 * k as f32 / 16.0); // 225°..315° in screen coords (y down): the arc over the dot
+                let (x, y) = ((bx + r * a.cos()) as i32, (by + r * a.sin()) as i32);
+                if k == 0 {
+                    MoveToEx(dc, x, y, null_mut());
+                } else {
+                    LineTo(dc, x, y);
+                }
+            }
+            SelectObject(dc, op);
+            DeleteObject(pen);
+        }
+        let dot_c = if lit > 0 { on } else { off };
+        let brush = CreateSolidBrush(dot_c);
+        let ob = SelectObject(dc, brush);
+        let op = SelectObject(dc, GetStockObject(NULL_PEN));
+        let dr = (wdt).max(1);
+        Ellipse(dc, bx as i32 - dr, by as i32 - dr, bx as i32 + dr + 1, by as i32 + dr + 1);
+        SelectObject(dc, op);
+        SelectObject(dc, ob);
+        DeleteObject(brush);
+        if mark == 1 {
+            let (mx, my, mr) = (bx + s as f32 * 0.42, by - s as f32 * 0.08, s as f32 * 0.26);
+            let pen = CreatePen(PS_SOLID, wdt, on);
+            let op = SelectObject(dc, pen);
+            let d = (mr * 0.5) as i32;
+            MoveToEx(dc, mx as i32 - d, my as i32 - d, null_mut());
+            LineTo(dc, mx as i32 + d, my as i32 + d);
+            MoveToEx(dc, mx as i32 + d, my as i32 - d, null_mut());
+            LineTo(dc, mx as i32 - d, my as i32 + d);
+            SelectObject(dc, op);
+            DeleteObject(pen);
+        }
         return;
     }
     GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -158,29 +198,57 @@ pub unsafe fn person_glyph(dc: HDC, rc: RECT, c: u32, sc: &dyn Fn(i32) -> i32) {
     DeleteObject(brush);
 }
 
-/// The fonts one paint uses, created per paint like the topbar flyout did (cheap enough at panel lifetimes).
+/// The fonts one paint uses. v0.7.8 audit: these used to be created
+/// and deleted on every paint, with `free()` deleting handles while
+/// one of them was still selected into the memory DC (DeleteObject
+/// on a selected font fails, so the set leaked per paint and the
+/// DC kept drawing with a half-freed set). The set is now cached
+/// for the process, keyed by scale and faces, and only rebuilt when
+/// one of those changes — at a moment when no paint is in flight.
+/// The quality is ANTIALIASED (4), not CLEARTYPE (5): ClearType
+/// blends against the destination's subpixels, which a layered
+/// panel's memory DC cannot promise, and read as whitened, fringed
+/// tile text in the PE.
+#[derive(Clone, Copy)]
 pub struct Fonts {
     pub txt: HFONT,
     pub small: HFONT,
-    pub glyph: HFONT,
-    pub glyph_small: HFONT,
     pub label: HFONT,
     pub title: HFONT,
 }
 
 impl Fonts {
     pub unsafe fn new(sc: &dyn Fn(i32) -> i32) -> Fonts {
-        let (face, gface) = (wide(winrust_common::style::ui_face()), wide(winrust_common::style::icon_face()));
-        let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 5, 0, f.as_ptr());
-        Fonts { txt: font(&face, 14, 400), small: font(&face, 12, 400), glyph: font(&gface, 16, 400), glyph_small: font(&gface, 11, 400), label: font(&face, 12, 600), title: font(&face, 15, 600) }
+        let face = wide(winrust_common::style::ui_face());
+        let font = |f: &[u16], px: i32, wt: i32| CreateFontW(-sc(px), 0, 0, 0, wt, 0, 0, 0, 1, 0, 0, 4, 0, f.as_ptr());
+        Fonts { txt: font(&face, 14, 400), small: font(&face, 12, 400), label: font(&face, 12, 600), title: font(&face, 15, 600) }
     }
     pub unsafe fn free(&self) {
-        for f in [self.txt, self.small, self.glyph, self.glyph_small, self.label, self.title] {
+        for f in [self.txt, self.small, self.label, self.title] {
             DeleteObject(f);
         }
     }
 }
 
-pub fn glyphs_ok() -> bool {
-    winrust_common::style::icon_glyphs()
+thread_local! {
+    static FONT_CACHE: std::cell::RefCell<Option<(i32, &'static str, Fonts)>> = const { std::cell::RefCell::new(None) };
 }
+
+/// The cached font set for this scale and the current faces. The
+/// returned handles are owned by the cache: callers select them
+/// into their DC but must not delete them.
+pub unsafe fn fonts(sc: &dyn Fn(i32) -> i32, scale: f32) -> Fonts {
+    let key = ((scale * 1000.0) as i32, winrust_common::style::ui_face());
+    FONT_CACHE.with_borrow_mut(|c| {
+        if let Some((k, ui, f)) = *c {
+            if (k, ui) == key {
+                return f;
+            }
+            f.free(); // no paint is in flight here, nothing is selected
+        }
+        let f = Fonts::new(sc);
+        *c = Some((key.0, key.1, f));
+        f
+    })
+}
+

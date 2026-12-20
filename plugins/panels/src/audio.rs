@@ -44,11 +44,22 @@ pub fn current() -> Option<(i32, bool)> {
 }
 
 pub fn set(v: i32) {
+    set_fast(v);
+    read();
+}
+
+/// v0.7.8: the slider-drag path. Sets the endpoint volume for real
+/// (SetMasterVolumeLevelScalar) and updates the cached value
+/// optimistically, without the read-back round trip per mouse-move
+/// frame; the caller calls read() once when the drag ends to
+/// confirm what the endpoint actually took.
+pub fn set_fast(v: i32) {
     unsafe {
         if let Some(e) = endpoint() {
-            let _ = e.SetMasterVolumeLevelScalar(v.clamp(0, 100) as f32 / 100.0, std::ptr::null());
+            let v = v.clamp(0, 100);
+            let _ = e.SetMasterVolumeLevelScalar(v as f32 / 100.0, std::ptr::null());
             let _ = e.SetMute(false, std::ptr::null());
-            read();
+            VOL.set(Some((v, false)));
         }
     }
 }

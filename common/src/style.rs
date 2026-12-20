@@ -1,10 +1,12 @@
-﻿//! The UI style shared by the WinRust programs: %ProgramData%\MICPE-Shell\style.txt holds its name (the topbar gear menu writes it).
+//! The UI style shared by the WinRust programs: %ProgramData%\MICPE-Shell\style.txt holds its name (the topbar gear menu writes it).
 //! Programs re-read it at most once a second and repaint at once on the broadcast `set_style` sends (`msg()`).
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, PostMessageW, RegisterWindowMessageW,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Style {
@@ -18,7 +20,16 @@ pub enum Style {
     Win7,     // BETA: Aero-like glass blue
 }
 
-pub const ALL: [Style; 8] = [Style::Normal, Style::Terminal, Style::Dock, Style::Tiling, Style::Road, Style::Ruby, Style::Win98, Style::Win7];
+pub const ALL: [Style; 8] = [
+    Style::Normal,
+    Style::Terminal,
+    Style::Dock,
+    Style::Tiling,
+    Style::Road,
+    Style::Ruby,
+    Style::Win98,
+    Style::Win7,
+];
 
 impl Style {
     pub fn name(self) -> &'static str {
@@ -35,7 +46,9 @@ impl Style {
     }
     /// Unknown or empty text (no file yet, a hand edit) is the light Windows 11 style (the MICPE default).
     pub fn parse(s: &str) -> Style {
-        ALL.into_iter().find(|v| v.name().eq_ignore_ascii_case(s.trim())).unwrap_or(Style::Road)
+        ALL.into_iter()
+            .find(|v| v.name().eq_ignore_ascii_case(s.trim()))
+            .unwrap_or(Style::Road)
     }
     /// Square corners everywhere.
     // only the terminal keeps the monospace, square look; tiling uses the same sans and rounded shapes as the rest
@@ -63,7 +76,9 @@ fn file() -> Option<PathBuf> {
 }
 
 fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn store(s: Style) {
@@ -75,7 +90,9 @@ fn store(s: Style) {
 pub fn reload() {
     crate::reload_lang(); // the same broadcast also announces a language switch
     // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
-    let name = std::env::var("WINRUST_STYLE").ok().or_else(|| file().and_then(|f| std::fs::read_to_string(f).ok()));
+    let name = std::env::var("WINRUST_STYLE")
+        .ok()
+        .or_else(|| file().and_then(|f| std::fs::read_to_string(f).ok()));
     let mut st = Style::parse(&name.unwrap_or_default());
     // Unified theme: JS_THEME/mode in MICPEShellthemes.mic is the
     // single light/dark source; it maps the Win11 light/dark pair
@@ -108,19 +125,35 @@ static MIC_TRANS: AtomicU8 = AtomicU8::new(1);
 pub fn mic_theme() -> MicTheme {
     if now_ms().saturating_sub(MIC_AT.load(Relaxed)) > 1000 {
         MIC_AT.store(now_ms(), Relaxed);
-        let text = crate::exe_dir().join("MICPEShellthemes.mic").exists()
+        let text = crate::exe_dir()
+            .join("MICPEShellthemes.mic")
+            .exists()
             .then(|| std::fs::read_to_string(crate::exe_dir().join("MICPEShellthemes.mic")).ok())
             .flatten()
             .unwrap_or_default();
         let (mode, accent, radius, trans) = parse_mic_theme(&text);
-        MIC_MODE.store(match mode { Some(true) => 1, Some(false) => 0, None => 2 }, Relaxed);
+        MIC_MODE.store(
+            match mode {
+                Some(true) => 1,
+                Some(false) => 0,
+                None => 2,
+            },
+            Relaxed,
+        );
         MIC_ACCENT.store(accent.unwrap_or(u32::MAX), Relaxed);
         MIC_RADIUS.store(radius as u32, Relaxed);
         MIC_TRANS.store(trans as u8, Relaxed);
     }
     MicTheme {
-        mode: match MIC_MODE.load(Relaxed) { 0 => Some(false), 1 => Some(true), _ => None },
-        accent: match MIC_ACCENT.load(Relaxed) { u32::MAX => None, v => Some(v) },
+        mode: match MIC_MODE.load(Relaxed) {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        accent: match MIC_ACCENT.load(Relaxed) {
+            u32::MAX => None,
+            v => Some(v),
+        },
         radius: MIC_RADIUS.load(Relaxed) as i32,
         transparency: MIC_TRANS.load(Relaxed) != 0,
     }
@@ -131,16 +164,26 @@ fn parse_mic_theme(text: &str) -> (Option<bool>, Option<u32>, i32, bool) {
     let mut accent = None;
     let mut radius = 8;
     let mut trans = true;
-    let Some(start) = text.find("\"JS_THEME\"") else { return (mode, accent, radius, trans) };
+    let Some(start) = text.find("\"JS_THEME\"") else {
+        return (mode, accent, radius, trans);
+    };
     let rest = &text[start..];
-    let Some(open) = rest.find('{') else { return (mode, accent, radius, trans) };
+    let Some(open) = rest.find('{') else {
+        return (mode, accent, radius, trans);
+    };
     // brace-count to the matching close so nested values stay inside
     let mut depth = 0i32;
     let mut end = rest.len();
     for (i, c) in rest[open..].char_indices() {
         match c {
             '{' => depth += 1,
-            '}' => { depth -= 1; if depth == 0 { end = open + i; break; } }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + i;
+                    break;
+                }
+            }
             _ => {}
         }
     }
@@ -157,22 +200,37 @@ fn parse_mic_theme(text: &str) -> (Option<bool>, Option<u32>, i32, bool) {
         let tail = &sec[i..];
         if let Some(b) = tail.find('[') {
             let inner: String = tail[b..].chars().take_while(|c| *c != ']').collect();
-            let nums: Vec<i64> = inner.split(|c: char| !c.is_ascii_digit() && c != '-').filter(|t| !t.is_empty()).filter_map(|t| t.parse().ok()).collect();
+            let nums: Vec<i64> = inner
+                .split(|c: char| !c.is_ascii_digit() && c != '-')
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.parse().ok())
+                .collect();
             if nums.len() >= 3 {
-                accent = Some(rgb(nums[0].clamp(0, 255) as u8, nums[1].clamp(0, 255) as u8, nums[2].clamp(0, 255) as u8));
+                accent = Some(rgb(
+                    nums[0].clamp(0, 255) as u8,
+                    nums[1].clamp(0, 255) as u8,
+                    nums[2].clamp(0, 255) as u8,
+                ));
             }
         }
     }
     if let Some(i) = sec.find("\"radius\"") {
         let tail = &sec[i + 8..];
-        let num: String = tail.chars().skip_while(|c| !c.is_ascii_digit() && *c != '-').take_while(|c| c.is_ascii_digit() || *c == '-').collect();
+        let num: String = tail
+            .chars()
+            .skip_while(|c| !c.is_ascii_digit() && *c != '-')
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
         if let Ok(v) = num.parse::<i32>() {
             radius = v.clamp(0, 24);
         }
     }
     if let Some(i) = sec.find("\"transparency\"") {
         let tail = &sec[i + 14..];
-        if tail.trim_start_matches([':', ' ', '\t']).starts_with("false") {
+        if tail
+            .trim_start_matches([':', ' ', '\t'])
+            .starts_with("false")
+        {
             trans = false;
         }
     }
@@ -204,7 +262,12 @@ fn autohide_file() -> Option<PathBuf> {
 /// The bar hides when the pointer is away and comes back at the screen edge (off unless the file says 1). Re-read once a second.
 pub fn autohide() -> bool {
     if now_ms().saturating_sub(HIDE_AT.load(Relaxed)) > 1000 {
-        HIDE.store(autohide_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        HIDE.store(
+            autohide_file()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .is_some_and(|s| s.trim() == "1") as u8,
+            Relaxed,
+        );
         HIDE_AT.store(now_ms(), Relaxed);
     }
     HIDE.load(Relaxed) == 1
@@ -232,7 +295,12 @@ static LEFT_AT: AtomicU64 = AtomicU64::new(0);
 /// Start and the pinned apps sit at the bar's left end, like Windows 10 (off unless the file says 1). Re-read once a second.
 pub fn align_left() -> bool {
     if now_ms().saturating_sub(LEFT_AT.load(Relaxed)) > 1000 {
-        LEFT.store(left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        LEFT.store(
+            left_file()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .is_some_and(|s| s.trim() == "1") as u8,
+            Relaxed,
+        );
         LEFT_AT.store(now_ms(), Relaxed);
     }
     LEFT.load(Relaxed) == 1
@@ -257,7 +325,12 @@ static START_LEFT_AT: AtomicU64 = AtomicU64::new(0);
 /// Start (Windows) button sits at the bar's far left end next to the gear, even when app buttons stay centered. Re-read once a second.
 pub fn start_left() -> bool {
     if now_ms().saturating_sub(START_LEFT_AT.load(Relaxed)) > 1000 {
-        START_LEFT.store(start_left_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        START_LEFT.store(
+            start_left_file()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .is_some_and(|s| s.trim() == "1") as u8,
+            Relaxed,
+        );
         START_LEFT_AT.store(now_ms(), Relaxed);
     }
     START_LEFT.load(Relaxed) == 1
@@ -319,7 +392,9 @@ fn side_code(s: Side) -> u8 {
 /// The bar's edge (bottom unless %ProgramData%\MICPE-Shell\side.txt names another edge). Re-read once a second.
 pub fn side() -> Side {
     if now_ms().saturating_sub(SIDE_AT.load(Relaxed)) > 1000 {
-        let s = side_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or(Side::Bottom, |s| Side::parse(&s));
+        let s = side_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map_or(Side::Bottom, |s| Side::parse(&s));
         SIDE.store(side_code(s), Relaxed);
         SIDE_AT.store(now_ms(), Relaxed);
     }
@@ -373,21 +448,85 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 /// In the order of `ALL`. Neutral, low-contrast surfaces and one restrained accent (the look of macOS / modern fintech apps).
 pub const PALS: [Pal; 8] = [
     // normal: Windows 11 dark (the dark half of the MICPE default pair)
-    Pal { bg: token::BG_DARK, line: rgb(56, 56, 56), hover: rgb(45, 45, 45), active: rgb(56, 56, 56), accent: rgb(76, 194, 255), text: rgb(255, 255, 255), dim: rgb(180, 180, 180) },
+    Pal {
+        bg: token::BG_DARK,
+        line: rgb(56, 56, 56),
+        hover: rgb(45, 45, 45),
+        active: rgb(56, 56, 56),
+        accent: rgb(76, 194, 255),
+        text: rgb(255, 255, 255),
+        dim: rgb(180, 180, 180),
+    },
     // terminal: green on black
-    Pal { bg: rgb(8, 11, 9), line: rgb(30, 48, 35), hover: rgb(16, 28, 20), active: rgb(22, 38, 27), accent: rgb(74, 222, 128), text: rgb(204, 232, 212), dim: rgb(98, 132, 108) },
+    Pal {
+        bg: rgb(8, 11, 9),
+        line: rgb(30, 48, 35),
+        hover: rgb(16, 28, 20),
+        active: rgb(22, 38, 27),
+        accent: rgb(74, 222, 128),
+        text: rgb(204, 232, 212),
+        dim: rgb(98, 132, 108),
+    },
     // dock: midnight ink with indigo
-    Pal { bg: rgb(17, 18, 25), line: rgb(40, 42, 56), hover: rgb(29, 31, 42), active: rgb(37, 40, 54), accent: rgb(124, 134, 255), text: rgb(240, 241, 246), dim: rgb(138, 142, 160) },
+    Pal {
+        bg: rgb(17, 18, 25),
+        line: rgb(40, 42, 56),
+        hover: rgb(29, 31, 42),
+        active: rgb(37, 40, 54),
+        accent: rgb(124, 134, 255),
+        text: rgb(240, 241, 246),
+        dim: rgb(138, 142, 160),
+    },
     // tiling: dark with amber
-    Pal { bg: rgb(16, 17, 20), line: rgb(38, 40, 46), hover: rgb(27, 29, 34), active: rgb(35, 37, 43), accent: rgb(245, 182, 82), text: rgb(224, 226, 231), dim: rgb(120, 125, 138) },
+    Pal {
+        bg: rgb(16, 17, 20),
+        line: rgb(38, 40, 46),
+        hover: rgb(27, 29, 34),
+        active: rgb(35, 37, 43),
+        accent: rgb(245, 182, 82),
+        text: rgb(224, 226, 231),
+        dim: rgb(120, 125, 138),
+    },
     // white road: Windows 11 light — the MICPE default look (white surfaces, Win11 blue accent)
-    Pal { bg: token::BG_LIGHT, line: rgb(229, 229, 229), hover: rgb(234, 234, 234), active: rgb(224, 224, 224), accent: rgb(0, 103, 192), text: rgb(27, 27, 27), dim: rgb(95, 95, 95) },
+    Pal {
+        bg: token::BG_LIGHT,
+        line: rgb(229, 229, 229),
+        hover: rgb(234, 234, 234),
+        active: rgb(224, 224, 224),
+        accent: rgb(0, 103, 192),
+        text: rgb(27, 27, 27),
+        dim: rgb(95, 95, 95),
+    },
     // ruby: deep garnet surfaces, a bright ruby accent, warm rose-white text
-    Pal { bg: rgb(26, 7, 13), line: rgb(72, 22, 36), hover: rgb(46, 13, 24), active: rgb(60, 17, 31), accent: rgb(232, 52, 84), text: rgb(252, 238, 241), dim: rgb(178, 126, 139) },
+    Pal {
+        bg: rgb(26, 7, 13),
+        line: rgb(72, 22, 36),
+        hover: rgb(46, 13, 24),
+        active: rgb(60, 17, 31),
+        accent: rgb(232, 52, 84),
+        text: rgb(252, 238, 241),
+        dim: rgb(178, 126, 139),
+    },
     // win98: button-face grey, navy title colour
-    Pal { bg: rgb(192, 192, 192), line: rgb(128, 128, 128), hover: rgb(212, 208, 200), active: rgb(160, 160, 160), accent: rgb(0, 0, 128), text: rgb(0, 0, 0), dim: rgb(64, 64, 64) },
+    Pal {
+        bg: rgb(192, 192, 192),
+        line: rgb(128, 128, 128),
+        hover: rgb(212, 208, 200),
+        active: rgb(160, 160, 160),
+        accent: rgb(0, 0, 128),
+        text: rgb(0, 0, 0),
+        dim: rgb(64, 64, 64),
+    },
     // win7: Aero glass blue
-    Pal { bg: rgb(31, 58, 96), line: rgb(72, 108, 154), hover: rgb(58, 92, 138), active: rgb(74, 112, 160), accent: rgb(120, 190, 255), text: rgb(255, 255, 255), dim: rgb(176, 198, 226) },
+    Pal {
+        bg: rgb(31, 58, 96),
+        line: rgb(72, 108, 154),
+        hover: rgb(58, 92, 138),
+        active: rgb(74, 112, 160),
+        accent: rgb(120, 190, 255),
+        text: rgb(255, 255, 255),
+        dim: rgb(176, 198, 226),
+    },
 ];
 
 /// Fluent-style design tokens shared by every surface, in logical px at 96 dpi (callers scale by
@@ -490,16 +629,44 @@ pub mod token {
 }
 
 /// Tiered corner radius for the current style (0 in the square styles).
-pub fn radius_window() -> i32 { if style().square() { 0 } else { token::RADIUS_WINDOW } }
-pub fn radius_panel() -> i32 { if style().square() { 0 } else { token::RADIUS_PANEL } }
-pub fn radius_card() -> i32 { if style().square() { 0 } else { token::RADIUS_CARD } }
-pub fn radius_control() -> i32 { if style().square() { 0 } else { token::RADIUS_CONTROL } }
+pub fn radius_window() -> i32 {
+    if style().square() {
+        0
+    } else {
+        token::RADIUS_WINDOW
+    }
+}
+pub fn radius_panel() -> i32 {
+    if style().square() {
+        0
+    } else {
+        token::RADIUS_PANEL
+    }
+}
+pub fn radius_card() -> i32 {
+    if style().square() {
+        0
+    } else {
+        token::RADIUS_CARD
+    }
+}
+pub fn radius_control() -> i32 {
+    if style().square() {
+        0
+    } else {
+        token::RADIUS_CONTROL
+    }
+}
 
 /// Pressed-state surface (WinUI's subtle pressed fill sits one step past hover).
-pub fn pressed() -> u32 { pal().active }
+pub fn pressed() -> u32 {
+    pal().active
+}
 
 /// Card stroke colour (the palette line colour).
-pub fn stroke() -> u32 { pal().line }
+pub fn stroke() -> u32 {
+    pal().line
+}
 
 /// Status colours shared by every style (Apple's dark-mode system green, yellow, red).
 pub const GOOD: u32 = rgb(48, 209, 88);
@@ -519,7 +686,8 @@ pub fn pal() -> &'static Pal {
     }
     let o = o;
     // one leaked copy per (style, overrides): a handful at most, and pal() has to hand out a reference
-    static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> = std::sync::Mutex::new(Vec::new());
+    static CACHE: std::sync::Mutex<Vec<(usize, [u32; 7], &'static Pal)>> =
+        std::sync::Mutex::new(Vec::new());
     let key = base as *const Pal as usize;
     let mut v = CACHE.lock().unwrap();
     if let Some(e) = v.iter().find(|e| e.0 == key && e.1 == o) {
@@ -539,12 +707,40 @@ fn custom_pal(base: &Pal, o: [u32; 7]) -> Pal {
     let derive = o[0] != u32::MAX || o[5] != u32::MAX;
     Pal {
         bg,
-        line: get(1, if derive { mix(bg, text, 0.12) } else { base.line }),
-        hover: get(2, if derive { mix(bg, text, 0.07) } else { base.hover }),
-        active: get(3, if derive { mix(bg, text, 0.12) } else { base.active }),
+        line: get(
+            1,
+            if derive {
+                mix(bg, text, 0.12)
+            } else {
+                base.line
+            },
+        ),
+        hover: get(
+            2,
+            if derive {
+                mix(bg, text, 0.07)
+            } else {
+                base.hover
+            },
+        ),
+        active: get(
+            3,
+            if derive {
+                mix(bg, text, 0.12)
+            } else {
+                base.active
+            },
+        ),
         accent: get(4, base.accent),
         text,
-        dim: get(6, if derive { mix(bg, text, 0.55) } else { base.dim }),
+        dim: get(
+            6,
+            if derive {
+                mix(bg, text, 0.55)
+            } else {
+                base.dim
+            },
+        ),
     }
 }
 
@@ -559,7 +755,11 @@ static COLORS: std::sync::Mutex<[u32; 7]> = std::sync::Mutex::new([u32::MAX; 7])
 static COLORS_AT: AtomicU64 = AtomicU64::new(0);
 
 fn read_colors() -> [u32; 7] {
-    parse_colors(&colors_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default())
+    parse_colors(
+        &colors_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .unwrap_or_default(),
+    )
 }
 
 /// `bg=RRGGBB` pairs, one per line or separated by `;` (colors.txt and the templates); unknown names and junk are skipped.
@@ -567,8 +767,13 @@ fn parse_colors(text: &str) -> [u32; 7] {
     let mut o = [u32::MAX; 7];
     for l in text.split(['\n', ';']) {
         if let Some((k, v)) = l.split_once('=') {
-            if let (Some(i), Ok(v)) = (COLOR_NAMES.iter().position(|n| *n == k.trim()), u32::from_str_radix(v.trim(), 16)) {
-                if v <= 0xFFFFFF { o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8); }
+            if let (Some(i), Ok(v)) = (
+                COLOR_NAMES.iter().position(|n| *n == k.trim()),
+                u32::from_str_radix(v.trim(), 16),
+            ) {
+                if v <= 0xFFFFFF {
+                    o[i] = rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+                }
             }
         }
     }
@@ -576,7 +781,19 @@ fn parse_colors(text: &str) -> [u32; 7] {
 }
 
 fn colors_text(c: &[u32; 7], sep: &str) -> String {
-    c.iter().enumerate().filter(|(_, v)| **v != u32::MAX).map(|(i, v)| format!("{}={:02X}{:02X}{:02X}{sep}", COLOR_NAMES[i], v & 255, (v >> 8) & 255, (v >> 16) & 255)).collect()
+    c.iter()
+        .enumerate()
+        .filter(|(_, v)| **v != u32::MAX)
+        .map(|(i, v)| {
+            format!(
+                "{}={:02X}{:02X}{:02X}{sep}",
+                COLOR_NAMES[i],
+                v & 255,
+                (v >> 8) & 255,
+                (v >> 16) & 255
+            )
+        })
+        .collect()
 }
 
 /// The user's colours (one per `COLOR_NAMES`, u32::MAX = not set), None when none is set. Re-read once a second.
@@ -606,7 +823,11 @@ fn save_colors(c: [u32; 7]) {
     let text = colors_text(&c, "\n");
     if let Some(f) = colors_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = if text.is_empty() { std::fs::remove_file(f) } else { std::fs::write(f, text) };
+        let _ = if text.is_empty() {
+            std::fs::remove_file(f)
+        } else {
+            std::fs::write(f, text)
+        };
     }
     *COLORS.lock().unwrap() = c;
     COLORS_AT.store(now_ms(), Relaxed);
@@ -623,7 +844,10 @@ static OPACITY_AT: AtomicU64 = AtomicU64::new(0);
 /// How opaque the topbar is, percent (30..=100). Re-read once a second.
 pub fn bar_opacity() -> u8 {
     if now_ms().saturating_sub(OPACITY_AT.load(Relaxed)) > 1000 {
-        let v = opacity_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).map_or(100, |v| v.clamp(30, 100));
+        let v = opacity_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .map_or(100, |v| v.clamp(30, 100));
         OPACITY.store(v, Relaxed);
         OPACITY_AT.store(now_ms(), Relaxed);
     }
@@ -652,18 +876,34 @@ pub struct Theme {
 
 impl Theme {
     fn line(&self) -> String {
-        format!("{}\t{}\t{}\t{}", self.name.replace(['\t', '\r', '\n'], " "), self.style.name(), self.opacity, colors_text(&self.colors, ";"))
+        format!(
+            "{}\t{}\t{}\t{}",
+            self.name.replace(['\t', '\r', '\n'], " "),
+            self.style.name(),
+            self.opacity,
+            colors_text(&self.colors, ";")
+        )
     }
     fn parse(l: &str) -> Option<Theme> {
         let mut f = l.trim_end_matches('\r').splitn(4, '\t');
         let name = f.next().filter(|n| !n.trim().is_empty())?.to_string();
         let style = Style::parse(f.next()?);
         let opacity = f.next()?.trim().parse::<u8>().ok()?.clamp(30, 100);
-        Some(Theme { name, style, colors: parse_colors(f.next().unwrap_or("")), opacity })
+        Some(Theme {
+            name,
+            style,
+            colors: parse_colors(f.next().unwrap_or("")),
+            opacity,
+        })
     }
     /// What is on screen now.
     pub fn current(name: &str) -> Theme {
-        Theme { name: name.into(), style: style(), colors: read_colors(), opacity: bar_opacity() }
+        Theme {
+            name: name.into(),
+            style: style(),
+            colors: read_colors(),
+            opacity: bar_opacity(),
+        }
     }
     /// Switches every WinRust window to this look.
     pub fn apply(&self) {
@@ -679,7 +919,12 @@ fn themes_file() -> Option<PathBuf> {
 
 /// The saved templates, oldest first.
 pub fn themes() -> Vec<Theme> {
-    themes_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().lines().filter_map(Theme::parse).collect()
+    themes_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(Theme::parse)
+        .collect()
 }
 
 pub fn save_themes(t: &[Theme]) {
@@ -698,17 +943,31 @@ pub fn reset_all() {
     set_align_left(false);
     set_start_left(false);
     set_alttab_per_monitor(false);
-    Theme { name: String::new(), style: Style::Road, colors: [u32::MAX; 7], opacity: 100 }.apply();
+    Theme {
+        name: String::new(),
+        style: Style::Road,
+        colors: [u32::MAX; 7],
+        opacity: 100,
+    }
+    .apply();
 }
 
 /// A raised surface (a card, a tile): pure white on the light style, a step up from the background on the dark ones.
 pub fn card() -> u32 {
-    if style().light() { rgb(255, 255, 255) } else { mix(pal().bg, pal().text, 0.06) }
+    if style().light() {
+        rgb(255, 255, 255)
+    } else {
+        mix(pal().bg, pal().text, 0.06)
+    }
 }
 
 /// Text and glyphs drawn on an accent fill.
 pub fn on_accent() -> u32 {
-    if style().light() || style() == Style::Ruby { rgb(255, 255, 255) } else { pal().bg }
+    if style().light() || style() == Style::Ruby {
+        rgb(255, 255, 255)
+    } else {
+        pal().bg
+    }
 }
 
 /// `a` moved toward `b` by `t` (0..1), per channel.
@@ -722,7 +981,11 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
 
 /// The Win11 light background over `r`: a quiet mica-like vertical wash, no decorative pattern.
 /// Does nothing in the other styles. Needs GDI+ started (GdiplusStartup) by the program.
-pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sys::Win32::Foundation::RECT, scale: f32) {
+pub unsafe fn backdrop(
+    dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    r: windows_sys::Win32::Foundation::RECT,
+    scale: f32,
+) {
     use crate::dynapi::gdip::*;
     let ruby = style() == Style::Ruby;
     if !style().light() && !ruby {
@@ -732,18 +995,42 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
     if unsafe { GdipCreateFromHDC(dc, &mut g) } != 0 || g.is_null() {
         return;
     }
-    let argb = |c: u32, a: f32| ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24 | (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255);
+    let argb = |c: u32, a: f32| {
+        ((a.clamp(0.0, 1.0) * 255.0) as u32) << 24
+            | (c & 255) << 16
+            | (c & 0xFF00)
+            | (c >> 16 & 255)
+    };
     if ruby {
         // smooth: a vertical ruby gradient (lighter on top, near-black garnet below) and a soft gloss over the upper third
-        let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+        let (x, y, w, h) = (
+            r.left,
+            r.top,
+            (r.right - r.left).max(1),
+            (r.bottom - r.top).max(1),
+        );
         unsafe {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let mut br: *mut GpLineGradient = std::ptr::null_mut();
-            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + h }, argb(mix(pal().bg, rgb(150, 18, 42), 0.62), 1.0), argb(mix(pal().bg, rgb(0, 0, 0), 0.25), 1.0), WrapModeTileFlipXY, &mut br);
+            GdipCreateLineBrushI(
+                &Point { X: x, Y: y },
+                &Point { X: x, Y: y + h },
+                argb(mix(pal().bg, rgb(150, 18, 42), 0.62), 1.0),
+                argb(mix(pal().bg, rgb(0, 0, 0), 0.25), 1.0),
+                WrapModeTileFlipXY,
+                &mut br,
+            );
             GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, h);
             GdipDeleteBrush(br as *mut GpBrush);
             let gh = (h / 3).max(1);
-            GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + gh }, argb(rgb(255, 255, 255), 0.09), argb(rgb(255, 255, 255), 0.0), WrapModeTileFlipXY, &mut br);
+            GdipCreateLineBrushI(
+                &Point { X: x, Y: y },
+                &Point { X: x, Y: y + gh },
+                argb(rgb(255, 255, 255), 0.09),
+                argb(rgb(255, 255, 255), 0.0),
+                WrapModeTileFlipXY,
+                &mut br,
+            );
             GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, gh);
             GdipDeleteBrush(br as *mut GpBrush);
             GdipDeleteGraphics(g);
@@ -755,11 +1042,23 @@ pub unsafe fn backdrop(dc: windows_sys::Win32::Graphics::Gdi::HDC, r: windows_sy
         return;
     }
     let _ = scale;
-    let (x, y, w, h) = (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1));
+    let (x, y, w, h) = (
+        r.left,
+        r.top,
+        (r.right - r.left).max(1),
+        (r.bottom - r.top).max(1),
+    );
     unsafe {
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         let mut br: *mut GpLineGradient = std::ptr::null_mut();
-        GdipCreateLineBrushI(&Point { X: x, Y: y }, &Point { X: x, Y: y + h }, argb(mix(pal().bg, rgb(255, 255, 255), 0.30), 1.0), argb(pal().bg, 1.0), WrapModeTileFlipXY, &mut br);
+        GdipCreateLineBrushI(
+            &Point { X: x, Y: y },
+            &Point { X: x, Y: y + h },
+            argb(mix(pal().bg, rgb(255, 255, 255), 0.30), 1.0),
+            argb(pal().bg, 1.0),
+            WrapModeTileFlipXY,
+            &mut br,
+        );
         GdipFillRectangleI(g, br as *mut GpBrush, x, y, w, h);
         GdipDeleteBrush(br as *mut GpBrush);
         GdipDeleteGraphics(g);
@@ -836,8 +1135,14 @@ mod tests {
     #[test]
     fn mix_blends_per_channel_and_clamps() {
         assert_eq!(mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5), rgb(100, 50, 25));
-        assert_eq!(mix(rgb(10, 20, 30), rgb(200, 100, 50), 0.0), rgb(10, 20, 30));
-        assert_eq!(mix(rgb(10, 20, 30), rgb(200, 100, 50), 7.0), rgb(200, 100, 50)); // t is clamped, no channel carry
+        assert_eq!(
+            mix(rgb(10, 20, 30), rgb(200, 100, 50), 0.0),
+            rgb(10, 20, 30)
+        );
+        assert_eq!(
+            mix(rgb(10, 20, 30), rgb(200, 100, 50), 7.0),
+            rgb(200, 100, 50)
+        ); // t is clamped, no channel carry
     }
 
     #[test]
@@ -845,10 +1150,18 @@ mod tests {
         let mut c = [u32::MAX; 7];
         c[0] = rgb(1, 2, 3);
         c[4] = rgb(250, 128, 0);
-        let t = Theme { name: "Ночь\tтест".into(), style: Style::Ruby, colors: c, opacity: 70 };
+        let t = Theme {
+            name: "Ночь\tтест".into(),
+            style: Style::Ruby,
+            colors: c,
+            opacity: 70,
+        };
         let back = Theme::parse(&t.line()).unwrap();
         assert_eq!(back.name, "Ночь тест");
-        assert_eq!((back.style, back.colors, back.opacity), (Style::Ruby, c, 70));
+        assert_eq!(
+            (back.style, back.colors, back.opacity),
+            (Style::Ruby, c, 70)
+        );
         assert_eq!(Theme::parse("a\tnormal\t5\t").unwrap().opacity, 30);
         assert!(Theme::parse("").is_none() && Theme::parse("x\tnormal").is_none());
         let mut one = [u32::MAX; 7];
@@ -858,8 +1171,13 @@ mod tests {
 
     #[test]
     fn side_parses_and_defaults_to_bottom() {
-        assert_eq!(Side::parse(" Left
-"), Side::Left);
+        assert_eq!(
+            Side::parse(
+                " Left
+"
+            ),
+            Side::Left
+        );
         assert_eq!(Side::parse("right"), Side::Right);
         assert_eq!(Side::parse("TOP"), Side::Top);
         assert_eq!(Side::Top.name(), "top");
@@ -885,14 +1203,31 @@ mod tests {
         assert_eq!(token::fill_diameter(token::RADIUS_PANEL), 16);
         assert_eq!(token::fill_diameter(0), 0);
         // 48 bar = 40 button + 4 above + 4 below; the 24 icon centres in the button
-        assert_eq!(token::TASKBAR_H, token::TASKBAR_BTN + 2 * token::TASKBAR_PAD_Y);
+        assert_eq!(
+            token::TASKBAR_H,
+            token::TASKBAR_BTN + 2 * token::TASKBAR_PAD_Y
+        );
         assert_eq!((token::TASKBAR_BTN - token::TASKBAR_ICON) % 2, 0);
-        assert_eq!([token::FONT_CAPTION, token::FONT_BODY, token::FONT_SUBTITLE, token::FONT_TITLE], [12, 14, 20, 28]);
+        assert_eq!(
+            [
+                token::FONT_CAPTION,
+                token::FONT_BODY,
+                token::FONT_SUBTITLE,
+                token::FONT_TITLE
+            ],
+            [12, 14, 20, 28]
+        );
         assert_eq!(token::BG_LIGHT, rgb(243, 243, 243)); // #F3F3F3
         assert_eq!(token::BG_DARK, rgb(32, 32, 32)); // #202020
         // Start: six pinned tiles fit inside the side padding
         assert!(6 * token::START_APP_TILE <= token::START_W - 2 * token::START_PAD);
-        for v in [token::TASKBAR_H, token::TASKBAR_BTN, token::START_W, token::EXPLORER_NAV_W, token::MENU_ITEM_H] {
+        for v in [
+            token::TASKBAR_H,
+            token::TASKBAR_BTN,
+            token::START_W,
+            token::EXPLORER_NAV_W,
+            token::MENU_ITEM_H,
+        ] {
             assert_eq!(v % 4, 0, "{v} off the 4 px grid");
         }
     }
@@ -908,7 +1243,11 @@ static SIZE_AT: AtomicU64 = AtomicU64::new(0);
 /// Height class of the topbar: 0 small, 1 normal (default), 2 large. Re-read once a second.
 pub fn bar_size() -> u8 {
     if now_ms().saturating_sub(SIZE_AT.load(Relaxed)) > 1000 {
-        let v = size_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse::<u8>().ok()).filter(|v| *v <= 2).unwrap_or(1);
+        let v = size_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .filter(|v| *v <= 2)
+            .unwrap_or(1);
         SIZE.store(v, Relaxed);
         SIZE_AT.store(now_ms(), Relaxed);
     }
@@ -941,8 +1280,11 @@ fn valid_icon_size(v: u8) -> Option<u8> {
 /// Icon size as a percentage of the original, 100 by default (a stored choice is honoured). Re-read once a second.
 pub fn icon_size() -> u8 {
     if now_ms().saturating_sub(ICON_SIZE_AT.load(Relaxed)) > 1000 {
-        let v = icon_size_file().and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|s| s.trim().parse::<u8>().ok()).and_then(valid_icon_size).unwrap_or(DEFAULT_ICON_SIZE);
+        let v = icon_size_file()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .and_then(valid_icon_size)
+            .unwrap_or(DEFAULT_ICON_SIZE);
         ICON_SIZE.store(v, Relaxed);
         ICON_SIZE_AT.store(now_ms(), Relaxed);
     }
@@ -969,7 +1311,12 @@ static MON_AT: AtomicU64 = AtomicU64::new(0);
 /// Alt+Tab lists only the windows of the monitor the active window is on (off unless the file says 1). Re-read once a second.
 pub fn alttab_per_monitor() -> bool {
     if now_ms().saturating_sub(MON_AT.load(Relaxed)) > 1000 {
-        MON.store(mon_file().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|s| s.trim() == "1") as u8, Relaxed);
+        MON.store(
+            mon_file()
+                .and_then(|f| std::fs::read_to_string(f).ok())
+                .is_some_and(|s| s.trim() == "1") as u8,
+            Relaxed,
+        );
         MON_AT.store(now_ms(), Relaxed);
     }
     MON.load(Relaxed) == 1
@@ -987,12 +1334,24 @@ pub fn set_alttab_per_monitor(on: bool) {
 /// Win11 window dressing: rounded corners and the system backdrop material where DWM offers them.
 /// In WinPE (no composition) both calls simply fail and the window keeps its painted look.
 pub fn win11_chrome(hwnd: isize) {
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    };
     unsafe {
         let round: u32 = 2; // DWMWCP_ROUND
-        crate::dynapi::dwm::set_window_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &round as *const _ as _, 4);
+        crate::dynapi::dwm::set_window_attribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &round as *const _ as _,
+            4,
+        );
         let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW
-        crate::dynapi::dwm::set_window_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE as u32, &backdrop as *const _ as _, 4);
+        crate::dynapi::dwm::set_window_attribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            &backdrop as *const _ as _,
+            4,
+        );
     }
 }
 
@@ -1005,7 +1364,10 @@ pub const PANEL_ALPHA: u8 = 248;
 /// diameter in device px. The square styles stay square and opaque.
 pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
     use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetLayeredWindowAttributes, SetWindowLongPtrW, GWL_EXSTYLE, LWA_ALPHA, WS_EX_LAYERED};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        WS_EX_LAYERED,
+    };
     win11_chrome(hwnd);
     unsafe {
         let square = style().square();
@@ -1013,11 +1375,20 @@ pub fn panel_chrome(hwnd: isize, w: i32, h: i32, diameter: i32) {
         if ex & WS_EX_LAYERED as isize == 0 {
             SetWindowLongPtrW(hwnd as _, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
         }
-        SetLayeredWindowAttributes(hwnd as _, 0, if square { 255 } else { PANEL_ALPHA }, LWA_ALPHA);
+        SetLayeredWindowAttributes(
+            hwnd as _,
+            0,
+            if square { 255 } else { PANEL_ALPHA },
+            LWA_ALPHA,
+        );
         if square || diameter <= 0 {
             SetWindowRgn(hwnd as _, std::ptr::null_mut(), 1);
         } else {
-            SetWindowRgn(hwnd as _, CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter), 1);
+            SetWindowRgn(
+                hwnd as _,
+                CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter),
+                1,
+            );
         }
     }
 }
@@ -1035,7 +1406,7 @@ pub mod caption {
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         UI::{
-            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT},
+            Input::KeyboardAndMouse::{TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent},
             WindowsAndMessaging::*,
         },
     };
@@ -1051,7 +1422,8 @@ pub mod caption {
     }
 
     pub fn custom() -> bool {
-        std::env::var("MICPE_FORCE_CUSTOM_CAPTION").is_ok_and(|v| v.trim() == "1") || !unsafe { crate::dynapi::dwm::composition_enabled() }
+        std::env::var("MICPE_FORCE_CUSTOM_CAPTION").is_ok_and(|v| v.trim() == "1")
+            || !unsafe { crate::dynapi::dwm::composition_enabled() }
     }
 
     fn scale() -> f32 {
@@ -1062,27 +1434,53 @@ pub mod caption {
             if s > 0.0 { s } else { 1.0 }
         }
     }
-    fn sc(v: i32) -> i32 { (v as f32 * scale()).round() as i32 }
+    fn sc(v: i32) -> i32 {
+        (v as f32 * scale()).round() as i32
+    }
 
     /// Caption height in window coordinates (frame + caption), and the three button rects.
     fn geom(hwnd: HWND) -> Option<(RECT, [RECT; 3])> {
         unsafe {
             let (mut wr, mut cr) = (std::mem::zeroed::<RECT>(), std::mem::zeroed::<RECT>());
-            if GetWindowRect(hwnd, &mut wr) == 0 || GetClientRect(hwnd, &mut cr) == 0 { return None; }
-            let mut tl = POINT { x: cr.left, y: cr.top };
+            if GetWindowRect(hwnd, &mut wr) == 0 || GetClientRect(hwnd, &mut cr) == 0 {
+                return None;
+            }
+            let mut tl = POINT {
+                x: cr.left,
+                y: cr.top,
+            };
             ClientToScreen(hwnd, &mut tl);
             let h = tl.y - wr.top;
-            if h <= 0 { return None; }
+            if h <= 0 {
+                return None;
+            }
             let w = wr.right - wr.left;
             let bw = sc(46);
-            let mk = |i: i32| RECT { left: w - bw * (3 - i), top: 0, right: w - bw * (2 - i), bottom: h };
-            Some((RECT { left: 0, top: 0, right: w, bottom: h }, [mk(0), mk(1), mk(2)]))
+            let mk = |i: i32| RECT {
+                left: w - bw * (3 - i),
+                top: 0,
+                right: w - bw * (2 - i),
+                bottom: h,
+            };
+            Some((
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                [mk(0), mk(1), mk(2)],
+            ))
         }
     }
 
     fn btn_at(hwnd: HWND, x: i32, y: i32) -> i32 {
-        let Some((_, btns)) = geom(hwnd) else { return -1 };
-        btns.iter().position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom).map_or(-1, |i| i as i32)
+        let Some((_, btns)) = geom(hwnd) else {
+            return -1;
+        };
+        btns.iter()
+            .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+            .map_or(-1, |i| i as i32)
     }
 
     unsafe fn fill(dc: HDC, r: &RECT, c: u32) {
@@ -1108,7 +1506,10 @@ pub mod caption {
             0 => line(dc, cx - s, cy, cx + s, cy, ink, wdt),
             1 if zoomed => {
                 let p = CreatePen(PS_SOLID, wdt, ink);
-                let (op, ob) = (SelectObject(dc, p), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+                let (op, ob) = (
+                    SelectObject(dc, p),
+                    SelectObject(dc, GetStockObject(NULL_BRUSH)),
+                );
                 Rectangle(dc, cx - s + sc(2), cy - s, cx + s, cy + s - sc(2));
                 Rectangle(dc, cx - s, cy - s + sc(2), cx + s - sc(2), cy + s);
                 SelectObject(dc, op);
@@ -1117,7 +1518,10 @@ pub mod caption {
             }
             1 => {
                 let p = CreatePen(PS_SOLID, wdt, ink);
-                let (op, ob) = (SelectObject(dc, p), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+                let (op, ob) = (
+                    SelectObject(dc, p),
+                    SelectObject(dc, GetStockObject(NULL_BRUSH)),
+                );
                 Rectangle(dc, cx - s, cy - s, cx + s, cy + s);
                 SelectObject(dc, op);
                 SelectObject(dc, ob);
@@ -1132,25 +1536,52 @@ pub mod caption {
 
     /// Paints the caption over the system one (call after DefWindowProc handled WM_NCPAINT).
     pub unsafe fn paint(hwnd: isize) {
-        if !custom() { return; }
+        if !custom() {
+            return;
+        }
         let h = hwnd as HWND;
         let Some((cap, btns)) = geom(h) else { return };
         let dc = GetWindowDC(h);
-        if dc.is_null() { return; }
+        if dc.is_null() {
+            return;
+        }
         let p = pal();
         let active = GetForegroundWindow() == h;
         let bg = if active { p.bg } else { mix(p.bg, p.dim, 0.08) };
         fill(dc, &cap, bg);
-        fill(dc, &RECT { left: cap.left, top: cap.bottom - 1, right: cap.right, bottom: cap.bottom }, p.line);
+        fill(
+            dc,
+            &RECT {
+                left: cap.left,
+                top: cap.bottom - 1,
+                right: cap.right,
+                bottom: cap.bottom,
+            },
+            p.line,
+        );
         // icon + title
         let ic = {
             let a = SendMessageW(h, WM_GETICON, ICON_SMALL as usize, 0);
-            if a != 0 { a } else { SendMessageW(h, WM_GETICON, ICON_BIG as usize, 0) }
+            if a != 0 {
+                a
+            } else {
+                SendMessageW(h, WM_GETICON, ICON_BIG as usize, 0)
+            }
         };
         let mut tx = sc(12);
         if ic != 0 {
             let px = sc(16);
-            DrawIconEx(dc, tx, (cap.top + cap.bottom - px) / 2, ic as HICON, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
+            DrawIconEx(
+                dc,
+                tx,
+                (cap.top + cap.bottom - px) / 2,
+                ic as HICON,
+                px,
+                px,
+                0,
+                std::ptr::null_mut(),
+                DI_NORMAL,
+            );
             tx += px + sc(8);
         }
         let mut buf = [0u16; 256];
@@ -1161,8 +1592,19 @@ pub mod caption {
             let of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT as i32);
             SetTextColor(dc, if active { p.text } else { p.dim });
-            let mut tr = RECT { left: tx, top: cap.top, right: btns[0].left - sc(8), bottom: cap.bottom };
-            DrawTextW(dc, buf.as_ptr(), n as i32, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+            let mut tr = RECT {
+                left: tx,
+                top: cap.top,
+                right: btns[0].left - sc(8),
+                bottom: cap.bottom,
+            };
+            DrawTextW(
+                dc,
+                buf.as_ptr(),
+                n as i32,
+                &mut tr,
+                DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
             SelectObject(dc, of);
             DeleteObject(f);
         }
@@ -1180,28 +1622,100 @@ pub mod caption {
                 };
                 fill(dc, r, c);
             }
-            let ink = if i == 2 && (hot || press) { 0x00FF_FFFF } else if active { p.text } else { p.dim };
+            let ink = if i == 2 && (hot || press) {
+                0x00FF_FFFF
+            } else if active {
+                p.text
+            } else {
+                p.dim
+            };
             glyph(dc, i, r, ink, zoomed);
         }
         ReleaseDC(h, dc);
     }
 
     fn repaint(hwnd: HWND) {
-        unsafe { RedrawWindow(hwnd, std::ptr::null(), std::ptr::null_mut(), RDW_FRAME | RDW_INVALIDATE) };
+        unsafe {
+            RedrawWindow(
+                hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                RDW_FRAME | RDW_INVALIDATE,
+            )
+        };
     }
 
-    /// WM_NCHITTEST override: buttons and caption area only; resize borders stay the system's.
+    /// WM_NCHITTEST override (v0.7.8): the whole non-client area is
+    /// answered here so drag and resize work even when a caller
+    /// treats Some(..) as the full hit test: resize borders and
+    /// corners first (corners get a wider grab than the edge strip),
+    /// then the caption buttons, then HTCAPTION for the drag area.
+    /// The client area still returns None (the caller's default).
     pub unsafe fn hit(hwnd: isize, lp: LPARAM) -> Option<LRESULT> {
-        if !custom() { return None; }
+        if !custom() {
+            return None;
+        }
         let h = hwnd as HWND;
         let (mut wr, mut cr) = (std::mem::zeroed::<RECT>(), std::mem::zeroed::<RECT>());
-        if GetWindowRect(h, &mut wr) == 0 || GetClientRect(h, &mut cr) == 0 { return None; }
-        let (x, y) = ((lp & 0xFFFF) as i16 as i32 - wr.left, ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top);
-        let mut tl = POINT { x: cr.left, y: cr.top };
+        if GetWindowRect(h, &mut wr) == 0 || GetClientRect(h, &mut cr) == 0 {
+            return None;
+        }
+        let (x, y) = (
+            (lp & 0xFFFF) as i16 as i32 - wr.left,
+            ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top,
+        );
+        let (w, hh) = (wr.right - wr.left, wr.bottom - wr.top);
+        if IsZoomed(h) == 0 {
+            let fx = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            let fy = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            let (cx, cy) = (fx * 2 + 4, fy * 2 + 4); // corner grab wider than the edge strip
+            let (l, r, t, b) = (x < fx, x >= w - fx, y < fy, y >= hh - fy);
+            if t && x < cx {
+                return Some(HTTOPLEFT as isize);
+            }
+            if t && x >= w - cx {
+                return Some(HTTOPRIGHT as isize);
+            }
+            if b && x < cx {
+                return Some(HTBOTTOMLEFT as isize);
+            }
+            if b && x >= w - cx {
+                return Some(HTBOTTOMRIGHT as isize);
+            }
+            if l && y < cy {
+                return Some(HTTOPLEFT as isize);
+            }
+            if r && y < cy {
+                return Some(HTTOPRIGHT as isize);
+            }
+            if l && y >= hh - cy {
+                return Some(HTBOTTOMLEFT as isize);
+            }
+            if r && y >= hh - cy {
+                return Some(HTBOTTOMRIGHT as isize);
+            }
+            if l {
+                return Some(HTLEFT as isize);
+            }
+            if r {
+                return Some(HTRIGHT as isize);
+            }
+            if t {
+                return Some(HTTOP as isize);
+            }
+            if b {
+                return Some(HTBOTTOM as isize);
+            }
+        }
+        let mut tl = POINT {
+            x: cr.left,
+            y: cr.top,
+        };
         ClientToScreen(h, &mut tl);
         let cap_h = tl.y - wr.top;
-        let frame = GetSystemMetrics(SM_CYSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-        if y < frame || y >= cap_h { return None; } // top resize strip / client: system decides
+        if y >= cap_h {
+            return None;
+        } // client: the caller's default decides
         match btn_at(h, x, y) {
             0 => Some(HTMIN),
             1 => Some(HTMAX),
@@ -1213,16 +1727,28 @@ pub mod caption {
     /// Non-client mouse/activation routing. Returns Some(result) when the message is fully handled;
     /// None lets the caller run its default processing (drag, activation, text/icon changes).
     pub unsafe fn mouse(hwnd: isize, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
-        if !custom() { return None; }
+        if !custom() {
+            return None;
+        }
         let h = hwnd as HWND;
         match msg {
             WM_NCMOUSEMOVE => {
                 let mut wr = std::mem::zeroed::<RECT>();
                 GetWindowRect(h, &mut wr);
-                let (x, y) = ((lp & 0xFFFF) as i16 as i32 - wr.left, ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top);
+                let (x, y) = (
+                    (lp & 0xFFFF) as i16 as i32 - wr.left,
+                    ((lp >> 16) & 0xFFFF) as i16 as i32 - wr.top,
+                );
                 let b = btn_at(h, x, y);
-                if HOT.replace(b) != b { repaint(h); }
-                let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
+                if HOT.replace(b) != b {
+                    repaint(h);
+                }
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE | TME_NONCLIENT,
+                    hwndTrack: h,
+                    dwHoverTime: 0,
+                };
                 TrackMouseEvent(&mut tme);
                 // MICPE-Shell v0.5.1: over a button the message is fully
                 // ours. Returning None let DefWindowProc draw the classic
@@ -1231,12 +1757,19 @@ pub mod caption {
                 if b >= 0 { Some(0) } else { None }
             }
             WM_NCMOUSELEAVE => {
-                if HOT.replace(-1) != -1 { repaint(h); }
+                if HOT.replace(-1) != -1 {
+                    repaint(h);
+                }
                 PRESS.set(-1);
                 Some(0)
             }
             WM_NCLBUTTONDOWN => {
-                let b = match wp as isize { HTMIN => 0, HTMAX => 1, HTCLOSE_ => 2, _ => -1 };
+                let b = match wp as isize {
+                    HTMIN => 0,
+                    HTMAX => 1,
+                    HTCLOSE_ => 2,
+                    _ => -1,
+                };
                 if b >= 0 {
                     PRESS.set(b);
                     repaint(h);
@@ -1245,26 +1778,74 @@ pub mod caption {
                 None
             }
             WM_NCLBUTTONUP => {
-                let b = match wp as isize { HTMIN => 0, HTMAX => 1, HTCLOSE_ => 2, _ => -1 };
+                let b = match wp as isize {
+                    HTMIN => 0,
+                    HTMAX => 1,
+                    HTCLOSE_ => 2,
+                    _ => -1,
+                };
                 let was = PRESS.replace(-1);
                 repaint(h);
                 if b >= 0 && was == b {
                     match b {
-                        0 => { ShowWindow(h, SW_MINIMIZE); }
-                        1 => { ShowWindow(h, if IsZoomed(h) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
-                        _ => { PostMessageW(h, WM_CLOSE, 0, 0); }
+                        0 => {
+                            ShowWindow(h, SW_MINIMIZE);
+                        }
+                        1 => {
+                            ShowWindow(
+                                h,
+                                if IsZoomed(h) != 0 {
+                                    SW_RESTORE
+                                } else {
+                                    SW_MAXIMIZE
+                                },
+                            );
+                        }
+                        _ => {
+                            PostMessageW(h, WM_CLOSE, 0, 0);
+                        }
                     }
                     return Some(0);
                 }
                 None
             }
             WM_NCACTIVATE => {
-                // MICPE-Shell v0.5.1: activation repaint is ours too;
-                // DefWindowProc would redraw the classic caption.
-                repaint(h);
+                // v0.7.8: the non-client paint is fully ours. Let
+                // DefWindowProc record the activation state (it
+                // draws the classic caption), then paint our Win11
+                // caption over it synchronously in the same message,
+                // so no system-button frame can show through.
+                DefWindowProcW(h, msg, wp, lp);
+                paint(hwnd);
                 Some(1)
             }
+            WM_NCPAINT => {
+                // Frame borders stay the system's; the caption row
+                // is overpainted synchronously before returning.
+                DefWindowProcW(h, msg, wp, lp);
+                paint(hwnd);
+                Some(0)
+            }
             WM_SETTEXT | WM_SETICON => {
+                // v0.7.8: DefWindowProc redraws the classic caption
+                // for a text/icon change. Run it first (it owns the
+                // stored text/icon), then overpaint synchronously;
+                // the old repaint-then-None order let the system
+                // buttons paint last and show through.
+                let r = DefWindowProcW(h, msg, wp, lp);
+                paint(hwnd);
+                Some(r)
+            }
+            WM_ACTIVATE => {
+                let r = DefWindowProcW(h, msg, wp, lp);
+                paint(hwnd);
+                Some(r)
+            }
+            WM_WINDOWPOSCHANGED | WM_SIZE => {
+                // Size/position changes make the system repaint the
+                // frame; schedule the frame repaint so the NCPAINT
+                // overpaint above runs for the new geometry. The
+                // caller's own sizing still runs (None).
                 repaint(h);
                 None
             }

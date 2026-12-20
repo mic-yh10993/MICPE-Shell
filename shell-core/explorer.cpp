@@ -1054,9 +1054,46 @@ static void ChangeUserProfileEnv()
     }
 }
 
+// MICPE-Shell v0.7.8: startup stage marks. Each mark appends one
+// "startup: <stage> <ms>" line to %TEMP%\micpe-open.log, where
+// <ms> is the elapsed time since the process-start mark, so a
+// slow boot can be attributed to a stage from the log alone
+// (field report: ~5 minutes to the taskbar, icon resolution
+// blocking the first frame). Marks are best-effort and never
+// block startup.
+static ULONGLONG g_startupTick0 = 0;
+
+static void MicpeStartupMark(LPCTSTR stage)
+{
+    ULONGLONG now = GetTickCount64();
+    if (g_startupTick0 == 0)
+        g_startupTick0 = now;
+    TCHAR dir[MAX_PATH] = {0};
+    if (GetTempPath(MAX_PATH, dir) == 0)
+        return;
+    String path(dir);
+    path += TEXT("micpe-open.log");
+    HANDLE h = CreateFile(path.c_str(), FILE_APPEND_DATA,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    TCHAR line[256];
+    _sntprintf(line, COUNTOF(line), TEXT("startup: %s %I64u\r\n"),
+               stage, (unsigned __int64)(now - g_startupTick0));
+    char utf8[512];
+    int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), NULL, NULL);
+    if (len > 1) {
+        DWORD written = 0;
+        WriteFile(h, utf8, (DWORD)(len - 1), &written, NULL);
+    }
+    CloseHandle(h);
+}
+
 int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdLine, int nShowCmd)
 {
     CONTEXT("WinMain()");
+    MicpeStartupMark(TEXT("process-start"));
 
     BOOL any_desktop_running = IsAnyDesktopRunning();
 
@@ -1211,6 +1248,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
 
     g_Globals.read_persistent();
     g_Globals.load_config();
+    MicpeStartupMark(TEXT("theme-loaded"));
     g_Globals.get_systeminfo();
 
     if (startup_desktop) {
@@ -1222,6 +1260,22 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
 #ifdef _USE_HDESK
         g_Globals._desktops.get_current_Desktop()->_hwndDesktop = g_Globals._hwndDesktop;
 #endif
+        // DesktopWindow::Create runs the whole desktop init
+        // (view, registry icon seeds, taskbar). Force the first
+        // paint now so the mark means "first frame on screen",
+        // not "init returned": the desktop must not wait for
+        // per-icon resolution beyond the direct-read/built-in
+        // placeholders the icon chain provides.
+        if (g_Globals._hwndDesktop)
+            UpdateWindow(g_Globals._hwndDesktop);
+        MicpeStartupMark(TEXT("desktop-first-frame"));
+        if (g_Globals._hwndDesktopBar) {
+            MicpeStartupMark(TEXT("taskbar-ready"));
+            // The classic StartMenuRoot is built with the taskbar
+            // and the Win11 menu enumerates lazily on first open,
+            // so the start menu is usable from this point.
+            MicpeStartupMark(TEXT("startmenu-ready"));
+        }
     }
 
     if (_tcsstr(ext_options, TEXT("-?"))) {

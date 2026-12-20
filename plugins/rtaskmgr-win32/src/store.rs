@@ -1,5 +1,5 @@
-﻿//! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
-use std::{fs, io::Write, path::PathBuf};
+//! Настройки, правила и история в %APPDATA%\rtaskmgr (обычные текстовые файлы).
+use std::{fs, path::PathBuf};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -64,32 +64,9 @@ pub fn save(s: &Settings) {
     let _ = fs::write(dir().join("settings.ini"), render(s));
 }
 
-// ---------- история: одна строка в минуту, поля через ';' ----------
-fn hist_path() -> PathBuf {
-    dir().join("history.csv")
-}
-
-pub fn append_history(line: &str) {
-    let _ = fs::create_dir_all(dir());
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(hist_path()) {
-        let _ = writeln!(f, "{line}");
-    }
-}
-
-/// Оставляет в файле последние `max` строк (≈ 7 суток при max = 10080).
-pub fn trim_history(max: usize) {
-    let Ok(t) = fs::read_to_string(hist_path()) else { return };
-    let lines: Vec<&str> = t.lines().collect();
-    if lines.len() > max {
-        let _ = fs::write(hist_path(), lines[lines.len() - max..].join("\n") + "\n");
-    }
-}
-
-/// Последние `limit` записей, новые сверху.
-pub fn read_history(limit: usize) -> Vec<Vec<String>> {
-    let t = fs::read_to_string(hist_path()).unwrap_or_default();
-    t.lines().rev().take(limit).map(|l| l.split(';').map(str::to_string).collect()).filter(|r: &Vec<String>| r.len() >= 6).collect()
-}
+// MICPE-Shell v0.7.8: the App history page is removed, so the
+// per-minute history.csv recording (append/trim/read) is gone with
+// it; settings persistence above is unaffected.
 
 #[cfg(test)]
 mod tests {

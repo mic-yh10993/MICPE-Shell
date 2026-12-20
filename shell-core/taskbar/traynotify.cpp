@@ -1098,10 +1098,21 @@ void NotifyArea::Paint()
 #endif
 
     for (NotifyIconSet::const_iterator it = _sorted_icons.begin(); it != _sorted_icons.end(); ++it) {
+        // v0.7.8: never paint a blank cell for an icon-less entry;
+        // resolve a temporary identity icon for this paint only.
+        HICON drawIcon = it->_hIcon;
+        HICON tempIcon = NULL;
+        if (!drawIcon) {
+            if (IsWindow(it->_hWnd))
+                tempIcon = MicpeWindowIcon(it->_hWnd, NOTIFYICON_SIZE);
+            if (!tempIcon)
+                tempIcon = MicpeSystemKnownIcon(TEXT("app"), NOTIFYICON_SIZE);
+            drawIcon = tempIcon;
+        }
 #ifndef _NO_ALPHABLEND
         if (it->_dwState & NIS_HIDDEN) {
             FillRect(mem_dc, &rect, TASKBAR_BRUSH());
-            MicpeDrawTrayIcon(mem_dc, 0, 0, it->_hIcon, NOTIFYICON_SIZE);
+            MicpeDrawTrayIcon(mem_dc, 0, 0, drawIcon, NOTIFYICON_SIZE);
             AlphaBlend(canvas, x, y, NOTIFYICON_SIZE, NOTIFYICON_SIZE, mem_dc, 0, 0, NOTIFYICON_SIZE, NOTIFYICON_SIZE, blend);
         }
         else
@@ -1109,8 +1120,10 @@ void NotifyArea::Paint()
         {
             int left = x + (NOTIFYICON_DIST - NOTIFYICON_SIZE) / 2;
             int top = y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2;
-            MicpeDrawTrayIcon(canvas, left, top, it->_hIcon, NOTIFYICON_SIZE);
+            MicpeDrawTrayIcon(canvas, left, top, drawIcon, NOTIFYICON_SIZE);
         }
+        if (tempIcon)
+            DestroyIcon(tempIcon);
         // Record the real screen rectangle for GetRect (v0.7.0;
         // classic style answers from the same records).
         {
@@ -2080,8 +2093,23 @@ void NotifyArea::PaintWin11()
             MicpeDrawRoundFill(canvas, cr, MicpeTaskbarHoverColor(), radius);
         int ix = cr.left + (cr.right - cr.left - iconSz) / 2;
         int iy = cr.top + (cr.bottom - cr.top - iconSz) / 2;
-        if (e->_hIcon)
-            MicpeDrawTrayIcon(canvas, ix, iy, e->_hIcon, iconSz);
+        // v0.7.8: an entry whose app sent no usable icon must not
+        // paint a blank cell (user PE test: blank tray icon, click
+        // dead). Resolve the window's identity icon once and keep
+        // it on the entry (owned, destroyed with the entry like
+        // NIM copies); last resort is the generic app icon.
+        if (!e->_hIcon && IsWindow(e->_hWnd))
+            e->_hIcon = MicpeWindowIcon(e->_hWnd, iconSz);
+        HICON drawIcon = e->_hIcon;
+        HICON fallback = NULL;
+        if (!drawIcon) {
+            fallback = MicpeSystemKnownIcon(TEXT("app"), iconSz);
+            drawIcon = fallback;
+        }
+        if (drawIcon)
+            MicpeDrawTrayIcon(canvas, ix, iy, drawIcon, iconSz);
+        if (fallback)
+            DestroyIcon(fallback);
     }
 }
 
@@ -2466,11 +2494,23 @@ void TrayOverflowWindow::Paint()
         if (_hover == (int)i)
             MicpeDrawRoundFill(canvas, r, MicpeTaskbarHoverColor(), radius);
         NotifyInfo *e = _owner ? _owner->FindInfo(_keys[i]) : NULL;
-        if (e && e->_hIcon) {
+        // v0.7.8: same blank-cell guard as PaintWin11 — resolve the
+        // window identity icon once, generic app icon last.
+        if (e && !e->_hIcon && IsWindow(e->_hWnd))
+            e->_hIcon = MicpeWindowIcon(e->_hWnd, iconSz);
+        HICON drawIcon = e ? e->_hIcon : NULL;
+        HICON fallback = NULL;
+        if (e && !drawIcon) {
+            fallback = MicpeSystemKnownIcon(TEXT("app"), iconSz);
+            drawIcon = fallback;
+        }
+        if (drawIcon) {
             int ix = r.left + (r.right - r.left - iconSz) / 2;
             int iy = r.top + (r.bottom - r.top - iconSz) / 2;
-            MicpeDrawTrayIcon(canvas, ix, iy, e->_hIcon, iconSz);
+            MicpeDrawTrayIcon(canvas, ix, iy, drawIcon, iconSz);
         }
+        if (fallback)
+            DestroyIcon(fallback);
     }
 
     LayoutRects();

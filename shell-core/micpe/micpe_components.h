@@ -34,7 +34,8 @@ void MicpeLaunchTaskMgr(HWND hwnd);
 // page: NULL for the settings home page, otherwise a page id such as
 // TEXT("personalization") or TEXT("taskbar") (passed as --page <id>).
 void MicpeLaunchSettings(HWND hwnd, LPCTSTR page);
-// mode: TEXT("--quick") or TEXT("--search").
+// mode: TEXT("--quick"). (v0.7.8: "--search" is retired - search
+// lives in the Win11 start menu, MicpeOpenWin11Search.)
 void MicpeLaunchPanels(HWND hwnd, LPCTSTR mode);
 
 // Registered reload message id (RegisterWindowMessage). 0 if registration
@@ -42,13 +43,14 @@ void MicpeLaunchPanels(HWND hwnd, LPCTSTR mode);
 UINT MicpeReloadConfigMessage();
 
 // First-run seeding, run once during desktop startup (before the
-// taskbar is created, so the start menu's first scan sees the seeds).
-// Idempotent and
-// best-effort: every step is independent, failures are ignored, and the
-// shell keeps starting no matter what. Creates Start-menu shortcuts
-// (CSIDL_STARTMENU root layer plus CSIDL_PROGRAMS, existence-checked),
-// a desktop "此电脑" fallback shortcut when the namespace registration is
-// missing, and HKCU archive/ISO context-menu verbs for MICPE-Archive.exe.
+// taskbar is created). Idempotent and best-effort: every step is
+// independent, failures are ignored, and the shell keeps starting
+// no matter what. v0.7.8: shortcuts are NOT seeded here any more
+// - PECMD (builder side) owns start-menu and desktop shortcut
+// creation and rebuilds them at boot; the start menu enumerates
+// what PECMD created. What remains is registry seeding only:
+// HKCU archive/ISO context-menu verbs for MICPE-Archive.exe and
+// the probe-driven icon seeds (MicpeSeedBuiltinIcons).
 void MicpeSeedFirstRun();
 // v0.7.3: probe-driven icon seeds, callable before the desktop
 // view is created: usable system icons are kept, built-in
@@ -56,21 +58,52 @@ void MicpeSeedFirstRun();
 // icon is hidden (the view caches namespace icons at creation).
 void MicpeSeedBuiltinIcons();
 
-// v0.7.4: shared system-known icon for the two MICPE surfaces whose
-// own executables carry no meaningful system identity: name is
-// TEXT("explorer") (File Explorer: Folder/Directory DefaultIcon,
-// then the This PC shell icon, then imageres.dll,-3) or
-// TEXT("settings") (Settings: Control Panel CLSID DefaultIcon,
-// then its shell icon, then imageres.dll,-27 / control.exe,0).
-// Registry values pointing at the core exe itself (our seeded
-// built-in overrides) are skipped, and every candidate must draw
-// real pixels (generic placeholders rejected). Returns an owned
-// HICON at `size` px (caller DestroyIcon) or NULL when no usable
-// system icon exists, in which case the caller applies its own
-// built-in fallback. Each call logs one
-// "icon known:<name>:<size> source=registry|system|none detail=..."
-// line to %TEMP%\micpe-open.log.
+// Shared system-known icon for the two MICPE surfaces whose own
+// executables carry no meaningful system identity: name is
+// TEXT("explorer") or TEXT("settings"). v0.7.8 resolution order:
+// direct imageres resource reads first (settings gear
+// imageres.dll,-67..-69; explorer imageres.dll,-109/-15), then the
+// registry DefaultIcon routes, then the genuine app exe icon
+// (explorer.exe / SystemSettings.exe, size-guarded against our own
+// shims), then the shell namespace icon and the stock gear
+// (settings). Registry values pointing at the core exe itself
+// (our seeded built-in overrides) are skipped, and every
+// candidate must draw real pixels. Results are process-cached:
+// each (name, size) resolves once and logs once
+// ("icon known:<name>:<size> source=registry|system|none
+// detail=..." to %TEMP%\micpe-open.log); later calls return a
+// copy of the cached icon. Returns an owned HICON at `size` px
+// (caller DestroyIcon) or NULL when no usable system icon exists,
+// in which case the caller applies its own built-in fallback.
 HICON MicpeSystemKnownIcon(LPCTSTR name, int size);
+
+// v0.7.8: an icon read directly out of `path`'s PE resources at
+// `size` px (LoadLibraryEx LOAD_LIBRARY_AS_DATAFILE |
+// LOAD_LIBRARY_AS_IMAGE_RESOURCE + RT_GROUP_ICON +
+// CreateIconFromResourceEx), bypassing the shell icon services
+// that block for minutes in a slim PE. A negative `index` names a
+// resource id (imageres.dll,-109); imageres.dll / shell32.dll
+// fall back to their .mun resource files. Pixel-checked and
+// process-cached (negative results included). Returns an owned
+// HICON (caller DestroyIcon) or NULL.
+HICON MicpeDirectResourceIcon(LPCTSTR path, int index, int size);
+
+// v0.7.8: an executable's own icon at `size` px, direct resource
+// read first (PrivateExtractIcons as fallback), process-cached by
+// path + size. Returns an owned HICON (caller DestroyIcon) or
+// NULL when the exe carries no usable icon of its own.
+HICON MicpeAppIcon(LPCTSTR exePath, int size);
+
+// v0.7.8: a window's identity icon at `size` px for task buttons:
+// WM_GETICON (SendMessageTimeout, SMTO_ABORTIFHUNG, 200ms) ->
+// class icons -> the owning exe's identity (MICPE Settings /
+// File Explorer resolve through MicpeSystemKnownIcon, everything
+// else through MicpeAppIcon). Every stage is pixel-checked and
+// the shared default app icon counts as "no icon", so a good
+// icon is never replaced by the generic placeholder. The exe
+// stage is process-cached; callers cache the result per window.
+// Returns an owned HICON (caller DestroyIcon) or NULL.
+HICON MicpeWindowIcon(HWND hwnd, int size);
 
 // Best-effort Ctrl+Alt+Del capture via a WH_KEYBOARD_LL hook that opens the
 // task manager. This is NOT a real SAS (Secure Attention Sequence):

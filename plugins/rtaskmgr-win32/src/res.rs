@@ -38,14 +38,24 @@ fn load(path: &str) -> Res {
     let mut r = Res::default();
     let w = wide(path);
     unsafe {
-        // MICPE-Shell v0.5.1: go through the PE-reliable icon chain
-        // (resource extraction by size + pixel-usability check + drawn
-        // fallback). Direct ExtractIconExW returned blank/generic icons
-        // in the PE, which read as "all process icons are placeholders".
-        // A missing file keeps icon == 0 (the row falls back to the
-        // generic application icon).
+        // MICPE-Shell v0.7.8: process icons read the executable's own
+        // icon resource directly (app_icon: PrivateExtractIcons by
+        // size, no shell icon-service chain — in the PE that chain
+        // handed back blank/generic artwork, which read as "all
+        // process icons are placeholders"). The result is pixel-
+        // checked here on the worker thread: a blank HICON counts as
+        // no icon, and the row falls back to the built-in Fluent
+        // generic. This runs once per exe path (ResCache key), so a
+        // process-list refresh never re-extracts. A missing file
+        // keeps icon == 0.
         if std::path::Path::new(path).exists() {
-            r.icon = winrust_common::shell_icon::file(path, 20);
+            let lower = path.to_lowercase();
+            let ic = if lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".cpl") || lower.ends_with(".scr") || lower.ends_with(".ocx") {
+                winrust_common::shell_icon::app_icon(path, 20)
+            } else {
+                winrust_common::shell_icon::file(path, 20)
+            };
+            r.icon = if ic != 0 && winrust_common::shell_icon::usable(ic, 20) { ic } else { 0 };
         }
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);
@@ -100,10 +110,18 @@ impl ResCache {
                 }
             }
         });
-        // MICPE-Shell v0.5.1: the generic application icon also comes
-        // from the checked chain (shell32 resource, stock, then a drawn
-        // glyph), never a bare relative-path extraction.
-        let generic_icon = unsafe { winrust_common::shell_icon::known("app", 20) };
+        // MICPE-Shell v0.7.8: the generic application icon is the
+        // direct-read known icon when it really draws pixels, else
+        // the built-in Fluent app mask — never a blank or the
+        // system's generic placeholder artwork.
+        let generic_icon = unsafe {
+            let ic = winrust_common::shell_icon::known("app", 20);
+            if ic != 0 && winrust_common::shell_icon::usable(ic, 20) {
+                ic
+            } else {
+                winrust_common::fluent::icon(winrust_common::fluent_index::ICON_APP, true, 20, winrust_common::style::rgb(0x5A, 0x5A, 0x5A))
+            }
+        };
         Self { map, tx, generic_icon }
     }
 

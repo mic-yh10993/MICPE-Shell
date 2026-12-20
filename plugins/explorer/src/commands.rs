@@ -657,11 +657,6 @@ fn known_folder(rfid: &windows::core::GUID, csidl: i32) -> Option<Pidl> {
     }
 }
 
-fn pidl_binds(p: &Option<Pidl>) -> bool {
-    let Some(p) = p else { return false };
-    bind_folder(p).is_some()
-}
-
 fn bind_folder(p: &Pidl) -> Option<IShellFolder> {
     unsafe {
         let desktop = windows::Win32::UI::Shell::SHGetDesktopFolder().ok()?;
@@ -672,16 +667,83 @@ fn bind_folder(p: &Pidl) -> Option<IShellFolder> {
     }
 }
 
+/// Drive children for the This PC nav entry, enumerated off the
+/// UI thread (v0.7.8): GetLogicalDrives is instant, but volume
+/// label lookups can block on dead network drives — the worker
+/// absorbs that, the UI never waits. Results land in
+/// nav_drives_slot; WM_FE_NAVDRIVES (generation in wParam)
+/// triggers on_nav_drives.
+fn spawn_nav_drives(s: &mut State) {
+    s.nav_drives_gen += 1;
+    s.nav_drives_pending = true;
+    let generation = s.nav_drives_gen;
+    let slot = s.nav_drives_slot.clone();
+    let hwnd_bits = s.hwnd as usize;
+    crate::log(&format!("nav-drives enumerate start gen={generation}"));
+    std::thread::spawn(move || unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let mut out: Vec<(String, String)> = Vec::new();
+        let drives = windows_sys::Win32::Storage::FileSystem::GetLogicalDrives();
+        for i in 0..26u32 {
+            if drives & (1u32 << i) == 0 {
+                continue;
+            }
+            let letter = (b'A' + i as u8) as char;
+            let root = format!("{letter}:\\");
+            if let Some(p) = crate::pidl_from_parsing(&root) {
+                let name = p.name(SIGDN_NORMALDISPLAY);
+                let name = if name.is_empty() { format!("本地磁盘 ({letter}:)") } else { name };
+                out.push((name, p.to_hex()));
+            }
+        }
+        crate::log(&format!("nav-drives enumerate done gen={generation} drives={}", out.len()));
+        if let Ok(mut g) = slot.lock() {
+            *g = out;
+        }
+        PostMessageW(hwnd_bits as HWND, crate::WM_FE_NAVDRIVES, generation as WPARAM, 0);
+        windows::Win32::System::Com::CoUninitialize();
+    });
+}
+
+pub fn on_nav_drives(s: &mut State, generation: u64) {
+    if generation != s.nav_drives_gen {
+        crate::log(&format!("nav-drives stale gen={generation} current={}", s.nav_drives_gen));
+        return;
+    }
+    s.nav_drives_pending = false;
+    s.nav_drives_done = true;
+    if let Ok(mut g) = s.nav_drives_slot.lock() {
+        s.nav_drive_entries = std::mem::take(&mut *g);
+    }
+    crate::log(&format!("nav-drives applied gen={generation} drives={}", s.nav_drive_entries.len()));
+    rebuild_nav(s);
+    chrome::layout(s);
+    s.invalidate();
+}
+
+/// Drive add/remove: forget the cached drive children so the
+/// next rebuild re-enumerates (asynchronously).
+pub fn invalidate_nav_drives(s: &mut State) {
+    s.nav_drives_done = false;
+    s.nav_drive_entries.clear();
+}
+
 pub fn rebuild_nav(s: &mut State) {
     let pc_expanded = s.nav.iter().any(|it| it.icon == chrome::G_DRIVE && !it.is_drive && it.expanded);
     s.nav.clear();
     let mut add = |s: &mut State, name: &str, icon: i32, pidl: Option<Pidl>, expandable: bool, is_drive: bool| {
-        let enabled = pidl_binds(&pidl);
+        // v0.7.8: enabled = a PIDL exists. Binding every nav
+        // folder synchronously (the old pidl_binds) put shell
+        // folder-object creation on the startup path; a click on
+        // an unbindable entry now logs its navigation failure.
+        let enabled = pidl.is_some();
         s.nav.push(NavItem { name: name.to_string(), icon, pidl, expandable, expanded: false, is_drive, enabled });
     };
-    // quick access (falls back to the profile folder)
+    // quick access (falls back to the profile folder when the
+    // Quick Access folder object does not bind at all)
     let mut qa = crate::pidl_from_parsing("shell:Quick Access");
-    if !pidl_binds(&qa) {
+    let qa_binds = qa.as_ref().map(|p| bind_folder(p).is_some()).unwrap_or(false);
+    if !qa_binds {
         qa = known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile, CSIDL_PROFILE as i32);
     }
     add(s, "快速访问", chrome::G_HOME, qa, false, false);
@@ -697,36 +759,17 @@ pub fn rebuild_nav(s: &mut State) {
         last.expanded = pc_expanded;
     }
     if pc_expanded {
-        if let Some(pc) = &pc {
-            unsafe {
-                if let Some(folder) = bind_folder(pc) {
-                    let mut en: Option<windows::Win32::UI::Shell::IEnumIDList> = None;
-                    if folder.EnumObjects(WHWND(s.hwnd as *mut c_void), 0x20 | 0x40, &mut en).is_ok() {
-                        let en = en.unwrap();
-                        loop {
-                            let mut arr: [*mut WITEMIDLIST; 1] = [null_mut()];
-                            let hr = en.Next(&mut arr, None);
-                            let child = arr[0];
-                            if hr.is_err() || child.is_null() {
-                                break;
-                            }
-                            let mut attrs: u32 = 0x2000_0000; // SFGAO_FOLDER
-                            let is_folder = folder.GetAttributesOf(&[child], &mut attrs).is_ok()
-                                && attrs & 0x2000_0000 != 0;
-                            if is_folder {
-                                let abs = ILCombine(pc.as_ptr(), child as *mut ITEMIDLIST);
-                                let name = display_name(&folder, child);
-                                if let Some(p) = Pidl::from_raw(abs) {
-                                    if !name.is_empty() {
-                                        add(s, &name, chrome::G_DRIVE, Some(p), false, true);
-                                    }
-                                }
-                            }
-                            windows_sys::Win32::System::Com::CoTaskMemFree(child as *const c_void);
-                        }
-                    }
-                }
+        // v0.7.8: drive children come from the async enumeration
+        // (spawn_nav_drives) — never a synchronous EnumObjects +
+        // GetAttributesOf walk on the UI thread (drive attribute
+        // queries are the This PC stall suspect).
+        for (name, hex) in s.nav_drive_entries.clone() {
+            if let Some(p) = Pidl::from_hex(&hex) {
+                add(s, &name, chrome::G_DRIVE, Some(p), false, true);
             }
+        }
+        if !s.nav_drives_done && !s.nav_drives_pending {
+            spawn_nav_drives(s);
         }
     }
     add(s, "回收站", chrome::G_RECYCLE, crate::pidl_from_parsing("::{645FF040-5081-101B-9F08-00AA002F954E}"), false, false);

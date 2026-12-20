@@ -164,16 +164,29 @@ pub fn update(f: impl FnOnce(&mut Jcfg)) -> Result<(), String> {
     Ok(())
 }
 
+/// The registered MICPE_ShellReloadConfig message id (registered
+/// once; receivers compare against this).
+pub fn reload_msg() -> u32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
+    static M: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    match M.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            let name: Vec<u16> = "MICPE_ShellReloadConfig\0".encode_utf16().collect();
+            let m = unsafe { RegisterWindowMessageW(name.as_ptr()) };
+            M.store(m, std::sync::atomic::Ordering::Relaxed);
+            m
+        }
+        m => m,
+    }
+}
+
 /// Tells the core to re-read MICPEShellthemes.mic: the registered message MICPE_ShellReloadConfig,
 /// broadcast so the core's Progman window (and any other listener) receives it.
 pub fn broadcast_reload() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW, RegisterWindowMessageW};
-    unsafe {
-        let name: Vec<u16> = "MICPE_ShellReloadConfig\0".encode_utf16().collect();
-        let msg = RegisterWindowMessageW(name.as_ptr());
-        if msg != 0 {
-            PostMessageW(HWND_BROADCAST, msg, 0, 0);
-        }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, PostMessageW};
+    let msg = reload_msg();
+    if msg != 0 {
+        unsafe { PostMessageW(HWND_BROADCAST, msg, 0, 0) };
     }
 }
 

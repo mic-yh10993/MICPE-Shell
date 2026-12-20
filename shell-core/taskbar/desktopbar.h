@@ -61,6 +61,7 @@
 
 #define IDC_WIN11_SEARCH        0x1020
 #define IDC_WIN11_SHOWDESKTOP   0x1021
+#define IDC_WIN11_STATUS        0x1022
 
 #define IDC_FIRST_MENU          0x3000
 
@@ -155,6 +156,7 @@ protected:
     WindowHandle _hwndStartWin11;
     WindowHandle _hwndSearchWin11;
     WindowHandle _hwndShowDesktop;
+    WindowHandle _hwndStatus;
 
     struct StartMenuRoot *_startMenuRoot;
 
@@ -197,6 +199,37 @@ protected:
     void Paint();
     void TrackHover();
     void FireClick();
+};
+
+/// v0.7.8 Win11 system-status cluster (network / volume / battery),
+/// the single click target left of the tray icons that opens the
+/// quick-settings panel, like Windows 11. The glyphs are self-drawn
+/// GDI shapes tinted with TASKBAR_TEXTCOLOR at paint time, so they
+/// can never render blank and always contrast with the bar (the
+/// system icon services in a PE hand back blank HICONs, which is
+/// how a dead blank tray icon appeared). State (battery presence
+/// and charge, master mute) is re-read on a 2 s timer. Clicks are
+/// reported to DesktopBar as WM_COMMAND IDC_WIN11_STATUS.
+struct Win11StatusCluster : public Window {
+    typedef Window super;
+
+    Win11StatusCluster(HWND hwnd);
+    static HWND Create(HWND hwndParent);
+    static int Width(); // current cluster width in device px
+
+protected:
+    bool _hover;
+    bool _pressed;
+    bool _tracking;
+    bool _hasBattery;
+    int  _batteryPct;
+    bool _charging;
+    bool _muted;
+
+    LRESULT WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam);
+    void Paint();
+    void TrackHover();
+    void RefreshState();
 };
 
 /// special "Start" button with one click activation

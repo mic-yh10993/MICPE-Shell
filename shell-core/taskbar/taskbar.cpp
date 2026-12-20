@@ -590,17 +590,22 @@ void TaskBar::ShowAppSystemMenu(TaskBarMap::iterator it)
 }
 
 
+// v0.7.8: the WM_GETICON probes use a 200ms abort-if-hung guard
+// (was 1000ms): a hung window must not stall taskbar refreshes.
+// The Win11 layer resolves task icons through
+// MicpeResolveTaskIconForWindow below (identity-first, validated,
+// cached); these helpers remain for the classic button path.
 HICON get_window_icon_small(HWND hwnd)
 {
     HICON hIcon = 0;
 
-    SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+    SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (!hIcon)
         hIcon = (HICON)GetClassLongPtr(hwnd, GCL_HICONSM);
@@ -609,7 +614,7 @@ HICON get_window_icon_small(HWND hwnd)
         hIcon = (HICON)GetClassLongPtr(hwnd, GCL_HICON);
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_QUERYDRAGICON, 0, 0, 0, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_QUERYDRAGICON, 0, 0, 0, 200, (PDWORD_PTR)&hIcon);
 
     return hIcon;
 }
@@ -618,13 +623,13 @@ HICON get_window_icon_big(HWND hwnd, bool allow_from_class)
 {
     HICON hIcon = 0;
 
-    SendMessageTimeout(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+    SendMessageTimeout(hwnd, WM_GETICON, ICON_BIG, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL2, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_GETICON, ICON_SMALL, 0, SMTO_ABORTIFHUNG, 200, (PDWORD_PTR)&hIcon);
 
     if (allow_from_class) {
         if (!hIcon)
@@ -635,10 +640,18 @@ HICON get_window_icon_big(HWND hwnd, bool allow_from_class)
     }
 
     if (!hIcon)
-        SendMessageTimeout(hwnd, WM_QUERYDRAGICON, 0, 0, 0, 1000, (PDWORD_PTR)&hIcon);
+        SendMessageTimeout(hwnd, WM_QUERYDRAGICON, 0, 0, 0, 200, (PDWORD_PTR)&hIcon);
 
     return hIcon;
 }
+
+// v0.7.8 identity-first task icon resolution (defined with the
+// Win11 layer below): keeps a validated good icon, otherwise
+// resolves through MicpeWindowIcon (WM_GETICON -> class icons ->
+// exe resource, process-cached) and validates the result, so the
+// generic placeholder can never overwrite a good icon.
+static HICON MicpeResolveTaskIconForWindow(HWND hwnd, HICON existing, bool existingOwned, bool &ownedOut);
+static bool MicpeTaskIconIsGood(HICON icon);
 
 
 static int isTopWindow(HWND hwnd)
@@ -690,18 +703,18 @@ BOOL CALLBACK TaskBar::EnumWndProc(HWND hwnd, LPARAM lparam)
                 found->second._id = pThis->_next_id++;
         } else {
             HBITMAP hbmp;
-            HICON hIcon = get_window_icon_big(hwnd);
-            BOOL delete_icon = FALSE;
-
-            if (!hIcon) {
-                hIcon = LoadIcon(0, IDI_APPLICATION);
-                delete_icon = TRUE;
-            }
+            // v0.7.8: identity-first, validated icon (WM_GETICON
+            // -> class icons -> exe resource). The generic
+            // IDI_APPLICATION placeholder is never baked into the
+            // button bitmap; the built-in app icon stands in when
+            // the window has no usable icon of its own.
+            bool iconOwned = false;
+            HICON hIcon = MicpeResolveTaskIconForWindow(hwnd, NULL, false, iconOwned);
 
             if (hIcon) {
                 hbmp = create_bitmap_from_icon(hIcon, TASKBAR_BRUSH(), WindowCanvas(pThis->_htoolbar), TASKBAR_ICON_SIZE);
-                if (delete_icon)
-                    DestroyIcon(hIcon); // some icons can be freed, some not - so ignore any error return of DestroyIcon()
+                if (iconOwned)
+                    DestroyIcon(hIcon);
             } else
                 hbmp = 0;
 
@@ -1098,18 +1111,38 @@ bool MicpeIconIsGeneric(HICON icon)
     static bool docReady = false, appReady = false, genericReady = false;
     if (!genericReady) {
         genericReady = true;
-        SHFILEINFO sfi;
-        memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            docReady = MicpeIconPixelSignature16(sfi.hIcon, genericDoc);
-            DestroyIcon(sfi.hIcon);
+        // v0.7.8: read the generic artwork directly from shell32
+        // resources (0 = generic document, 2 = generic app); the
+        // SHGetFileInfo probes remain only for whichever signature
+        // the direct read could not provide.
+        TCHAR shell32Path[MAX_PATH] = {0};
+        ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\shell32.dll"), shell32Path, MAX_PATH);
+        HICON docIcon = MicpeDirectResourceIcon(shell32Path, 0, 32);
+        if (docIcon) {
+            docReady = MicpeIconPixelSignature16(docIcon, genericDoc);
+            DestroyIcon(docIcon);
         }
-        memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                          sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-            appReady = MicpeIconPixelSignature16(sfi.hIcon, genericApp);
-            DestroyIcon(sfi.hIcon);
+        HICON appIcon = MicpeDirectResourceIcon(shell32Path, 2, 32);
+        if (appIcon) {
+            appReady = MicpeIconPixelSignature16(appIcon, genericApp);
+            DestroyIcon(appIcon);
+        }
+        SHFILEINFO sfi;
+        if (!docReady) {
+            memset(&sfi, 0, sizeof(sfi));
+            if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                              sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+                docReady = MicpeIconPixelSignature16(sfi.hIcon, genericDoc);
+                DestroyIcon(sfi.hIcon);
+            }
+        }
+        if (!appReady) {
+            memset(&sfi, 0, sizeof(sfi));
+            if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
+                              sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
+                appReady = MicpeIconPixelSignature16(sfi.hIcon, genericApp);
+                DestroyIcon(sfi.hIcon);
+            }
         }
     }
     DWORD sig[256];
@@ -1149,6 +1182,57 @@ static HICON MicpeMakeTaskIcon(HICON src, bool &owned)
             }
             DestroyIcon(copy);
         }
+    }
+    return MicpeFallbackAppIcon();
+}
+
+// v0.7.8: a task icon counts as good when it draws real pixels
+// and is not the system's generic placeholder artwork.
+static bool MicpeTaskIconIsGood(HICON icon)
+{
+    return icon && MicpeIconHasPixels(icon, MicpeTaskIconSize()) && !MicpeIconIsGeneric(icon);
+}
+
+// v0.7.8 identity-first task icon resolution for a window.
+//
+// A validated good `existing` icon is kept as-is: no
+// re-extraction, so a transient failure during a later refresh
+// (e.g. the shell-hook refresh after a click) can never overwrite
+// it with the generic placeholder — the run-350 "icon turned
+// unknown after click" failure. Otherwise the icon resolves
+// through MicpeWindowIcon (WM_GETICON -> class icons -> owning
+// exe resource, with the exe stage process-cached) and must pass
+// validation before it replaces anything. The built-in fallback
+// (Settings gear for the Settings component, app icon otherwise)
+// is the last resort. ownedOut reports whether the returned icon
+// is an owned copy the caller must DestroyIcon when replacing it.
+static HICON MicpeResolveTaskIconForWindow(HWND hwnd, HICON existing, bool existingOwned, bool &ownedOut)
+{
+    ownedOut = false;
+    if (existing && existingOwned && MicpeTaskIconIsGood(existing)) {
+        ownedOut = true;
+        return existing;
+    }
+    if (!MicpeIconForceFallback()) {
+        HICON cand = MicpeWindowIcon(hwnd, MicpeTaskIconSize());
+        if (cand) {
+            if (MicpeTaskIconIsGood(cand)) {
+                ownedOut = true;
+                return cand;
+            }
+            DestroyIcon(cand);
+        }
+    }
+    if (existing && MicpeTaskIconIsGood(existing)) {
+        ownedOut = existingOwned;
+        return existing;
+    }
+    String exePath = MicpeWindowExePath(hwnd);
+    if (!exePath.empty()) {
+        size_t slash = exePath.rfind(TEXT('\\'));
+        String fileName = slash == String::npos ? exePath : exePath.substr(slash + 1);
+        if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0)
+            return MicpeFallbackSettingsIcon();
     }
     return MicpeFallbackAppIcon();
 }
@@ -1211,38 +1295,18 @@ static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
         }
     }
     if (!exePath.empty()) {
-        HICON largeIcon = NULL, smallIcon = NULL;
-        UINT got = ExtractIconEx(exePath.c_str(), 0, &largeIcon, &smallIcon, 1);
-        HICON src = largeIcon ? largeIcon : smallIcon;
-        if (got > 0 && src) {
-            HICON out = MicpeMakeTaskIcon(src, owned);
-            if (largeIcon)
-                DestroyIcon(largeIcon);
-            if (smallIcon)
-                DestroyIcon(smallIcon);
-            return out;
-        }
-        if (largeIcon)
-            DestroyIcon(largeIcon);
-        if (smallIcon)
-            DestroyIcon(smallIcon);
-
-        SHFILEINFO sfi;
-        memset(&sfi, 0, sizeof(sfi));
-        if (SHGetFileInfo(exePath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SYSICONINDEX) && sfi.hIcon) {
-            // generic placeholder index: the exe carries no icon of
-            // its own, so the built-in app icon is the honest one
-            SHFILEINFO probe;
-            memset(&probe, 0, sizeof(probe));
-            int genericApp = SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &probe,
-                                           sizeof(probe), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES)
-                                 ? probe.iIcon : -1;
-            if (genericApp >= 0 && sfi.iIcon == genericApp) {
-                DestroyIcon(sfi.hIcon);
-                return MicpeFallbackAppIcon();
-            }
-            HICON out = MicpeMakeTaskIcon(sfi.hIcon, owned);
-            DestroyIcon(sfi.hIcon);
+        // v0.7.8: the exe's own icon through the process-cached
+        // direct resource read (MicpeAppIcon: direct read first,
+        // PrivateExtractIcons fallback, each exe resolved once).
+        // SHGetFileInfo no longer runs on this path: for an exe it
+        // can only repeat the exe resource or hand back the
+        // generic placeholder, and it blocked the UI thread in PE
+        // (run 350). MicpeMakeTaskIcon still validates pixels and
+        // rejects the generic artwork.
+        HICON appIcon = MicpeAppIcon(exePath.c_str(), MicpeTaskIconSize());
+        if (appIcon) {
+            HICON out = MicpeMakeTaskIcon(appIcon, owned);
+            DestroyIcon(appIcon);
             return out;
         }
     }
@@ -1539,7 +1603,7 @@ BOOL CALLBACK TaskBar::Win11EnumProc(HWND hwnd, LPARAM lparam)
             GetWindowThreadProcessId(hwnd, &entry._pid);
             entry._exePath = MicpeWindowExePath(hwnd);
             bool owned = false;
-            entry._hIcon = MicpeMakeTaskIcon(get_window_icon_big(hwnd), owned);
+            entry._hIcon = MicpeResolveTaskIconForWindow(hwnd, NULL, false, owned);
             entry._iconOwned = owned;
             pThis->_map[hwnd] = entry;
             found = pThis->_map.find(hwnd);
@@ -1552,10 +1616,22 @@ BOOL CALLBACK TaskBar::Win11EnumProc(HWND hwnd, LPARAM lparam)
                 GetWindowThreadProcessId(hwnd, &entry._pid);
             if (entry._exePath.empty())
                 entry._exePath = MicpeWindowExePath(hwnd);
-            if (!entry._hIcon) {
+            if (!entry._hIcon || !entry._iconOwned) {
+                // v0.7.8: only a missing or fallback (shared,
+                // unowned) icon is re-resolved — an app may set
+                // its window icon after creation, and the resolver
+                // upgrades the fallback then. A validated good
+                // icon (owned) is never re-extracted, so a
+                // transient failure cannot overwrite it with the
+                // generic placeholder.
                 bool owned = false;
-                entry._hIcon = MicpeMakeTaskIcon(get_window_icon_big(hwnd), owned);
-                entry._iconOwned = owned;
+                HICON ni = MicpeResolveTaskIconForWindow(hwnd, entry._hIcon, entry._iconOwned, owned);
+                if (ni != entry._hIcon) {
+                    if (entry._iconOwned && entry._hIcon)
+                        DestroyIcon(entry._hIcon);
+                    entry._hIcon = ni;
+                    entry._iconOwned = owned;
+                }
             }
         }
 
@@ -1596,9 +1672,22 @@ void TaskBar::Win11Refresh()
 
 void TaskBar::RebuildGroups()
 {
-    for (size_t i = 0; i < _groups.size(); ++i)
-        if (_groups[i].iconOwned && _groups[i].hIcon)
-            DestroyIcon(_groups[i].hIcon);
+    // v0.7.8: validated pinned icons survive a rebuild. A rebuild
+    // (e.g. the shell-hook refresh after a click) re-resolves
+    // pinned icons through the process cache, and if that ever
+    // comes back with the fallback, the previous good icon is
+    // kept instead of being overwritten by the generic
+    // placeholder.
+    map<String, HICON> prevPinnedIcons;
+    for (size_t i = 0; i < _groups.size(); ++i) {
+        if (_groups[i].iconOwned && _groups[i].hIcon) {
+            if (_groups[i].pinned &&
+                prevPinnedIcons.find(_groups[i].key) == prevPinnedIcons.end())
+                prevPinnedIcons[_groups[i].key] = _groups[i].hIcon;
+            else
+                DestroyIcon(_groups[i].hIcon);
+        }
+    }
     _groups.clear();
 
     HWND fg = GetForegroundWindow();
@@ -1673,6 +1762,21 @@ void TaskBar::RebuildGroups()
         if (found >= 0) {
             _groups[found].pinned = true;
             _groups[found].pinnedRaw = _pinnedRaw[i];
+            // The built-in fallback icons draw real pixels, so
+            // "good" alone cannot tell them from a real icon:
+            // adopt the previous pinned icon whenever the group's
+            // borrowed icon is a fallback or not good.
+            bool groupIconIsFallback = _groups[found].hIcon == MicpeFallbackAppIcon() ||
+                                       _groups[found].hIcon == MicpeFallbackSettingsIcon();
+            if (!_groups[found].iconOwned &&
+                (groupIconIsFallback || !MicpeTaskIconIsGood(_groups[found].hIcon))) {
+                map<String, HICON>::iterator prev = prevPinnedIcons.find(key);
+                if (prev != prevPinnedIcons.end() && MicpeTaskIconIsGood(prev->second)) {
+                    _groups[found].hIcon = prev->second;
+                    _groups[found].iconOwned = true;
+                    prevPinnedIcons.erase(prev);
+                }
+            }
             ordered.push_back(_groups[found]);
             used[found] = 1;
         } else if (GetFileAttributes(_pinnedExe[i].c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -1685,12 +1789,22 @@ void TaskBar::RebuildGroups()
             bool owned = false;
             g.hIcon = MicpeLoadExeIcon24(_pinnedExe[i], owned);
             g.iconOwned = owned;
+            if (!owned) {
+                map<String, HICON>::iterator prev = prevPinnedIcons.find(key);
+                if (prev != prevPinnedIcons.end() && MicpeTaskIconIsGood(prev->second)) {
+                    g.hIcon = prev->second;
+                    g.iconOwned = true;
+                    prevPinnedIcons.erase(prev);
+                }
+            }
             ordered.push_back(g);
         }
     }
     for (size_t j = 0; j < _groups.size(); ++j)
         if (!used[j])
             ordered.push_back(_groups[j]);
+    for (map<String, HICON>::iterator it = prevPinnedIcons.begin(); it != prevPinnedIcons.end(); ++it)
+        DestroyIcon(it->second);
 
     _groups = ordered;
     if (_hoverGroup >= (int)_groups.size())
@@ -1828,6 +1942,11 @@ void TaskBar::OnGroupClick(int groupIdx)
 {
     if (groupIdx < 0 || groupIdx >= (int)_groups.size())
         return;
+    // v0.7.8: a click never re-extracts icons. Group/entry icons
+    // are resolved once and kept (validated good icons are never
+    // re-resolved; the exe stage is process-cached), so the
+    // shell-hook refresh that follows a click reuses them instead
+    // of overwriting a good icon with the generic placeholder.
     Win11TaskGroup &g = _groups[groupIdx];
     if (g.windows.empty()) {
         LaunchGroupApp(g);
@@ -1938,7 +2057,7 @@ void TaskBar::ShowGroupPopup(int groupIdx)
             item.iconOwned = false;
         } else {
             bool owned = false;
-            item.hIcon = MicpeMakeTaskIcon(get_window_icon_big(h), owned);
+            item.hIcon = MicpeResolveTaskIconForWindow(h, NULL, false, owned);
             item.iconOwned = owned;
         }
         items.push_back(item);

@@ -1,6 +1,6 @@
-﻿//! Данные системы: процессы, службы, автозагрузка, история, правила, показатели производительности.
+//! Данные системы: процессы, службы, автозагрузка, история, правила, показатели производительности.
 //! Не знает ничего об интерфейсе.
-use crate::{gpu, hw, perf, net, res::ResCache, startup, store, suspect, sys};
+use crate::{gpu, hw, perf, net, res::ResCache, store, suspect, sys};
 use std::{
     collections::{HashMap, VecDeque},
     time::Instant,
@@ -8,7 +8,6 @@ use std::{
 use sysinfo::{Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 pub const CAP: usize = 60; // точек на графиках (≈ минута)
-const EMA: f32 = 2.0 / 31.0; // сглаживание ≈ среднее за 30 замеров
 pub const CRITICAL: [&str; 8] = ["system", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe"];
 
 #[derive(Clone)]
@@ -18,7 +17,6 @@ pub struct Proc {
     pub name: String,
     pub exe: Option<String>,
     pub cpu: f32, // % от всех ядер
-    pub avg: f32, // среднее за ~30 с
     pub mem: u64,
     pub disk: f64, // байт/с (чтение+запись)
     pub net: f64,  // байт/с, только при включённом ETW
@@ -95,26 +93,14 @@ pub struct NicState {
     pub s_tx: VecDeque<f32>,
 }
 
-#[derive(Default)]
-struct HistAcc {
-    n: u32,
-    cpu: f32,
-    mem: f32,
-    disk: f32,
-    net: f32,
-}
 
 pub struct Data {
     pub sys: System,
     nets: Networks,
     pub procs: Vec<Proc>,
-    ema: HashMap<u32, f32>,
     pub svcs: Vec<sys::Svc>,
     pub svc_pids: HashMap<u32, Vec<String>>,
-    pub startup: Vec<startup::Item>,
-    pub hist: Vec<Vec<String>>,
     pub series: Series,
-    acc: HistAcc,
     pub cfg: store::Settings,
     sig: suspect::SigCache,
     susp_info: HashMap<u32, (u8, u32)>,
@@ -151,11 +137,6 @@ pub struct Data {
     pub hung: Vec<(u32, String)>,
 }
 
-pub fn timestamp() -> String {
-    let (y, mo, d, h, mi, _) = sys::local_time();
-    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")
-}
-
 pub fn group_key(name: &str) -> String {
     name.to_lowercase()
 }
@@ -176,13 +157,9 @@ impl Data {
             sys: System::new().expect("sysinfo"),
             nets: Networks::new_with_refreshed_list().expect("сетевые интерфейсы"),
             procs: vec![],
-            ema: HashMap::new(),
             svcs: vec![],
             svc_pids: HashMap::new(),
-            startup: vec![],
-            hist: vec![],
             series: Series::default(),
-            acc: HistAcc::default(),
             etw: if is_admin && cfg.etw { net::start() } else { None },
             cfg,
             sig: suspect::SigCache::new(),
@@ -216,20 +193,10 @@ impl Data {
         }
     }
 
-    pub fn load_startup(&mut self) {
-        self.startup = startup::list();
-    }
-
-    pub fn load_history(&mut self) {
-        self.hist = store::read_history(3000);
-    }
-
     /// Один такт обновления. Возвращает сообщения от правил (их показывает интерфейс).
     pub fn refresh(&mut self) -> Vec<String> {
         let dt = self.prev.elapsed().as_secs_f64().clamp(0.3, 5.0);
         self.prev = Instant::now();
-        // seconds this tick stands for: 1 while the window is shown, ~5 in the tray (rules and history count seconds, not ticks)
-        let step = dt.round().max(1.0) as u32;
         self.ticks += 1;
         let first = self.ticks == 1; // первый замер у sysinfo неточный — не рисуем его
         self.sys.refresh_cpu_usage();
@@ -248,11 +215,6 @@ impl Data {
         self.mem_pct = (100.0 * used as f64 / total as f64) as f32;
         let cores = self.sys.cpus().len().max(1) as f32;
         let cur: HashMap<u32, f32> = self.sys.processes().values().map(|p| (p.pid().as_u32(), p.cpu_usage() / cores)).collect();
-        self.ema.retain(|k, _| cur.contains_key(k));
-        for (k, v) in &cur {
-            let e = self.ema.entry(*k).or_insert(*v);
-            *e += EMA * (*v - *e);
-        }
         if self.etw.is_some() {
             self.net = net::drain().into_iter().map(|(pid, (rx, tx))| (pid, (rx + tx) as f64 / dt)).collect();
         }
@@ -340,7 +302,6 @@ impl Data {
                     name: p.name().to_string_lossy().into_owned(),
                     exe: p.exe().map(|e| e.display().to_string()).filter(|e| !e.is_empty()),
                     cpu: cur.get(&pid).copied().unwrap_or(0.0),
-                    avg: self.ema.get(&pid).copied().unwrap_or(0.0),
                     mem: p.memory(),
                     disk: if first { 0.0 } else { (d.read_bytes + d.written_bytes) as f64 / dt },
                     net: self.net.get(&pid).copied().unwrap_or(0.0),
@@ -449,62 +410,10 @@ impl Data {
 
         let mut notes: Vec<String> = vec![];
 
-        // ---- история: одна запись в минуту ----
-        if !first {
-            let io = ((self.sample.disk_read + self.sample.disk_write) / 1024.0) as f32;
-            let top = if self.acc.n + step >= 60 { self.top_consumer() } else { String::new() };
-            let a = &mut self.acc;
-            let w = step as f32; // weighted by the seconds the sample covers: the averages stay per second
-            (a.n, a.cpu, a.mem, a.disk, a.net) = (a.n + step, a.cpu + self.cpu_total * w, a.mem + self.mem_pct * w, a.disk + io * w, a.net + ((rx + tx) / 1024.0) as f32 * w);
-            if a.n >= 60 {
-                let n = a.n as f32;
-                store::append_history(&format!("{};{:.0};{:.0};{:.0};{:.0};{}", timestamp(), a.cpu / n, a.mem / n, a.disk / n, a.net / n, top));
-                self.acc = HistAcc::default();
-            }
-        }
         notes
     }
 
-    /// Главный потребитель ЦП по среднему за 30 с: «имя (N%)».
-    fn top_consumer(&self) -> String {
-        let mut g: HashMap<String, (String, f32)> = HashMap::new();
-        for p in &self.procs {
-            let e = g.entry(group_key(&p.name)).or_insert((p.name.clone(), 0.0));
-            e.1 += p.avg;
-        }
-        g.into_values().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(String::new(), |(n, v)| format!("{n} ({v:.0}%)"))
-    }
-
     // (hints removed with the Insights page)
-}
-
-/// Последние загрузки Windows и что их замедлило (журнал Diagnostics-Performance).
-pub fn boot_hint(log: &crate::startup::BootLog) -> Option<String> {
-    let s = |ms: u32| crate::model::dec(ms as f64 / 1000.0, 0);
-    let first = log.boots.first()?;
-    let times: Vec<String> = log.boots.iter().take(5).map(|b| s(b.1)).collect();
-    let mut t = tf!("Загрузка Windows: последняя {} с ({}), до рабочего стола {} с. Предыдущие: {} с.", "Windows boot: last {} s ({}), {} s to the desktop. Before that: {} s.", ja: "Windows の起動: 前回 {} 秒 ({})、デスクトップまで {} 秒。その前: {} 秒。", pt: "Inicialização do Windows: última {} s ({}), {} s até a área de trabalho. Antes disso: {} s.", zh: "Windows 启动：上次 {} 秒（{}），到桌面 {} 秒。此前为 {} 秒。", s(first.1), first.0, s(first.2), times[1..].join(", "));
-    if times.len() == 1 {
-        t = tf!("Загрузка Windows: {} с ({}), до рабочего стола {} с.", "Windows boot: {} s ({}), {} s to the desktop.", ja: "Windows の起動: {} 秒 ({})、デスクトップまで {} 秒。", pt: "Inicialização do Windows: {} s ({}), {} s até a área de trabalho.", zh: "Windows 启动：{} 秒（{}），到桌面 {} 秒。", s(first.1), first.0, s(first.2));
-    }
-    let slow: Vec<String> = log.slow.iter().take(5).map(|x| tf!("{} (+{} с)", "{} (+{} s)", ja: "{} (+{} 秒)", pt: "{} (+{} s)", zh: "{}（+{} 秒）", if x.1.is_empty() { &x.0 } else { &x.1 }, crate::model::dec(x.2 as f64 / 1000.0, 1))).collect();
-    if !slow.is_empty() {
-        t += &tf!(" Больше всего замедляли: {}. Отключить можно на странице «Автозагрузка» (колонка «Замедляет загрузку»).", " The worst slowdowns: {}. Disable them on the 'Startup' page ('Slows boot by' column).", ja: " 特に遅くしているもの: {}。「スタートアップ」ページ (「起動を遅らせる時間」列) で無効にできます。", pt: " Maiores atrasos: {}. Desative-os na página 'Inicialização' (coluna 'Atrasa a inicialização em').", zh: " 拖慢最多的项目：{}。可在「启动项」页面（「拖慢启动」列）禁用。", slow.join(", "));
-    }
-    Some(t)
-}
-
-#[cfg(test)]
-mod boot_tests {
-    #[test]
-    fn boot_hint_text() {
-        let mut log = crate::startup::BootLog::default();
-        assert_eq!(super::boot_hint(&log), None);
-        log.boots = vec![("2026-11-20 08:15".into(), 41_000, 15_000), ("2026-11-19 09:00".into(), 52_400, 18_000)];
-        log.slow = vec![("onedrive.exe".into(), "Microsoft OneDrive".into(), 2100)];
-        let h = super::boot_hint(&log).unwrap();
-        assert!(h.contains("последняя 41 с") && h.contains("Предыдущие: 52 с") && h.contains("Microsoft OneDrive (+2,1 с)"), "{h}");
-    }
 }
 
 /// Размер системного диска, байт.

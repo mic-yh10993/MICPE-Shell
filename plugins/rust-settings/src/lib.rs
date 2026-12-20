@@ -212,9 +212,99 @@ fn row_at(y: i32, top: i32, h: i32, n: usize) -> Option<usize> {
     (i < n).then_some(i)
 }
 
-fn os_name(product: &str, build: u32) -> String {
-    // the registry still says "Windows 10" on Windows 11
-    if build >= 22000 { product.replace("Windows 10", "Windows 11") } else { product.to_string() }
+/// The Windows family and feature version for a build number,
+/// derived from the build alone. The registry's ProductName
+/// literal is not trusted for the family: Windows 11 images still
+/// carry "Windows 10 …" there (and a PE bottom package can carry
+/// either), which is how the About page showed Windows 10 on a
+/// 22621 image. Mapping (build → family, feature version):
+///   22000+            Windows 11 (22000=21H2, 22621=22H2,
+///                     22631=23H2, 26100=24H2, 26200=25H2)
+///   19041..=19045     Windows 10 (2004, 20H2, 21H1, 21H2, 22H2)
+///   17763             Windows 10 1809
+///   10240..=19040     Windows 10 (older feature versions)
+///   anything else     the ProductName family word, version empty
+fn os_family(build: u32) -> (&'static str, &'static str) {
+    match build {
+        26200.. => ("Windows 11", "25H2"),
+        26100..=26199 => ("Windows 11", "24H2"),
+        22631..=26099 => ("Windows 11", "23H2"),
+        22621..=22630 => ("Windows 11", "22H2"),
+        22000..=22620 => ("Windows 11", "21H2"),
+        19045 => ("Windows 10", "22H2"),
+        19044 => ("Windows 10", "21H2"),
+        19043 => ("Windows 10", "21H1"),
+        19042 => ("Windows 10", "20H2"),
+        19041 => ("Windows 10", "2004"),
+        17763 => ("Windows 10", "1809"),
+        10240..=19040 => ("Windows 10", ""),
+        _ => ("", ""),
+    }
+}
+
+/// The edition word for the About page: EditionID is the reliable
+/// source (Professional/Core/Enterprise…); the ProductName suffix
+/// after its family words is the fallback, never the family itself.
+fn os_edition(edition_id: &str, product: &str) -> String {
+    let mapped = match edition_id {
+        "Professional" => "Pro",
+        "ProfessionalN" => "Pro N",
+        "Core" => "Home",
+        "CoreN" => "Home N",
+        "CoreSingleLanguage" => "Home Single Language",
+        "Enterprise" => "Enterprise",
+        "EnterpriseN" => "Enterprise N",
+        "Education" => "Education",
+        "ProfessionalEducation" => "Pro Education",
+        "ProfessionalWorkstation" => "Pro for Workstations",
+        "ServerStandard" => "Server Standard",
+        "ServerDatacenter" => "Server Datacenter",
+        _ => "",
+    };
+    if !mapped.is_empty() {
+        return mapped.to_string();
+    }
+    for fam in ["Windows 11", "Windows 10", "Windows Server", "Windows"] {
+        if let Some(rest) = product.strip_prefix(fam) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn os_name(product: &str, edition_id: &str, build: u32) -> String {
+    let (family, _) = os_family(build);
+    let family = if family.is_empty() {
+        // unknown build: keep the registry's family word as-is
+        return product.to_string();
+    } else {
+        family
+    };
+    let edition = os_edition(edition_id, product);
+    let name = if edition.is_empty() { family.to_string() } else { format!("{family} {edition}") };
+    // v0.7.8 CI evidence: the derived edition, once per process.
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    LOGGED.call_once(|| {
+        use std::io::Write;
+        let path = std::env::temp_dir().join("micpe-open.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "about edition={name} build={build}");
+        }
+    });
+    name
+}
+
+/// The feature-version label: DisplayVersion when the image has
+/// one, else the build-derived label from os_family.
+fn os_version(display_version: &str, build: u32) -> String {
+    if !display_version.is_empty() {
+        display_version.to_string()
+    } else {
+        os_family(build).1.to_string()
+    }
 }
 
 fn gb(bytes: u64) -> String {
@@ -423,9 +513,14 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
         }
         (Op::Theme, _) => {
             let light = i == 0;
-            winrust_common::style::set_style(if light { winrust_common::style::Style::Road } else { winrust_common::style::Style::Normal });
-            sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", light as u32);
-            sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", light as u32);
+            // v0.7.8 order: the theme file first, the broadcasts
+            // after. Broadcasting before the file landed let fast
+            // receivers reload the old JS_THEME/mode (the desync the
+            // user saw: Settings dark, taskbar/start still light).
+            // jcfg_apply broadcasts MICPE_ShellReloadConfig; then
+            // set_style writes style.txt and broadcasts the style
+            // message; announce_theme adds WM_SETTINGCHANGE
+            // "ImmersiveColorSet" for listeners on that channel.
             jcfg_apply(|j| {
                 j.set_str("JS_THEME", "mode", if light { "light" } else { "dark" });
                 j.set_str("JS_TASKBAR", "theme", if light { "light" } else { "dark" });
@@ -433,14 +528,23 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
                 j.set_color("JS_TASKBAR", "textcolor", if light { rgb(27, 27, 27) } else { rgb(255, 255, 255) });
                 j.set_color("JS_DESKTOP", "bkcolor", if light { rgb(243, 243, 243) } else { rgb(32, 32, 32) });
             });
+            sys::set_hkcu_dword(PERSONALIZE, "AppsUseLightTheme", light as u32);
+            sys::set_hkcu_dword(PERSONALIZE, "SystemUsesLightTheme", light as u32);
+            winrust_common::style::set_style(if light { winrust_common::style::Style::Road } else { winrust_common::style::Style::Normal });
+            sys::announce_theme();
         }
         (Op::Accent, _) => {
             if let Some(&c) = ACCENTS.get(i) {
-                winrust_common::style::set_custom_color(4, Some(c));
                 jcfg_apply(|j| {
                     j.set_color("JS_THEME", "accent", c);
                     j.set_color("JS_TASKBAR", "bkcolor2", c);
                 });
+                winrust_common::style::set_custom_color(4, Some(c));
+                // set_custom_color writes colors.txt without a
+                // broadcast; re-post the style message so every
+                // surface re-reads the accent now, not a second later
+                winrust_common::style::set_style(winrust_common::style::style());
+                sys::announce_theme();
             }
         }
         (Op::WallStyle, _) => jcfg_apply(|j| j.set_i64("JS_DESKTOP", "wallpaperstyle", i as i64)),
@@ -941,11 +1045,13 @@ fn pages() -> Vec<Page> {
             title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
             rows: vec![
                 head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
-                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), std::env::var("COMPUTERNAME").unwrap_or_default()),
+                // the system computer name (the builder sets MIC-PE);
+                // read-only display, the env var alone is unreliable in PE
+                Row::Info(t!("Имя компьютера", "Computer name", ja: "コンピューター名", pt: "Nome do computador", zh: "计算机名").into(), sys::computer_name()),
                 Row::Info(t!("Оперативная память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存").into(), ram),
                 head("Windows"),
-                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), build)),
-                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), reg("DisplayVersion")),
+                Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), &reg("EditionID"), build)),
+                Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), os_version(&reg("DisplayVersion"), build)),
                 Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
             ],
         },
@@ -1716,11 +1822,13 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                     }
                     Cmd::AccentCustom => {
                         if let Some(c) = pick_accent(hwnd) {
-                            winrust_common::style::set_custom_color(4, Some(c));
                             jcfg_apply(|j| {
                                 j.set_color("JS_THEME", "accent", c);
                                 j.set_color("JS_TASKBAR", "bkcolor2", c);
                             });
+                            winrust_common::style::set_custom_color(4, Some(c));
+                            winrust_common::style::set_style(winrust_common::style::style());
+                            sys::announce_theme();
                         }
                     }
                     Cmd::Wallpaper => {
@@ -1994,10 +2102,14 @@ unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if msg == winrust_common::style::msg() {
-            winrust_common::style::reload(); // the style changed in the topbar menu: repaint in it
+        if msg == winrust_common::style::msg() || msg == jcfg::reload_msg() {
+            winrust_common::style::reload(); // the unified theme changed: repaint in it
             frame(hwnd);
             InvalidateRect(hwnd, null(), 0);
+            // mic_theme() caches for a second; reload once more after
+            // that window so a broadcast that raced the cache cannot
+            // leave this window in the old shade
+            SetTimer(hwnd, 9, 1200, None);
             return 0;
         }
         // Win11 caption: DWM's when composition exists, self-painted without DWM (no classic buttons)
@@ -2019,6 +2131,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_ERASEBKGND => 1,
             WM_SIZE | WM_SETTINGCHANGE => {
+                if msg == WM_SETTINGCHANGE {
+                    winrust_common::style::reload(); // a theme change announced on this channel repaints at once
+                }
                 clamp_scroll(hwnd, 0);
                 let (ed, dpi) = APP.with_borrow(|a| (a.edit, a.dpi));
                 if ed != 0 {
@@ -2082,6 +2197,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     APP.with_borrow_mut(|a| a.msg = Some(m));
                 }
                 refresh_page(hwnd);
+                0
+            }
+            WM_TIMER if wp == 9 => {
+                KillTimer(hwnd, 9);
+                winrust_common::style::reload(); // the delayed theme re-read (see the broadcast handler)
+                frame(hwnd);
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_TIMER if wp == 3 => {
@@ -2453,8 +2575,15 @@ mod tests {
 
     #[test]
     fn names_and_pages() {
-        assert_eq!(os_name("Windows 10 Pro", 26100), "Windows 11 Pro");
-        assert_eq!(os_name("Windows 10 Pro", 19045), "Windows 10 Pro");
+        // the family comes from the build, never the ProductName literal
+        assert_eq!(os_name("Windows 10 Pro", "Professional", 22621), "Windows 11 Pro");
+        assert_eq!(os_name("Windows 10 Pro", "Professional", 26100), "Windows 11 Pro");
+        assert_eq!(os_name("Windows 10 Pro", "Professional", 19045), "Windows 10 Pro");
+        assert_eq!(os_name("Windows 10 Enterprise", "", 22621), "Windows 11 Enterprise");
+        assert_eq!(os_name("Windows 10 Home", "Core", 22000), "Windows 11 Home");
+        assert_eq!(os_version("", 22621), "22H2");
+        assert_eq!(os_version("23H2", 22621), "23H2");
+        assert_eq!(os_version("", 19045), "22H2");
         assert_eq!(gb(16 << 30), "16.0 GB");
         assert_eq!((page_for("ms-settings:about"), page_for("more"), page_for("ms-settings:display"), page_for("")), (7, 0, 0, 0));
         assert_eq!((page_for("personalization"), page_for("taskbar"), page_for("desktop"), page_for("nonsense")), (4, 5, 6, 0));

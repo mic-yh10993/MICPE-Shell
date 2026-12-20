@@ -29,6 +29,7 @@
 
 #include <precomp.h>
 #include <uxtheme.h>
+#include <math.h> // cosf/sinf for the status-cluster glyph arcs
 #pragma comment(lib, "uxtheme.lib")
 
 #include "../resource.h"
@@ -237,7 +238,17 @@ void DesktopBar::RefreshTheme(HBRUSH oldBrush)
             DeleteObject(_hbmQuickLaunchBack);
         _hbmQuickLaunchBack = hbmp;
     }
-    InvalidateRect(_hwnd, NULL, TRUE);
+    // v0.7.8: InvalidateRect on the bar alone never repainted the
+    // children (WS_CLIPCHILDREN), so task buttons, the tray, the
+    // clock and the Win11 buttons kept the old shade after a theme
+    // switch. Redraw the whole subtree, erased, now.
+    RedrawWindow(_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    // The start menu is a separate top-level window; it re-reads
+    // the theme tokens at paint time, so an invalidate is enough
+    // (it also handles the reload broadcast itself when visible).
+    HWND startMenu = FindWindow(TEXT("MicpeStartMenu"), NULL);
+    if (startMenu)
+        InvalidateRect(startMenu, NULL, TRUE);
     // v0.7.0: style/alignment live in the same config file, so a theme
     // reload is also the style-switch point (no shell restart).
     ApplyTaskbarStyle();
@@ -267,6 +278,7 @@ void DesktopBar::ApplyTaskbarStyle()
     ShowWindow(_hwndStartWin11, win11 ? SW_SHOW : SW_HIDE);
     ShowWindow(_hwndSearchWin11, win11 ? SW_SHOW : SW_HIDE);
     ShowWindow(_hwndShowDesktop, win11 ? SW_SHOW : SW_HIDE);
+    ShowWindow(_hwndStatus, win11 ? SW_SHOW : SW_HIDE);
     if (_hwndQuickLaunch)
         ShowWindow(_hwndQuickLaunch, win11 ? SW_HIDE : SW_SHOW);
     if (_hwndrebar)
@@ -342,6 +354,7 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
     _hwndStartWin11 = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_START);
     _hwndSearchWin11 = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SEARCH);
     _hwndShowDesktop = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SHOWDESKTOP);
+    _hwndStatus = Win11StatusCluster::Create(_hwnd);
 
     // create task bar
     _hwndTaskBar = TaskBar::Create(_hwnd);
@@ -684,6 +697,266 @@ LRESULT Win11BarButton::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Win11StatusCluster: network / volume / battery glyphs left of the
+// tray icons; one click target opening the quick-settings panel.
+// Self-drawn from the theme tokens (TASKBAR_TEXTCOLOR), so the
+// glyphs always contrast with the bar and never depend on the PE
+// icon services that hand back blank HICONs.
+// ---------------------------------------------------------------------------
+
+static bool MicpeStatusHasBattery()
+{
+    SYSTEM_POWER_STATUS ps;
+    return GetSystemPowerStatus(&ps) != FALSE && (ps.BatteryFlag & 128) == 0 && ps.BatteryLifePercent <= 100;
+}
+
+Win11StatusCluster::Win11StatusCluster(HWND hwnd)
+    :  super(hwnd), _hover(false), _pressed(false), _tracking(false),
+       _hasBattery(false), _batteryPct(0), _charging(false), _muted(false)
+{
+    RefreshState();
+    SetTimer(_hwnd, 1, 2000, NULL);
+}
+
+HWND Win11StatusCluster::Create(HWND hwndParent)
+{
+    static BtnWindowClass wcStatus(TEXT("MicpeTaskbarStatus"));
+    wcStatus.hbrBackground = TASKBAR_BRUSH();
+    return Window::Create(WINDOW_CREATOR(Win11StatusCluster), 0,
+                          wcStatus, TEXT(""),
+                          WS_CHILD | WS_CLIPSIBLINGS,
+                          0, 0, Width(), MicpeTaskbarBtnSize(), hwndParent);
+}
+
+int Win11StatusCluster::Width()
+{
+    int w = DPI_SX(20) * 2 + DPI_SX(8); // network + volume + padding
+    if (MicpeStatusHasBattery())
+        w += DPI_SX(26);
+    return w;
+}
+
+void Win11StatusCluster::RefreshState()
+{
+    bool hasBattery = false;
+    int pct = 0;
+    bool charging = false;
+    SYSTEM_POWER_STATUS ps;
+    if (GetSystemPowerStatus(&ps) != FALSE && (ps.BatteryFlag & 128) == 0 && ps.BatteryLifePercent <= 100) {
+        hasBattery = true;
+        pct = ps.BatteryLifePercent;
+        charging = (ps.BatteryFlag & 8) != 0 || ps.ACLineStatus == 1;
+    }
+    // Master volume zero reads as muted. winmm is loaded
+    // dynamically so no new link dependency appears; a missing
+    // audio stack simply leaves the plain speaker glyph.
+    bool muted = false;
+    typedef UINT (WINAPI *WaveOutGetVolumeFn)(UINT_PTR, LPDWORD);
+    static WaveOutGetVolumeFn waveOutGetVolume = NULL;
+    static bool waveTried = false;
+    if (!waveTried) {
+        waveTried = true;
+        HMODULE winmm = LoadLibrary(TEXT("winmm.dll"));
+        if (winmm)
+            waveOutGetVolume = (WaveOutGetVolumeFn)GetProcAddress(winmm, "waveOutGetVolume");
+    }
+    if (waveOutGetVolume) {
+        DWORD vol = 0;
+        if (waveOutGetVolume(0, &vol) == 0)
+            muted = (vol & 0xFFFF) == 0 && (vol >> 16) == 0;
+    }
+    bool widthChanged = hasBattery != _hasBattery;
+    bool changed = widthChanged || pct != _batteryPct || charging != _charging || muted != _muted;
+    _hasBattery = hasBattery;
+    _batteryPct = pct;
+    _charging = charging;
+    _muted = muted;
+    if (widthChanged && GetParent(_hwnd))
+        PostMessage(GetParent(_hwnd), PM_RESIZE_CHILDREN, 0, 0);
+    if (changed)
+        InvalidateRect(_hwnd, NULL, FALSE);
+}
+
+void Win11StatusCluster::TrackHover()
+{
+    if (_tracking)
+        return;
+    TRACKMOUSEEVENT tme;
+    tme.cbSize = sizeof(tme);
+    tme.dwFlags = TME_LEAVE;
+    tme.hwndTrack = _hwnd;
+    tme.dwHoverTime = 0;
+    if (TrackMouseEvent(&tme))
+        _tracking = true;
+}
+
+void Win11StatusCluster::Paint()
+{
+    BufferedPaintCanvas canvas(_hwnd);
+    ClientRect rc(_hwnd);
+    FillRect(canvas, &rc, TASKBAR_BRUSH());
+
+    int radius = DPI_SX(THEME_RADIUS());
+    if (radius < 2) radius = 2;
+    if (radius > DPI_SX(12)) radius = DPI_SX(12);
+    RECT face = rc;
+    InflateRect(&face, -DPI_SX(2), -DPI_SY(2));
+    if (_pressed && _hover)
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarPressedColor(), radius);
+    else if (_hover)
+        MicpeDrawRoundFill(canvas, face, MicpeTaskbarHoverColor(), radius);
+
+    COLORREF ink = TASKBAR_TEXTCOLOR();
+    int cy = (rc.top + rc.bottom) / 2;
+    int cell = DPI_SX(20);
+    int x = rc.left + DPI_SX(4) + cell / 2;
+
+    // Network: three arcs over a dot (all lit; the panel shows the
+    // real connection state).
+    {
+        int s = DPI_SX(16);
+        float bx = (float)x, by = cy + s * 0.36f;
+        float wdt = (float)DPI_SX(2);
+        if (wdt < 1.4f) wdt = 1.4f;
+        for (int i = 0; i < 3; ++i) {
+            float r = s * (0.30f + 0.25f * i);
+            float px = 0, py = 0;
+            for (int k = 0; k <= 8; ++k) {
+                float a = 3.14159265f * (1.25f + 0.5f * k / 8.0f);
+                float nx = bx + r * cosf(a), ny = by + r * sinf(a);
+                if (k > 0)
+                    MicpeDrawLineAA(canvas, px, py, nx, ny, wdt, ink);
+                px = nx; py = ny;
+            }
+        }
+        int dr = DPI_SX(2);
+        if (dr < 1) dr = 1;
+        RECT dot = {(int)bx - dr, (int)by - dr, (int)bx + dr, (int)by + dr};
+        MicpeFillRoundRectAA(canvas, dot, dr, ink);
+    }
+    x += cell;
+
+    // Volume: speaker body + cone; waves, or a cross when muted.
+    {
+        int s = DPI_SX(16);
+        int x0 = x - s / 2, y0 = cy - s / 2;
+        POINT cone[3] = {{x0 + s / 3, y0 + s / 4}, {x0 + s, y0}, {x0 + s, y0 + s}};
+        HBRUSH br = CreateSolidBrush(ink);
+        HGDIOBJ ob = SelectObject(canvas, br);
+        HGDIOBJ op = SelectObject(canvas, GetStockObject(NULL_PEN));
+        RECT body = {x0, y0 + s / 3, x0 + s / 3 + 1, y0 + 2 * s / 3};
+        FillRect(canvas, &body, br);
+        Polygon(canvas, cone, 3);
+        SelectObject(canvas, op);
+        SelectObject(canvas, ob);
+        DeleteObject(br);
+        float wdt = (float)DPI_SX(2);
+        if (wdt < 1.4f) wdt = 1.4f;
+        if (_muted) {
+            float d = s * 0.22f;
+            MicpeDrawLineAA(canvas, x0 + s + d, cy - d, x0 + s + 3 * d, cy + d, wdt, ink);
+            MicpeDrawLineAA(canvas, x0 + s + 3 * d, cy - d, x0 + s + d, cy + d, wdt, ink);
+        } else {
+            for (int i = 0; i < 2; ++i) {
+                float r = s * (0.35f + 0.3f * i);
+                float px = 0, py = 0;
+                for (int k = 0; k <= 6; ++k) {
+                    float a = 3.14159265f * (-0.25f + 0.5f * k / 6.0f);
+                    float nx = (x0 + s) + r * cosf(a), ny = cy + r * sinf(a);
+                    if (k > 0)
+                        MicpeDrawLineAA(canvas, px, py, nx, ny, wdt, ink);
+                    px = nx; py = ny;
+                }
+            }
+        }
+    }
+    x += cell;
+
+    // Battery (only when the machine reports one): outline, charge
+    // fill, nub; a bolt dot while charging.
+    if (_hasBattery) {
+        int bw = DPI_SX(22), bh = DPI_SY(11);
+        RECT bat = {x - bw / 2, cy - bh / 2, x - bw / 2 + bw, cy - bh / 2 + bh};
+        MicpeStrokeRoundRectAA(canvas, bat, DPI_SX(2), ink, 1);
+        RECT nub = {bat.right, cy - DPI_SY(2), bat.right + DPI_SX(2), cy + DPI_SY(2)};
+        MicpeFillRoundRectAA(canvas, nub, 1, ink);
+        int inner = (bw - DPI_SX(4)) * _batteryPct / 100;
+        if (inner > 0) {
+            RECT fill = {bat.left + DPI_SX(2), bat.top + DPI_SY(2), bat.left + DPI_SX(2) + inner, bat.bottom - DPI_SY(2)};
+            MicpeFillRoundRectAA(canvas, fill, 1, ink);
+        }
+        if (_charging) {
+            int dr = DPI_SX(2);
+            if (dr < 1) dr = 1;
+            RECT dot = {x - dr, cy - dr, x + dr, cy + dr};
+            MicpeFillRoundRectAA(canvas, dot, dr, THEME_ACCENT());
+        }
+    }
+}
+
+LRESULT Win11StatusCluster::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
+{
+    switch (nmsg) {
+    case WM_PAINT:
+        Paint();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case WM_TIMER:
+        RefreshState();
+        return 0;
+
+    case WM_MOUSEMOVE: {
+        POINT pt = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ClientRect rc(_hwnd);
+        bool inside = PtInRect(&rc, pt) != FALSE;
+        if (inside != _hover) {
+            _hover = inside;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        if (inside)
+            TrackHover();
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        _tracking = false;
+        if (_hover) {
+            _hover = false;
+            InvalidateRect(_hwnd, NULL, FALSE);
+        }
+        return 0;
+
+    case WM_LBUTTONDOWN:
+        _pressed = true;
+        SetCapture(_hwnd);
+        InvalidateRect(_hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_LBUTTONUP: {
+        bool fire = _pressed && _hover;
+        _pressed = false;
+        if (GetCapture() == _hwnd)
+            ReleaseCapture();
+        InvalidateRect(_hwnd, NULL, FALSE);
+        if (fire && GetParent(_hwnd))
+            SendMessage(GetParent(_hwnd), WM_COMMAND, MAKEWPARAM(IDC_WIN11_STATUS, 0), 0);
+        return 0;
+    }
+
+    case WM_CAPTURECHANGED:
+        _pressed = false;
+        InvalidateRect(_hwnd, NULL, FALSE);
+        return 0;
+
+    default:
+        return super::WndProc(nmsg, wparam, lparam);
+    }
+}
+
 #define AUTOREGISTERHOTKEY(unreg, hwnd, id,fsModifiers, vk)\
   if (!unreg) RegisterHotKey(hwnd, id,fsModifiers, vk);\
   else UnregisterHotKey(hwnd, id);
@@ -801,6 +1074,28 @@ static void HideForFullScreenWindow(HWND hwnd)
 
 LRESULT DesktopBar::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
 {
+    // v0.7.8 theme sync: the settings program announces a theme
+    // change on three channels — MICPE_ShellReloadConfig (handled
+    // by the Progman window, which reloads and calls RefreshTheme),
+    // the registered MicpeShellStyleChanged broadcast, and
+    // WM_SETTINGCHANGE "ImmersiveColorSet". Listen on the latter
+    // two as well so the bar follows even if a broadcast is missed
+    // on one channel: re-read MICPEShellthemes.mic and refresh.
+    {
+        static UINT styleMsg = 0;
+        if (!styleMsg)
+            styleMsg = RegisterWindowMessage(TEXT("MicpeShellStyleChanged"));
+        bool themeChanged = (styleMsg != 0 && nmsg == styleMsg);
+        if (nmsg == WM_SETTINGCHANGE && lparam &&
+            lstrcmpi((LPCTSTR)lparam, TEXT("ImmersiveColorSet")) == 0)
+            themeChanged = true;
+        if (themeChanged) {
+            HBRUSH oldBrush = TASKBAR_BRUSH();
+            g_Globals.load_config();
+            RefreshTheme(oldBrush);
+            return 0;
+        }
+    }
     //if (nmsg != WM_TIMER) LOG(FmtString(TEXT("NMSG - %d"), nmsg));
     switch (nmsg) {
     case WM_NCHITTEST: {
@@ -980,7 +1275,8 @@ void DesktopBar::LayoutWin11(int cx, int cy)
     int margin = DPI_SX(4);
 
     int notifyW = _hwndNotify ? (int)SendMessage(_hwndNotify, PM_GET_WIDTH, 0, 0) : 0;
-    int systemW = notifyW + showW;
+    int statusW = _hwndStatus ? Win11StatusCluster::Width() : 0;
+    int systemW = notifyW + statusW + showW;
 
     int availTasks = cx - systemW - margin * 2 - btn * 2 - gap * 2;
     if (availTasks < 0)
@@ -1001,13 +1297,15 @@ void DesktopBar::LayoutWin11(int cx, int cy)
         groupX = margin;
     }
 
-    HDWP hdwp = BeginDeferWindowPos(5);
+    HDWP hdwp = BeginDeferWindowPos(6);
     if (_hwndStartWin11)
         DeferWindowPos(hdwp, _hwndStartWin11, 0, groupX, btnY, btn, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     if (_hwndSearchWin11)
         DeferWindowPos(hdwp, _hwndSearchWin11, 0, groupX + btn + gap, btnY, btn, btnH, SWP_NOZORDER | SWP_NOACTIVATE);
     if (_hwndTaskBar)
         DeferWindowPos(hdwp, _hwndTaskBar, 0, groupX + btn * 2 + gap * 2, 0, taskW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    if (_hwndStatus)
+        DeferWindowPos(hdwp, _hwndStatus, 0, cx - showW - notifyW - statusW, 0, statusW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
     if (_hwndNotify)
         DeferWindowPos(hdwp, _hwndNotify, 0, cx - showW - notifyW, 0, notifyW, cy, SWP_NOZORDER | SWP_NOACTIVATE);
     if (_hwndShowDesktop)
@@ -1083,8 +1381,18 @@ int DesktopBar::Command(int id, int code)
         break;
     }
     case IDC_WIN11_SEARCH:
-        // v0.7.0: Win11 search button opens the MICPE search panel.
-        MicpeLaunchPanels(_hwnd, TEXT("--search"));
+        // v0.7.8: the taskbar search button opens the same unified
+        // search surface as the start-menu search box (the Win11
+        // start menu with its search box focused). The standalone
+        // panels search is retired; classic style falls back to
+        // toggling the classic menu, whose search entry routes to
+        // the same surface.
+        if (MicpeWin11StartMenuEnabled()) {
+            if (!MicpeOpenWin11Search(_hwnd))
+                ShowOrHideStartMenu();
+        } else {
+            ShowOrHideStartMenu();
+        }
         break;
 
     case IDC_WIN11_SHOWDESKTOP:
@@ -1092,6 +1400,12 @@ int DesktopBar::Command(int id, int code)
         // menu first, otherwise toggle minimize-all). The hotkey
         // itself stays core-registered; no new RegisterHotKey here.
         ProcessHotKey(IDHK_DESKTOP);
+        break;
+
+    case IDC_WIN11_STATUS:
+        // v0.7.8: the status cluster (network/volume/battery)
+        // opens the quick-settings panel, like Windows 11.
+        MicpeLaunchPanels(_hwnd, TEXT("--quick"));
         break;
 
     case ID_ABOUT_EXPLORER:

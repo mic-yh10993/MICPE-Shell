@@ -1,7 +1,7 @@
 # MICPE-Shell CI screenshots (v0.5.1): run the WinXShell-based core + Rust components on the Windows
 # runner as the session shell (explorer.exe stopped first), capture each surface, and hard-gate the
 # acceptance items that a runner can prove: desktop/taskbar/start windows exist, desktop context
-# menu opens, start menu exposes seeded PE standard apps (Notepad etc.), file window + This PC
+# menu opens, start menu exposes PECMD-fixture PE standard apps (Notepad etc.), file window + This PC
 # open, task manager closes directly with no tray dialog, jcfg reload resizes the taskbar, and
 # explorer.exe/Taskmgr.exe hardlink launches work. PE-only behavior (real namespace completeness)
 # is proven by MICPE-builder QEMU gates, not here.
@@ -409,7 +409,7 @@ New-Item -ItemType Directory -Force $install | Out-Null
 Copy-Item 'staging/MICPE-Shell.exe' $install -Force
 Copy-Item 'shell-core/MICPEShellthemes.mic' $install -Force
 Copy-Item 'packaging/wallpaper.jpg' $install -Force
-foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-PhotoView.exe','MICPE-Explorer.exe')) {
+foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-Explorer.exe')) {
   Copy-Item "target/release/$c" $install -Force
 }
 $core = Join-Path $install 'MICPE-Shell.exe'
@@ -477,6 +477,38 @@ try {
   Set-ItemProperty -Path $docIconKey -Name '(default)' -Value 'C:\nonexistent\micpe-missing.dll,0'
   New-Item -Path $dlIconKey -Force | Out-Null
   Set-ItemProperty -Path $dlIconKey -Name '(default)' -Value "$core,-314"
+  # v0.7.8: the shell no longer seeds shortcuts - PECMD owns
+  # start-menu and desktop shortcut creation in PE (boot-time
+  # rebuild). Mirror PECMD here: create the standard shortcuts
+  # (existence-checked targets) in both start-menu layers plus
+  # the desktop This PC shortcut, before the core starts.
+  $fxWsh = New-Object -ComObject WScript.Shell
+  function New-FixtureShortcut($lnkPath, $target) {
+    if (-not (Test-Path $target)) { Log "fixture: target missing, skip $lnkPath -> $target"; return }
+    New-Item -ItemType Directory -Force (Split-Path $lnkPath) | Out-Null
+    $fxSc = $fxWsh.CreateShortcut($lnkPath)
+    $fxSc.TargetPath = $target
+    $fxSc.WorkingDirectory = Split-Path $target
+    $fxSc.Save()
+    Log "fixture shortcut: $lnkPath -> $target"
+  }
+  $fxStart = [Environment]::GetFolderPath('StartMenu')
+  $fxPrograms = [Environment]::GetFolderPath('Programs')
+  $fxApps = @(
+    @('设置.lnk', (Join-Path $install 'MICPE-Settings.exe')),
+    @('任务管理器.lnk', (Join-Path $install 'MICPE-TaskMgr.exe')),
+    @('文件资源管理器.lnk', $core),
+    @('记事本.lnk', (Join-Path $env:SystemRoot 'System32\notepad.exe')),
+    @('命令提示符.lnk', (Join-Path $env:SystemRoot 'System32\cmd.exe')),
+    @('注册表编辑器.lnk', (Join-Path $env:SystemRoot 'regedit.exe')),
+    @('画图.lnk', (Join-Path $env:SystemRoot 'System32\mspaint.exe')),
+    @('Windows PowerShell.lnk', (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
+  )
+  foreach ($fxApp in $fxApps) {
+    New-FixtureShortcut (Join-Path $fxStart $fxApp[0]) $fxApp[1]
+    New-FixtureShortcut (Join-Path $fxPrograms $fxApp[0]) $fxApp[1]
+  }
+  New-FixtureShortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) '此电脑.lnk') $core
   $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
@@ -517,6 +549,13 @@ try {
     }
     return $false
   }
+  # v0.7.8: startup stage marks (startup: <stage> <ms>) attribute
+  # boot time per stage in the open log.
+  Assert (WaitLogMatch 'startup: startmenu-ready \d+' 20) 'startup marks reach startmenu-ready (log)'
+  $bootLog = Get-Content $openLog -Raw -Encoding UTF8
+  foreach ($stage in @('process-start','theme-loaded','desktop-first-frame','taskbar-ready','startmenu-ready')) {
+    Assert ($bootLog -match "startup: $stage \d+") "startup mark present: $stage"
+  }
   Assert (WaitLogMatch 'icon-seed .* system-kept' 20) 'seed probe ran (system-kept lines in log)'
   $seedLog = Get-Content $openLog -Raw -Encoding UTF8
   Assert ($seedLog -match 'icon-seed CLSID\\\{FDD39AD0-238F-46AF-9275-6C95439B08C1\} seeded-builtin res=-313 reason=[^\r\n]*file-missing') 'seed: broken Documents icon seeded built-in (-313)'
@@ -536,11 +575,11 @@ try {
   $keptCount = ([regex]::Matches($seedLog, 'icon-seed .* system-kept')).Count
   Log "seed system-kept lines: $keptCount"
   Assert ($keptCount -ge 10) 'seed: mainstream items keep system icons'
-  # v0.7.4: the Settings and Explorer seeded shortcuts take the
-  # system known icon (registry Folder / control-panel CLSID route),
-  # not the target exe's embedded icon.
-  Assert ($seedLog -match 'seed-shortcut [^\r\n]*设置\.lnk icon=system-known') 'seed: Settings shortcut uses system icon (log)'
-  Assert ($seedLog -match 'seed-shortcut [^\r\n]*文件资源管理器\.lnk icon=system-known') 'seed: Explorer shortcut uses system icon (log)'
+  # v0.7.8: shortcut seeding is retired (PECMD owns shortcuts; the
+  # fixture above created the links). The core logs the skip and
+  # writes no seed-shortcut lines.
+  Assert ($seedLog -match 'seed shortcuts skipped: PECMD owns') 'seed: shortcut seeding skipped (PECMD owns shortcuts)'
+  Assert ($seedLog -notmatch 'seed-shortcut ') 'seed: no seed-shortcut lines (shell writes no shortcuts)'
   # v0.7.3: Recycle Bin hidden from the desktop (PE does not need
   # it there; Explorer still shows it). Both HideDesktopIcons
   # panels must carry the value.
@@ -793,7 +832,7 @@ public static class IconLoc {
   CaptureScreen 'desktop-menu-closed.png'
   Assert ((Get-Process MICPE-Shell -ErrorAction SilentlyContinue) -ne $null) 'core alive after desktop menu stress'
 
-  # ---- start menu + seeded standard apps (acceptance 6) ----
+  # ---- start menu + fixture standard apps (acceptance 6) ----
   # v0.7.0: Win11 taskbar is the default. The start button is the
   # first MicpeTaskbarButton child (created before search/show-desktop).
   $startBtn = [U32]::FindChildByClass($tray, 'MicpeTaskbarButton')
@@ -826,16 +865,23 @@ public static class IconLoc {
   CaptureWindow $startMenu 'start-menu.png'
   $startRoot = [Environment]::GetFolderPath('StartMenu')
   $programs = [Environment]::GetFolderPath('Programs')
-  foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk','此电脑.lnk')) {
+  foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk')) {
     $found = (Test-Path (Join-Path $startRoot $lnk)) -or (Test-Path (Join-Path $programs $lnk))
-    Assert $found "seeded start-menu shortcut exists: $lnk"
+    Assert $found "fixture (PECMD-style) start-menu shortcut exists: $lnk"
   }
+  # v0.7.8 icon chain: direct read + cache; Settings takes the
+  # built-in Fluent gear.
+  $smIconLog = Get-Content $openLog -Raw -Encoding UTF8
+  Assert ($smIconLog -match 'icon startmenu:设置 source=builtin-settings') 'start menu: Settings icon is built-in Fluent gear (log)'
+  Assert ($smIconLog -match 'icon startmenu:文件资源管理器 source=(system-known|direct|builtin)') 'start menu: Explorer icon resolved (log)'
+  Assert ($smIconLog -match 'icon startmenu:记事本 source=(direct|builtin)') 'start menu: Notepad icon direct-read or built-in (log)'
+  Assert ($smIconLog -match 'shown entries=([8-9]|[1-9][0-9]+) sections=') 'start menu: fixture apps enumerated (log)'
   # v0.5.1: seeded links must resolve to targets that exist (dead-link
   # prune + existence-checked seeding). 此电脑 is a PIDL link and may
   # report an empty file target; the others must name a real file.
   $wsh = New-Object -ComObject WScript.Shell
   $shellApp = New-Object -ComObject Shell.Application
-  foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk','此电脑.lnk')) {
+  foreach ($lnk in @('记事本.lnk','命令提示符.lnk','任务管理器.lnk','设置.lnk')) {
     $path = Join-Path $startRoot $lnk
     if (-not (Test-Path $path)) { $path = Join-Path $programs $lnk }
     $target = $wsh.CreateShortcut($path).TargetPath
@@ -847,10 +893,8 @@ public static class IconLoc {
         if (-not $target -and $item.GetLink.Target) { $target = $item.GetLink.Target.Path }
       }
     }
-    Log "seeded link $lnk -> '$target' (link file $((Get-Item $path).Length) bytes)"
-    if ($lnk -ne '此电脑.lnk') {
-      Assert ($target -and (Test-Path $target)) "seeded link target exists: $lnk"
-    }
+    Log "fixture link $lnk -> '$target' (link file $((Get-Item $path).Length) bytes)"
+    Assert ($target -and (Test-Path $target)) "fixture link target exists: $lnk"
   }
   Esc
 
@@ -1341,6 +1385,14 @@ public static class U32C {
   Keys '{ESC}'
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'Esc clears search filter'
+  # v0.7.8: the file-window search box shares the start-menu
+  # matcher - wildcard queries match by extension.
+  ClickClient $sw 950 52
+  Keys '*.txt'
+  Start-Sleep -Seconds 1
+  Assert (([U32B]::LvCount($swLv)) -eq 3) 'wildcard search matches all txt files'
+  Keys '{ESC}'
+  Start-Sleep -Seconds 1
   [U32]::PostMessage($sw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
@@ -1543,7 +1595,7 @@ public static class U32C {
   Assert $exited 'task manager exits on close'
   Assert (-not $sawDialog) 'task manager shows no tray dialog on close'
 
-  # ---- panels: quick settings + search ----
+  # ---- panels: quick settings (search unified into the start menu, v0.7.8) ----
   $pq = Start-Process (Join-Path $install 'MICPE-Panels.exe') -ArgumentList '--quick' -PassThru
   $pqWin = WaitWindow 'quick settings panel' 15 { [U32]::FindMainWindow([uint32]$pq.Id) }
   Assert ($pqWin -ne [IntPtr]::Zero) 'quick settings panel opens'
@@ -1552,15 +1604,60 @@ public static class U32C {
   [U32]::PostMessage($pqWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
-  $ps = Start-Process (Join-Path $install 'MICPE-Panels.exe') -ArgumentList '--search' -PassThru
-  $psWin = WaitWindow 'search panel' 15 { [U32]::FindMainWindow([uint32]$ps.Id) }
-  Assert ($psWin -ne [IntPtr]::Zero) 'search panel opens'
-  [U32]::SetForegroundWindow($psWin) | Out-Null
-  [System.Windows.Forms.SendKeys]::SendWait('notepad')
-  Start-Sleep -Seconds 2
-  CaptureWindow $psWin 'panels-search.png'
-  [U32]::PostMessage($psWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  Start-Sleep -Seconds 1
+  # v0.7.8: search is unified into the Win11 start menu. The
+  # taskbar search button (immediately right of the start button)
+  # opens the same MicpeStartMenu surface with its search box
+  # focused; a file query surfaces file hits, Enter opens the
+  # top hit, and pinyin-initial queries find apps.
+  $barBtns = @([U32]::FindVisibleChildrenByClass($tray, 'MicpeTaskbarButton') | Sort-Object { $r = New-Object U32+RECT; [U32]::GetWindowRect($_, [ref]$r) | Out-Null; $r.Left })
+  Assert ($barBtns.Count -ge 2) 'taskbar start+search buttons present'
+  $sbRect = New-Object U32+RECT
+  [U32]::GetWindowRect($barBtns[1], [ref]$sbRect) | Out-Null
+  $searchX = [int](($sbRect.Left + $sbRect.Right) / 2)
+  $searchY = [int](($sbRect.Top + $sbRect.Bottom) / 2)
+  [U32]::SetForegroundWindow($tray) | Out-Null
+  Start-Sleep -Milliseconds 300
+  [U32]::ClickAt($searchX, $searchY)
+  $smSearch = WaitWindow 'unified search surface' 10 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  Assert ($smSearch -ne [IntPtr]::Zero) 'taskbar search button opens unified search surface'
+  $smSearchEdit = [U32]::FindVisibleChildByClass($smSearch, 'Edit')
+  Assert ($smSearchEdit -ne [IntPtr]::Zero) 'unified search box exists'
+  Assert (WaitLogMatch 'search entry: opened unified search surface' 6) 'search entry logged (unified surface)'
+  # Fixture file at the C:\ root: the traversal reaches it in its
+  # first level, well inside the per-query directory cap.
+  $fxFile = 'C:\micpe-search-target.txt'
+  Set-Content $fxFile 'micpe search target'
+  $qPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('micpe-search-target')
+  [U32]::SendMessage($smSearchEdit, 0x000C, [IntPtr]::Zero, $qPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($qPtr)
+  $seId = [U32D]::GetDlgCtrlID($smSearchEdit)
+  [U32]::PostMessage($smSearch, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($seId -band 0xFFFF)), $smSearchEdit) | Out-Null
+  Assert (WaitLogMatch 'filesearch done q=micpe-search-target files=[1-9]' 30) 'file search surfaces the target file (log)'
+  Start-Sleep -Milliseconds 600
+  CaptureScreen 'search-unified-file.png'
+  [U32]::SetForegroundWindow($smSearch) | Out-Null
+  [U32]::PostMessage($smSearchEdit, 0x0100, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage($smSearchEdit, 0x0101, [IntPtr]13, [IntPtr]::Zero) | Out-Null
+  $fxWin = WaitWindow 'search target opened' 15 { [U32]::FindTitleContains('micpe-search-target', 0) }
+  Assert ($fxWin -ne [IntPtr]::Zero) 'Enter opens the file hit'
+  if ($fxWin -ne [IntPtr]::Zero) { [U32]::PostMessage($fxWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep -Seconds 1 }
+  Esc; Start-Sleep -Milliseconds 300; Esc
+  # pinyin-initial lane: 'sz' finds the Settings entries
+  [U32]::SetForegroundWindow($tray) | Out-Null
+  Start-Sleep -Milliseconds 300
+  [U32]::ClickAt($searchX, $searchY)
+  $smSearch = WaitWindow 'unified search surface (pinyin)' 10 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
+  Assert ($smSearch -ne [IntPtr]::Zero) 'search surface reopens for pinyin gate'
+  $smSearchEdit = [U32]::FindVisibleChildByClass($smSearch, 'Edit')
+  $qPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('sz')
+  [U32]::SendMessage($smSearchEdit, 0x000C, [IntPtr]::Zero, $qPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($qPtr)
+  $seId = [U32D]::GetDlgCtrlID($smSearchEdit)
+  [U32]::PostMessage($smSearch, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($seId -band 0xFFFF)), $smSearchEdit) | Out-Null
+  Assert (WaitLogMatch 'search q=sz apps=[1-9]' 10) 'pinyin-initial search finds apps (sz)'
+  Start-Sleep -Milliseconds 600
+  CaptureScreen 'search-unified-pinyin.png'
+  Esc; Start-Sleep -Milliseconds 300; Esc
 
   # ---- settings opens ----
   $st = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
@@ -1748,7 +1845,7 @@ public static class U32D {
   }
   # The runner codepage is en-US: an ANSI edit cannot receive CJK via
   # WM_SETTEXT/SendKeys there (PE runs CP936, where IME input works).
-  # Search an ASCII-named seeded app instead: Windows PowerShell.
+  # Search an ASCII-named fixture app instead: Windows PowerShell.
   $txtPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('Power')
   [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $txtPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($txtPtr)
@@ -2478,14 +2575,9 @@ public static class U32D {
   $progman = [U32]::FindByClassPidVisible('Progman', $corePid)
   Start-Sleep -Seconds 2
 
-  # ---- photoview opens an image ----
-  $pv = Start-Process (Join-Path $install 'MICPE-PhotoView.exe') -ArgumentList "`"$(Join-Path $install 'wallpaper.jpg')`"" -PassThru
-  $pvWin = WaitWindow 'photoview window' 20 { [U32]::FindMainWindow([uint32]$pv.Id) }
-  Assert ($pvWin -ne [IntPtr]::Zero) 'photoview opens image'
-  Start-Sleep -Seconds 1
-  CaptureWindow $pvWin 'photoview.png'
-  [U32]::PostMessage($pvWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  Start-Sleep -Seconds 1
+  # v0.7.8: MICPE-PhotoView retired (image viewing is the legacy
+  # Windows Photo Viewer integrated by the builder); no photoview
+  # gate here any more.
 
   # ---- hardlink launches (explorer.exe / Taskmgr.exe) ----
   # links must live on the same volume as the install dir (C:); RUNNER_TEMP is on D: and
@@ -2510,6 +2602,216 @@ public static class U32D {
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
+  # ---- v0.7.8 gates (run 350 field fixes) ----
+  # icon cache: every Rust icon key resolves (and logs) once
+  $logNow = Get-Content $openLog -Raw
+  $iconKeys = [regex]::Matches($logNow, '(?m)^icon (\S+) source=') | ForEach-Object { $_.Groups[1].Value }
+  $dupKeys = @($iconKeys | Group-Object | Where-Object { $_.Count -gt 1 })
+  Log "v078 icon log keys=$($iconKeys.Count) dup=$($dupKeys.Count)"
+  Assert ($dupKeys.Count -eq 0) 'v078: icon resolutions cached (no duplicate icon log keys)'
+  Assert ($logNow -match 'detail=[^\r\n]*(direct|imageres|shell32)') 'v078: direct-read icon route used (log)'
+  $ff = [regex]::Match($logNow, 'startup: desktop-first-frame (\d+)')
+  Assert ($ff.Success) 'v078: desktop first-frame mark present'
+  $ffMs = [int]$ff.Groups[1].Value
+  Log "v078 desktop-first-frame ms=$ffMs"
+  Assert ($ffMs -lt 20000) 'v078: desktop first frame within budget (runner)'
+
+  # explorer window: default size, drag, resize, caption, submenu hover, txt open
+  $fx2 = Start-Process (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList '--path', $testDir -PassThru
+  $ew = WaitWindow 'v078 explorer window' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  Assert ($ew -ne [IntPtr]::Zero) 'v078: explorer window opens'
+  [U32]::SetForegroundWindow($ew) | Out-Null
+  Start-Sleep -Seconds 1
+  $ewr = New-Object U32+RECT
+  [U32]::GetWindowRect($ew, [ref]$ewr) | Out-Null
+  $ewW = $ewr.Right - $ewr.Left; $ewH = $ewr.Bottom - $ewr.Top
+  Log "v078 explorer default size=${ewW}x${ewH}"
+  Assert ($ewW -ge 900 -and $ewW -le 1500 -and $ewH -ge 550 -and $ewH -le 950) 'v078: explorer opens at a centred regular size (not fullscreen)'
+  Assert (WaitLogMatch 'window default rect=' 6) 'v078: default rect logged'
+  CaptureWindow $ew 'explorer-v078-window.png'
+  $titleX = [int](($ewr.Left + $ewr.Right) / 2); $titleY = $ewr.Top + [int](18 * $scale)
+  [U32]::DragAt($titleX, $titleY, $titleX + 120, $titleY + 70)
+  Start-Sleep -Milliseconds 600
+  $ewr2 = New-Object U32+RECT
+  [U32]::GetWindowRect($ew, [ref]$ewr2) | Out-Null
+  Assert ([Math]::Abs($ewr2.Left - $ewr.Left) -ge 60) 'v078: explorer window drags by title bar'
+  [U32]::DragAt($ewr2.Right - 3, $ewr2.Bottom - 3, $ewr2.Right + 110, $ewr2.Bottom + 60)
+  Start-Sleep -Milliseconds 600
+  $ewr3 = New-Object U32+RECT
+  [U32]::GetWindowRect($ew, [ref]$ewr3) | Out-Null
+  Assert (($ewr3.Right - $ewr3.Left) -gt ($ewr2.Right - $ewr2.Left) + 40) 'v078: explorer window resizes by corner'
+  CaptureWindow $ew 'explorer-v078-dragged.png'
+  # caption: activate/deactivate must not expose a system Win7 button block
+  [U32]::SetForegroundWindow($ew) | Out-Null
+  Start-Sleep -Milliseconds 500
+  CaptureScreen 'caption-v078-active.png'
+  [U32]::ClickAt($ewr3.Left - 40, $ewr3.Top + 200)
+  Start-Sleep -Milliseconds 500
+  CaptureScreen 'caption-v078-inactive.png'
+  foreach ($capName in @('caption-v078-active.png','caption-v078-inactive.png')) {
+    $cbmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots $capName))
+    $redPx = 0; $capPx = 0
+    for ($y = $ewr3.Top + 4; $y -lt [Math]::Min($cbmp.Height, $ewr3.Top + 36); $y++) {
+      for ($x = [Math]::Max(0, $ewr3.Right - 46); $x -lt [Math]::Min($cbmp.Width, $ewr3.Right - 4); $x++) {
+        $c = $cbmp.GetPixel($x, $y)
+        if ($c.R -gt 150 -and $c.G -lt 90 -and $c.B -lt 90) { $redPx++ }
+        if (-not ($c.R -gt 245 -and $c.G -gt 245 -and $c.B -gt 245)) { $capPx++ }
+      }
+    }
+    $cbmp.Dispose()
+    Log "v078 caption $capName redPx=$redPx capPx=$capPx"
+    Assert ($capPx -gt 30) "v078: caption buttons render ($capName)"
+    Assert ($redPx -lt 400) "v078: no Win7 red close block pokes through ($capName)"
+  }
+  [U32]::SetForegroundWindow($ew) | Out-Null
+  Start-Sleep -Milliseconds 500
+  # submenu hover: text stays readable, hover log lines land
+  $ewLv = [U32]::FindChildByClass($ew, 'SysListView32')
+  Assert ($ewLv -ne [IntPtr]::Zero) 'v078: explorer listview present'
+  $lvR = New-Object U32+RECT
+  [U32]::GetWindowRect($ewLv, [ref]$lvR) | Out-Null
+  $cm78 = RightClickLv $ewLv ($lvR.Left + 220) ($lvR.Top + 320)
+  Assert ($cm78 -ne [IntPtr]::Zero) 'v078: background menu opens'
+  MenuChar $cm78 'w'
+  $sub78 = MenuSubmenu $cm78
+  Assert ($sub78 -ne [IntPtr]::Zero) 'v078: New submenu opens'
+  $sr78 = New-Object U32+RECT
+  [U32]::GetWindowRect($sub78, [ref]$sr78) | Out-Null
+  $subItems = [regex]::Matches((Get-Content $openLog -Raw), 'submenu item idx=(\d+)').Count
+  $hoverRows = [Math]::Max(2, [Math]::Min(6, $subItems))
+  for ($i = 0; $i -lt $hoverRows; $i++) {
+    [U32]::SetCursorPos($sr78.Left + 80, $sr78.Top + 18 + $i * 36) | Out-Null
+    Start-Sleep -Milliseconds 450
+  }
+  CaptureScreen 'submenu-v078-hover.png'
+  $hoverLines = [regex]::Matches((Get-Content $openLog -Raw), 'menu-hover surface=sub').Count
+  Log "v078 submenu hover lines=$hoverLines items=$subItems"
+  Assert ($hoverLines -ge 2) 'v078: submenu hover tracked (log)'
+  $subPx78 = NonBgPixels (Join-Path $shots 'submenu-v078-hover.png') ($sr78.Left + 8) ($sr78.Top + 8) ($sr78.Right - 8) ($sr78.Bottom - 8)
+  Assert ($subPx78 -gt 200) 'v078: submenu renders readable content (non-blank)'
+  Esc; Esc
+  Start-Sleep -Milliseconds 500
+  # txt opens in Notepad through the association chain (no ERROR_NO_TOKEN)
+  Set-Content (Join-Path $testDir 'micpe-v078.txt') 'micpe v078 txt probe' -NoNewline
+  Start-Sleep -Milliseconds 800
+  $tidx = [U32B]::LvFind($ewLv, 'micpe-v078')
+  Assert ($tidx -ge 0) 'v078: txt probe file listed'
+  $tc = [U32B]::LvItemCenter($ewLv, $tidx)
+  [U32]::ClickAt($tc[0], $tc[1]); Start-Sleep -Milliseconds 300
+  [U32]::ClickAt($tc[0], $tc[1])
+  $np = WaitWindow 'notepad for txt' 15 { [U32]::FindTitleContains('micpe-v078', 0) }
+  Assert ($np -ne [IntPtr]::Zero) 'v078: txt opens in an editor window'
+  Assert (WaitLogMatch 'open-file .*route=' 6) 'v078: association open route logged'
+  $logNow = Get-Content $openLog -Raw
+  Assert ($logNow -notmatch 'lasterr=1008|ERROR_NO_TOKEN') 'v078: no ERROR_NO_TOKEN in open chain'
+  [U32]::PostMessage($np, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+  # This PC from the desktop icon (direct PIDL route)
+  $deskLv = [U32]::FindChildByClass($progman, 'SysListView32')
+  if ($deskLv -eq [IntPtr]::Zero) { $deskLv = [U32]::FindVisibleChildByClass($progman, 'SysListView32') }
+  $pcIdx78 = -1
+  if ($deskLv -ne [IntPtr]::Zero) { $pcIdx78 = [U32B]::LvFind($deskLv, '此电脑') }
+  if ($pcIdx78 -ge 0) {
+    $pc78 = [U32B]::LvItemCenter($deskLv, $pcIdx78)
+    [U32]::ClickAt($pc78[0], $pc78[1]); Start-Sleep -Milliseconds 300
+    [U32]::ClickAt($pc78[0], $pc78[1])
+    $pcWin = WaitWindow 'This PC window' 15 { [U32]::FindTitleContains('此电脑', 0) }
+    Assert ($pcWin -ne [IntPtr]::Zero) 'v078: desktop This PC opens'
+    Assert (WaitLogMatch 'open-pidl known=thispc|navigate start known=thispc' 6) 'v078: This PC took the direct PIDL route (log)'
+    [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 500
+  } else {
+    Log 'v078: desktop This PC icon not found via listview; log-route assert only'
+    Assert (WaitLogMatch 'open-pidl known=thispc|navigate start known=thispc' 6) 'v078: This PC direct route logged'
+  }
+  [U32]::PostMessage($ew, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+
+  # theme sync: dark reaches taskbar + start menu + explorer, light restores
+  Set-Content $jcfgPath $darkCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'theme-v078-dark-taskbar.png'
+  $tbLum = AvgLum (Join-Path $shots 'theme-v078-dark-taskbar.png') 40 8 400 36
+  Log "v078 dark taskbar luminance=$tbLum"
+  Assert ($tbLum -lt 100) 'v078: dark theme reaches taskbar'
+  $fx3 = Start-Process (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList '--path', $testDir -PassThru
+  $dw78 = WaitWindow 'v078 dark explorer' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  Start-Sleep -Seconds 1
+  CaptureWindow $dw78 'theme-v078-dark-explorer.png'
+  $dwR = New-Object U32+RECT
+  [U32]::GetWindowRect($dw78, [ref]$dwR) | Out-Null
+  $dwLum = AvgLum (Join-Path $shots 'theme-v078-dark-explorer.png') 80 120 420 300
+  Log "v078 dark explorer luminance=$dwLum"
+  Assert ($dwLum -lt 120) 'v078: dark theme reaches explorer window'
+  [U32]::PostMessage($dw78, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Set-Content $jcfgPath $themeCfg -NoNewline
+  [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'theme-v078-light-taskbar.png'
+  $tbLumL = AvgLum (Join-Path $shots 'theme-v078-light-taskbar.png') 40 8 400 36
+  Log "v078 light taskbar luminance=$tbLumL"
+  Assert ($tbLumL -gt 140) 'v078: light theme restores taskbar'
+
+  # task manager: pages trimmed, process icons render
+  $tm78 = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
+  $tmWin = WaitWindow 'v078 task manager' 20 { [U32]::FindMainWindow([uint32]$tm78.Id) }
+  Assert ($tmWin -ne [IntPtr]::Zero) 'v078: task manager opens'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tmWin 'taskmgr-v078.png'
+  $tmDump = [U32]::DumpChildren($tmWin)
+  Log "v078 taskmgr children dump len=$($tmDump.Length)"
+  Assert ($tmDump -notmatch '应用历史记录|启动项') 'v078: task manager history/startup pages removed'
+  $tmPx = NonBgPixels (Join-Path $shots 'taskmgr-v078.png') 30 120 220 420
+  Log "v078 taskmgr list pixels=$tmPx"
+  Assert ($tmPx -gt 200) 'v078: task manager process list renders (icons/text)'
+  [U32]::PostMessage($tmWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+
+  # quick settings: status cluster opens panel, tiles render, slider drags
+  [U32]::GetWindowRect($tray, [ref]$trayRect) | Out-Null
+  $clusterX = $trayRect.Right - [int](190 * $scale)
+  $clusterY = [int](($trayRect.Top + $trayRect.Bottom) / 2)
+  [U32]::ClickAt($clusterX, $clusterY)
+  $qs = WaitWindow 'v078 quick settings' 12 { $pp = Get-Process MICPE-Panels -ErrorAction SilentlyContinue | Select-Object -First 1; if ($pp) { [U32]::FindMainWindow([uint32]$pp.Id) } else { [IntPtr]::Zero } }
+  Assert ($qs -ne [IntPtr]::Zero) 'v078: status cluster opens quick settings'
+  Start-Sleep -Seconds 1
+  CaptureWindow $qs 'quick-v078.png'
+  $qsPx = NonBgPixels (Join-Path $shots 'quick-v078.png') 20 20 340 220
+  Log "v078 quick settings tile pixels=$qsPx"
+  Assert ($qsPx -gt 400) 'v078: quick settings tiles render (non-blank)'
+  $qsR = New-Object U32+RECT
+  [U32]::GetWindowRect($qs, [ref]$qsR) | Out-Null
+  $sliderY = $qsR.Bottom - [int](70 * $scale)
+  [U32]::DragAt($qsR.Left + [int](90 * $scale), $sliderY, $qsR.Left + [int](220 * $scale), $sliderY)
+  Start-Sleep -Milliseconds 600
+  Assert ([U32]::IsWindow($qs)) 'v078: quick settings survives volume slider drag'
+  CaptureWindow $qs 'quick-v078-slider.png'
+  Esc
+  Start-Sleep -Milliseconds 500
+
+  # about page: edition derived from build (22621 -> Windows 11)
+  $st78 = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
+  $stWin = WaitWindow 'v078 settings' 20 { [U32]::FindMainWindow([uint32]$st78.Id) }
+  Assert ($stWin -ne [IntPtr]::Zero) 'v078: settings opens'
+  Start-Sleep -Seconds 1
+  $stR = New-Object U32+RECT
+  [U32]::GetWindowRect($stWin, [ref]$stR) | Out-Null
+  [U32]::ClickAt($stR.Left + [int](90 * $scale), $stR.Bottom - [int](60 * $scale))
+  Start-Sleep -Seconds 1
+  CaptureWindow $stWin 'about-v078.png'
+  $osBuild = [Environment]::OSVersion.Version.Build
+  Log "v078 runner build=$osBuild"
+  if ($osBuild -ge 22000) {
+    Assert (WaitLogMatch 'about edition=Windows 11' 6) 'v078: about edition derives Windows 11 from build'
+  } else {
+    Assert (WaitLogMatch 'about edition=' 6) 'v078: about edition derived and logged'
+  }
+  [U32]::PostMessage($stWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 500
+
   # v0.7.6: no crash was logged anywhere in the run
   Assert (-not (Test-Path (Join-Path $env:TEMP 'micpe-crash.log'))) 'no crash log produced'
   $logNow = Get-Content $openLog -Raw
@@ -2521,7 +2823,7 @@ public static class U32D {
   Log 'ALL ACCEPTANCE GATES PASSED'
 }
 finally {
-  foreach ($n in @('MICPE-Shell','MICPE-TaskMgr','MICPE-Settings','MICPE-Panels','MICPE-Archive','MICPE-PhotoView')) {
+  foreach ($n in @('MICPE-Shell','MICPE-TaskMgr','MICPE-Settings','MICPE-Panels','MICPE-Archive')) {
     Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   }
   if ($explorerWasRunning) {

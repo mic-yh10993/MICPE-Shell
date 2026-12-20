@@ -2,12 +2,15 @@
 use crate::{data::*, suspect, ui::*};
 use std::collections::{HashMap, HashSet};
 
+// MICPE-Shell v0.7.8 (user directive): the App history and Startup
+// pages are removed — in a RAMOS/PE session nothing persists across
+// restarts, so both pages only ever showed an empty or meaningless
+// list. Their navigation entries, columns, row builders, actions
+// and loaders are gone with them (see data.rs / app.rs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Page {
     Processes,
     Performance,
-    History,
-    Startup,
     Users,
     Details,
     Services,
@@ -15,11 +18,9 @@ pub enum Page {
 }
 
 /// Пункты боковой панели: страница, символ значка, подпись.
-pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 8]> = std::sync::LazyLock::new(|| [
+pub static NAV: std::sync::LazyLock<[(Page, char, &'static str); 6]> = std::sync::LazyLock::new(|| [
     (Page::Processes, '\u{E9D9}', t!("Процессы", "Processes", ja: "プロセス", pt: "Processos", zh: "进程")),
     (Page::Performance, '\u{E9D2}', t!("Производительность", "Performance", ja: "パフォーマンス", pt: "Desempenho", zh: "性能")),
-    (Page::History, '\u{E81C}', t!("Журнал приложений", "App history", ja: "アプリの履歴", pt: "Histórico de apps", zh: "应用历史记录")),
-    (Page::Startup, '\u{EC4A}', t!("Автозагрузка", "Startup", ja: "スタートアップ", pt: "Inicialização", zh: "启动项")),
     (Page::Users, '\u{E77B}', t!("Пользователи", "Users", ja: "ユーザー", pt: "Usuários", zh: "用户")),
     (Page::Details, '\u{EA37}', t!("Подробности", "Details", ja: "詳細", pt: "Detalhes", zh: "详细信息")),
     (Page::Services, '\u{E9F5}', t!("Службы", "Services", ja: "サービス", pt: "Serviços", zh: "服务")),
@@ -85,8 +86,6 @@ pub fn columns(p: Page) -> Vec<Col> {
         ],
         Page::Details => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"), 220.0, Left), col("PID", 70.0, Right), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 100.0, Left), col(t!("ЦП", "CPU", ja: "CPU", pt: "CPU", zh: "CPU"), 70.0, Right), col(t!("Память", "Memory", ja: "メモリ", pt: "Memória", zh: "内存"), 110.0, Right), col(t!("Диск", "Disk", ja: "ディスク", pt: "Disco", zh: "磁盘"), 100.0, Right), col(t!("Командная строка", "Command line", ja: "コマンド ライン", pt: "Linha de comando", zh: "命令行"), 0.0, Left)],
         Page::Services => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"), 200.0, Left), col("PID", 70.0, Right), col(t!("Описание", "Description", ja: "説明", pt: "Descrição", zh: "描述"), 360.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 110.0, Left)],
-        Page::Startup => vec![col(t!("Имя", "Name", ja: "名前", pt: "Nome", zh: "名称"), 240.0, Left), col(t!("Издатель", "Publisher", ja: "発行元", pt: "Editor", zh: "发布者"), 180.0, Left), col(t!("Состояние", "Status", ja: "状態", pt: "Status", zh: "状态"), 100.0, Left), col(t!("Замедляет загрузку", "Slows boot by", ja: "起動を遅らせる時間", pt: "Atrasa a inicialização em", zh: "拖慢启动"), 150.0, Right), col(t!("Команда", "Command", ja: "コマンド", pt: "Comando", zh: "命令"), 0.0, Left)],
-        Page::History => vec![col(t!("Время", "Time", ja: "時刻", pt: "Hora", zh: "时间"), 150.0, Left), col(t!("ЦП %", "CPU %", ja: "CPU %", pt: "CPU %", zh: "CPU %"), 80.0, Right), col(t!("Память %", "Memory %", ja: "メモリ %", pt: "Memória %", zh: "内存 %"), 90.0, Right), col(t!("Ввод-вывод КБ/с", "I/O KB/s", ja: "I/O KB/秒", pt: "E/S KB/s", zh: "I/O KB/s"), 130.0, Right), col(t!("Сеть КБ/с", "Network KB/s", ja: "ネットワーク KB/秒", pt: "Rede KB/s", zh: "网络 KB/s"), 110.0, Right), col(t!("Основной потребитель", "Top consumer", ja: "最大の使用元", pt: "Maior consumidor", zh: "占用最多"), 0.0, Left)],
         _ => vec![],
     }
 }
@@ -96,7 +95,6 @@ pub fn default_sort(p: Page) -> (usize, bool) {
     match p {
         Page::Processes | Page::Users => (2, true), // ЦП
         Page::Details => (3, true),
-        Page::History => (0, true),
         _ => (0, false),
     }
 }
@@ -322,43 +320,6 @@ pub fn build_rows(d: &Data, c: &BuildCtx) -> Vec<Row> {
                 ..Default::default()
             })
             .collect(),
-        Page::Startup => d
-            .startup
-            .iter()
-            .filter(|s| q.is_empty() || s.name.to_lowercase().contains(&q) || s.command.to_lowercase().contains(&q))
-            .map(|s| {
-                let exe = exe_from_command(&s.command);
-                let company = exe.as_deref().and_then(|e| d.res.get(e)).map(|r| r.company).unwrap_or_default();
-                // без администратора журнал загрузки не читается: «нет данных», а не «не замедляет»
-                let impact = if d.is_admin { crate::startup::boot_impact(s, crate::startup::boot_log()) } else { None };
-                let impact_txt = match impact {
-                    Some(ms) => tf!("+{} с", "+{} s", ja: "+{} 秒", pt: "+{} s", zh: "+{} 秒", dec(ms as f64 / 1000.0, 1)),
-                    None if d.is_admin => "—".into(),
-                    None => t!("нужен администратор", "administrator needed", ja: "管理者権限が必要です", pt: "requer administrador", zh: "需要管理员权限").into(),
-                };
-                Row {
-                    key: s.key(),
-                    icon_path: exe,
-                    cells: vec![s.name.clone(), company, (if s.enabled { t!("Включено", "Enabled", ja: "有効", pt: "Ativada", zh: "已启用") } else { t!("Отключено", "Disabled", ja: "無効", pt: "Desativada", zh: "已禁用") }).into(), impact_txt, s.command.clone()],
-                    sortv: vec![f64::NAN, f64::NAN, f64::NAN, impact.unwrap_or(0) as f64, f64::NAN],
-                    heat: vec![None; 5],
-                    tip: tf!("Источник: {}.{}", "Source: {}.{}", ja: "ソース: {}.{}", pt: "Fonte: {}.{}", zh: "来源：{}.{}", s.source_label(), if s.needs_admin() && !d.is_admin { t!(" Для изменения нужны права администратора.", " Administrator rights are needed to change it.", ja: " 変更するには管理者権限が必要です。", pt: " São necessários direitos de administrador para alterar isso.", zh: " 更改此项需要管理员权限。") } else { "" }),
-                    ..Default::default()
-                }
-            })
-            .collect(),
-        Page::History => d
-            .hist
-            .iter()
-            .filter(|h| q.is_empty() || h.iter().any(|c| c.to_lowercase().contains(&q)))
-            .map(|h| Row {
-                key: h[0].clone(),
-                cells: h.clone(),
-                sortv: vec![f64::NAN, h[1].parse().unwrap_or(0.0), h[2].parse().unwrap_or(0.0), h[3].parse().unwrap_or(0.0), h[4].parse().unwrap_or(0.0), f64::NAN],
-                heat: vec![None; 6],
-                ..Default::default()
-            })
-            .collect(),
         _ => vec![],
     };
     if !matches!(c.page, Page::Processes | Page::Users) {
@@ -392,30 +353,9 @@ fn sort_pairs(v: &mut [(Row, Vec<Row>)], sort: (usize, bool)) {
     }
 }
 
-/// Путь к исполняемому файлу из команды автозагрузки (в кавычках или до первого пробела после «.exe»).
-pub fn exe_from_command(cmd: &str) -> Option<String> {
-    let c = cmd.trim();
-    let path = if let Some(rest) = c.strip_prefix('"') {
-        rest.split('"').next()?.to_string()
-    } else {
-        let l = c.to_lowercase();
-        let end = l.find(".exe").map(|i| i + 4).unwrap_or(c.len());
-        c[..end].to_string()
-    };
-    let path = path.replace("%windir%", &std::env::var("WINDIR").unwrap_or_default());
-    (!path.is_empty() && path.contains('\\')).then_some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn exe_extraction() {
-        assert_eq!(exe_from_command(r#""C:\Program Files\X\x.exe" --silent"#).as_deref(), Some(r"C:\Program Files\X\x.exe"));
-        assert_eq!(exe_from_command(r"C:\Tools\a.exe -k b").as_deref(), Some(r"C:\Tools\a.exe"));
-        assert_eq!(exe_from_command("cmd /c foo"), None);
-    }
 
     #[test]
     fn number_formats_use_comma() {
@@ -429,7 +369,7 @@ mod tests {
 
     #[test]
     fn every_page_with_table_has_valid_default_sort() {
-        for p in [Page::Processes, Page::Users, Page::Details, Page::Services, Page::Startup, Page::History] {
+        for p in [Page::Processes, Page::Users, Page::Details, Page::Services] {
             assert!(default_sort(p).0 < columns(p).len(), "{p:?}");
         }
     }

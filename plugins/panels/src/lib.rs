@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! MICPE-Panels: the standalone quick-settings and search panels the shell core launches
-//! by path (MICPE-Panels.exe --quick | --search; no argument means --quick). Each panel is its
-//! own window process: it sits above the taskbar (Shell_TrayWnd), closes on focus loss or Esc,
-//! and exits. Backends (WLAN, BluetoothAPIs, Core Audio, LCD/WMI brightness) are probed
-//! dynamically, so a PE without those services shows disabled controls instead of errors.
+//! MICPE-Panels: the standalone quick-settings panel the shell core launches by path
+//! (MICPE-Panels.exe --quick; the argument is accepted for compatibility — search lives in
+//! the Start menu now, this is the only panel). The panel is its own window process: it
+//! sits above the taskbar (Shell_TrayWnd), closes on focus loss or Esc, and exits. Backends
+//! (WLAN, BluetoothAPIs, Core Audio, LCD/WMI brightness) are probed dynamically, so a PE
+//! without those services shows disabled controls instead of errors.
 #![allow(unsafe_op_in_unsafe_fn)]
 #[macro_use]
 extern crate winrust_common;
-mod apps;
 mod audio;
 mod bright;
 mod draw;
@@ -27,12 +27,6 @@ use windows_sys::Win32::{
     UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mode {
-    Quick,
-    Search,
-}
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     Tile(u8),
@@ -42,23 +36,15 @@ pub enum Act {
     BrightSlide,
     SoundMore,
     Gear,
-    Row(usize),
 }
 
 pub struct State {
-    pub mode: Mode,
     pub scale: f32,
-    pub query: String,
-    pub results: Vec<apps::Entry>,
-    pub sel: usize,
-    pub scroll: usize,
     pub over: Option<Act>,
     pub drag: u8, // 0 none, 1 volume slider, 2 brightness slider
     pub menu_open: bool,
-    pub caret_on: bool,
     pub seen_active: bool,
     pub created_ms: u64,
-    pub index_ver: u64,
     pub ticks: u32,
     pub sliders_seen: i32,
 }
@@ -71,19 +57,12 @@ impl State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State {
-        mode: Mode::Quick,
         scale: 1.0,
-        query: String::new(),
-        results: Vec::new(),
-        sel: 0,
-        scroll: 0,
         over: None,
         drag: 0,
         menu_open: false,
-        caret_on: true,
         seen_active: false,
         created_ms: 0,
-        index_ver: 0,
         ticks: 0,
         sliders_seen: 1,
     });
@@ -93,31 +72,19 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with_borrow_mut(f)
 }
 
-pub fn run() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mode = if args.iter().any(|a| a == "--search" || a == "search") { Mode::Search } else { Mode::Quick };
-    run_mode(mode);
+fn title() -> &'static str {
+    t!("快速设置", "Quick settings", ja: "クイック設定", pt: "Configurações rápidas", zh: "快速设置")
 }
 
-fn title_of(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Quick => t!("快速设置", "Quick settings", ja: "クイック設定", pt: "Configurações rápidas", zh: "快速设置"),
-        Mode::Search => t!("搜索", "Search", ja: "検索", pt: "Pesquisar", zh: "搜索"),
-    }
-}
-
-/// One panel of each kind at a time: a second launch brings the open one forward and exits.
-fn single_instance(mode: Mode) -> bool {
+/// One panel at a time: a second launch brings the open one forward and exits.
+fn single_instance() -> bool {
     unsafe {
-        let name = draw::wide(match mode {
-            Mode::Quick => r"Local\MICPE-Panels-Quick",
-            Mode::Search => r"Local\MICPE-Panels-Search",
-        });
+        let name = draw::wide(r"Local\MICPE-Panels-Quick");
         CreateMutexW(null_mut(), 0, name.as_ptr());
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        let (class, title) = (draw::wide("MICPE_Panels"), draw::wide(title_of(mode)));
+        let (class, title) = (draw::wide("MICPE_Panels"), draw::wide(title()));
         let h = FindWindowW(class.as_ptr(), title.as_ptr());
         if !h.is_null() {
             winrust_common::fg::force(h);
@@ -126,9 +93,9 @@ fn single_instance(mode: Mode) -> bool {
     }
 }
 
-/// Above the taskbar when Shell_TrayWnd is there (right-aligned for quick settings, centred for
-/// search; below a top taskbar, beside a side one), else the work area's bottom-right corner.
-unsafe fn place(mode: Mode, w: i32, h: i32) -> (i32, i32) {
+/// Above the taskbar when Shell_TrayWnd is there (right-aligned; below a top taskbar,
+/// beside a side one), else the work area's bottom-right corner.
+unsafe fn place(w: i32, h: i32) -> (i32, i32) {
     let mut wa: RECT = std::mem::zeroed();
     if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut _ as *mut _, 0) == 0 {
         wa = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
@@ -148,10 +115,7 @@ unsafe fn place(mode: Mode, w: i32, h: i32) -> (i32, i32) {
             if horizontal {
                 let mid_y = (wa.top + wa.bottom) / 2;
                 y = if tr.top >= mid_y { tr.top - h - 8 } else { tr.bottom + 8 };
-                x = match mode {
-                    Mode::Quick => tr.right - w - 8,
-                    Mode::Search => (tr.left + tr.right - w) / 2,
-                };
+                x = tr.right - w - 8;
             } else {
                 let mid_x = (wa.left + wa.right) / 2;
                 x = if tr.left >= mid_x { tr.left - w - 8 } else { tr.right + 8 };
@@ -162,8 +126,8 @@ unsafe fn place(mode: Mode, w: i32, h: i32) -> (i32, i32) {
     (x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)))
 }
 
-fn run_mode(mode: Mode) {
-    if !single_instance(mode) {
+pub fn run() {
+    if !single_instance() {
         return;
     }
     unsafe {
@@ -174,29 +138,24 @@ fn run_mode(mode: Mode) {
         SetProcessDPIAware();
         let scale = GetDpiForSystem() as f32 / 96.0;
         with(|st| {
-            st.mode = mode;
             st.scale = scale;
             st.created_ms = GetTickCount64();
         });
-        match mode {
-            Mode::Quick => {
-                quick::refresh();
-                bright::refresh();
-                audio::read();
-            }
-            Mode::Search => apps::load(),
-        }
+        quick::refresh();
+        bright::refresh();
+        audio::read();
         let (inst, class) = (GetModuleHandleW(null()), draw::wide("MICPE_Panels"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
         RegisterClassW(&wc);
-        let (lw, lh) = paint::panel_size(mode);
+        let (lw, lh) = paint::panel_size();
         let (w, h) = ((lw as f32 * scale) as i32, (lh as f32 * scale) as i32);
-        let (x, y) = place(mode, w, h);
-        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), draw::wide(title_of(mode)).as_ptr(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), inst, null());
+        let (x, y) = place(w, h);
+        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), draw::wide(title()).as_ptr(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), inst, null());
         if hw.is_null() {
             return;
         }
         winrust_common::style::panel_chrome(hw as isize, w, h, (16.0 * scale) as i32);
+        paint::icon_worker_start(hw); // icons resolve off the paint path; the first frame draws Fluent fallbacks
         ShowWindow(hw, SW_SHOW);
         winrust_common::fg::force(hw);
         SetTimer(hw, 1, 400, None);
@@ -210,7 +169,7 @@ fn run_mode(mode: Mode) {
 
 /// Resizes the quick panel to its current slider count, keeping the bottom edge anchored.
 unsafe fn resize_quick(hw: HWND, st: &State) {
-    let (lw, lh) = paint::panel_size(Mode::Quick);
+    let (lw, lh) = paint::panel_size();
     let (w, h) = (st.sc(lw), st.sc(lh));
     let mut rc: RECT = std::mem::zeroed();
     if GetWindowRect(hw, &mut rc) == 0 {
@@ -226,10 +185,7 @@ fn close(hw: HWND) {
 }
 
 fn act_at(st: &State, x: i32, y: i32) -> Option<Act> {
-    match st.mode {
-        Mode::Quick => paint::quick_rects(&|v| st.sc(v)).into_iter().rev().find(|(rc, _)| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom).map(|(_, a)| a),
-        Mode::Search => paint::search_row_at(st, y).map(Act::Row),
-    }
+    paint::quick_rects(&|v| st.sc(v)).into_iter().rev().find(|(rc, _)| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom).map(|(_, a)| a)
 }
 
 fn open_settings(page: &str) {
@@ -244,14 +200,24 @@ fn open_settings(page: &str) {
 fn slide(st: &State, a: Act, x: i32) {
     let rs = paint::quick_rects(&|v| st.sc(v));
     let Some(&(rc, _)) = rs.iter().find(|(_, act)| *act == a) else { return };
-    let f = ((x - rc.left - st.sc(8)) as f32 / (rc.right - rc.left - st.sc(16)) as f32).clamp(0.0, 1.0);
+    // the same 10px end margins draw::track paints with, so the knob
+    // sits exactly under the pointer (it used to lag by 2px a side)
+    let f = ((x - rc.left - st.sc(10)) as f32 / (rc.right - rc.left - st.sc(20)) as f32).clamp(0.0, 1.0);
     if a == Act::VolSlide {
         if audio::current().is_some() {
-            audio::set((f * 100.0).round() as i32);
+            // real endpoint set per drag frame, read-back only on release
+            audio::set_fast((f * 100.0).round() as i32);
         }
     } else {
         bright::set(((f * 100.0) as i32).max(1));
     }
+}
+
+/// The slider row rect being dragged, for a drag-frame repaint that
+/// touches only that row instead of the whole panel.
+fn drag_rect(st: &State) -> Option<RECT> {
+    let a = if st.drag == 1 { Act::VolSlide } else { Act::BrightSlide };
+    paint::quick_rects(&|v| st.sc(v)).into_iter().find(|(_, act)| *act == a).map(|(rc, _)| rc)
 }
 
 /// Sends a key chord (Narrator Win+Ctrl+Enter, Magnifier Win+Plus / Win+Esc).
@@ -343,47 +309,47 @@ unsafe fn run_act(hw: HWND, a: Act, x: i32) {
             open_settings("personalization");
             close(hw);
         }
-        Act::Row(i) => {
-            let e = with(|st| st.results.get(i).cloned());
-            if let Some(e) = e {
-                if apps::launch(&e) {
-                    close(hw);
-                }
-            }
+    }
+}
+
+/// The core's config-reload broadcast (settings writes
+/// MICPEShellthemes.mic and posts this; the style broadcast alone
+/// does not cover a theme written only into the theme file).
+fn reload_msg() -> u32 {
+    static M: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    match M.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            let n: Vec<u16> = "MICPE_ShellReloadConfig\0".encode_utf16().collect();
+            let m = unsafe { RegisterWindowMessageW(n.as_ptr()) };
+            M.store(m, std::sync::atomic::Ordering::Relaxed);
+            m
         }
+        m => m,
     }
 }
 
-fn recompute(st: &mut State) {
-    st.results = apps::search(&st.query);
-    st.sel = st.sel.min(st.results.len().saturating_sub(1));
-    let rows = paint::visible_rows(st);
-    if st.sel < st.scroll {
-        st.scroll = st.sel;
-    } else if st.sel >= st.scroll + rows {
-        st.scroll = st.sel + 1 - rows;
+/// Re-reads the unified theme and repaints the whole panel in it
+/// (chrome included: the rounded region/alpha follow the style).
+unsafe fn theme_refresh(hw: HWND) {
+    winrust_common::style::reload();
+    let mut rc: RECT = std::mem::zeroed();
+    if GetWindowRect(hw, &mut rc) != 0 {
+        let d = with(|st| st.sc(16));
+        winrust_common::style::panel_chrome(hw as isize, rc.right - rc.left, rc.bottom - rc.top, d);
     }
-}
-
-fn move_sel(st: &mut State, delta: i32) {
-    if st.results.is_empty() {
-        return;
-    }
-    let n = st.results.len() as i32;
-    st.sel = (st.sel as i32 + delta).clamp(0, n - 1) as usize;
-    let rows = paint::visible_rows(st);
-    if st.sel < st.scroll {
-        st.scroll = st.sel;
-    } else if st.sel >= st.scroll + rows {
-        st.scroll = st.sel + 1 - rows;
-    }
+    InvalidateRect(hw, null(), 0);
 }
 
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
-        if msg == winrust_common::style::msg() {
-            winrust_common::style::reload();
+        if msg == paint::WM_ICON_READY {
+            let (key, icon) = *Box::from_raw(lp as *mut (String, isize));
+            paint::icon_ready(key, icon);
             InvalidateRect(hw, null(), 0);
+            return 0;
+        }
+        if msg == winrust_common::style::msg() || msg == reload_msg() || msg == WM_SETTINGCHANGE {
+            theme_refresh(hw);
             return 0;
         }
         match msg {
@@ -409,49 +375,39 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 0
             }
             WM_TIMER => {
-                let mut repaint = false;
                 with(|st| {
                     st.ticks += 1;
-                    match st.mode {
-                        Mode::Quick => {
-                            audio::read();
-                            if st.ticks % 3 == 0 {
-                                quick::refresh();
-                            }
-                            // the brightness probe is async: when it lands, grow the window (bottom edge stays put)
-                            let s = paint::sliders();
-                            if s != st.sliders_seen {
-                                st.sliders_seen = s;
-                                resize_quick(hw, st);
-                            }
-                            repaint = true;
-                        }
-                        Mode::Search => {
-                            st.caret_on = !st.caret_on;
-                            let v = apps::version();
-                            if v != st.index_ver {
-                                st.index_ver = v;
-                                recompute(st);
-                            }
-                            repaint = true;
-                        }
+                    audio::read();
+                    if st.ticks % 3 == 0 {
+                        quick::refresh();
+                    }
+                    // the brightness probe is async: when it lands, grow the window (bottom edge stays put)
+                    let s = paint::sliders();
+                    if s != st.sliders_seen {
+                        st.sliders_seen = s;
+                        resize_quick(hw, st);
                     }
                 });
-                if repaint {
-                    InvalidateRect(hw, null(), 0);
-                }
+                InvalidateRect(hw, null(), 0);
                 0
             }
             WM_MOUSEMOVE => {
                 let (x, y) = ((lp & 0xFFFF) as i16 as i32, ((lp >> 16) & 0xFFFF) as i16 as i32);
-                with(|st| {
+                let row = with(|st| {
                     if st.drag != 0 {
                         slide(st, if st.drag == 1 { Act::VolSlide } else { Act::BrightSlide }, x);
+                        drag_rect(st)
                     } else {
                         st.over = act_at(st, x, y);
+                        None
                     }
                 });
-                InvalidateRect(hw, null(), 0);
+                // a drag frame repaints only its slider row (the knob
+                // follows the pointer without a full-panel repaint)
+                match row {
+                    Some(rc) => InvalidateRect(hw, &rc, 0),
+                    None => InvalidateRect(hw, null(), 0),
+                };
                 0
             }
             WM_LBUTTONDOWN => {
@@ -465,73 +421,31 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             }
             WM_LBUTTONUP => {
                 let was_drag = with(|st| std::mem::replace(&mut st.drag, 0));
+                if was_drag == 1 {
+                    audio::read(); // confirm the dragged volume against the endpoint
+                }
                 if was_drag == 2 {
                     bright::set(bright::value());
+                }
+                if was_drag != 0 {
+                    InvalidateRect(hw, null(), 0);
                 }
                 ReleaseCapture();
                 0
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
-                with(|st| {
-                    if st.mode == Mode::Search {
-                        move_sel(st, if delta > 0 { -1 } else { 1 });
-                    } else if audio::current().is_some() {
-                        let (v, _) = audio::current().unwrap();
-                        audio::set(v + if delta > 0 { 2 } else { -2 });
-                    }
-                });
+                if audio::current().is_some() {
+                    let (v, _) = audio::current().unwrap();
+                    audio::set(v + if delta > 0 { 2 } else { -2 });
+                }
                 InvalidateRect(hw, null(), 0);
                 0
             }
             WM_KEYDOWN => {
-                let vk = wp as u16;
-                let mut handled = true;
-                let mut launch_sel: Option<apps::Entry> = None;
-                if vk == VK_ESCAPE {
+                if wp as u16 == VK_ESCAPE {
                     close(hw);
-                } else {
-                    with(|st| match (st.mode, vk) {
-                        (Mode::Search, v) if v == VK_DOWN => move_sel(st, 1),
-                        (Mode::Search, v) if v == VK_UP => move_sel(st, -1),
-                        (Mode::Search, v) if v == VK_NEXT => move_sel(st, paint::visible_rows(st) as i32),
-                        (Mode::Search, v) if v == VK_PRIOR => move_sel(st, -(paint::visible_rows(st) as i32)),
-                        (Mode::Search, v) if v == VK_RETURN => {
-                            launch_sel = st.results.get(st.sel).cloned();
-                        }
-                        (Mode::Search, v) if v == VK_BACK => {
-                            st.query.pop();
-                            st.sel = 0;
-                            st.scroll = 0;
-                            recompute(st);
-                        }
-                        _ => handled = false,
-                    });
                 }
-                if let Some(e) = launch_sel {
-                    if apps::launch(&e) {
-                        close(hw);
-                        return 0;
-                    }
-                }
-                if handled {
-                    InvalidateRect(hw, null(), 0);
-                }
-                0
-            }
-            WM_CHAR => {
-                let c = wp as u32;
-                with(|st| {
-                    if st.mode == Mode::Search && c >= 0x20 && c != 0x7F {
-                        if let Some(ch) = char::from_u32(c) {
-                            st.query.push(ch);
-                            st.sel = 0;
-                            st.scroll = 0;
-                            recompute(st);
-                        }
-                    }
-                });
-                InvalidateRect(hw, null(), 0);
                 0
             }
             WM_DESTROY => {

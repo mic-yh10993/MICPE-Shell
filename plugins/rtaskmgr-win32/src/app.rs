@@ -19,8 +19,6 @@ pub enum Btn {
     More,
     SvcStart,
     SvcStop,
-    StartEnable,
-    StartDisable,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,7 +134,7 @@ impl Ui {
         self.sorts.get(&p).copied().unwrap_or_else(|| default_sort(p))
     }
     pub fn page_has_search(&self) -> bool {
-        matches!(self.page, Page::Processes | Page::Users | Page::Details | Page::Services | Page::Startup | Page::History)
+        matches!(self.page, Page::Processes | Page::Users | Page::Details | Page::Services)
     }
     pub fn has_table(&self) -> bool {
         self.page_has_search()
@@ -156,8 +154,6 @@ pub enum Act {
     CopyCmd,
     SvcStart,
     SvcStop,
-    StartEnable,
-    StartDisable,
     BoostOn,
     BoostOff,
     Export,
@@ -209,8 +205,6 @@ fn page_buttons(p: Page) -> Vec<(Btn, &'static str, char)> {
         Page::Users => vec![(Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Details => vec![(Btn::RunTask, t!("Запустить новую задачу", "Run new task", ja: "新しいタスクの実行", pt: "Executar nova tarefa", zh: "运行新任务"), '\u{E710}'), (Btn::EndTask, t!("Снять задачу", "End task", ja: "タスクの終了", pt: "Finalizar tarefa", zh: "结束任务"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
         Page::Services => vec![(Btn::SvcStart, t!("Запустить", "Start", ja: "開始", pt: "Iniciar", zh: "启动"), '\u{E768}'), (Btn::SvcStop, t!("Остановить", "Stop", ja: "停止", pt: "Parar", zh: "停止"), '\u{E71A}'), (Btn::More, "", '\u{E712}')],
-        Page::Startup => vec![(Btn::StartEnable, t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), '\u{E73E}'), (Btn::StartDisable, t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), '\u{E711}'), (Btn::More, "", '\u{E712}')],
-        Page::History => vec![(Btn::More, "", '\u{E712}')],
         _ => vec![],
     }
 }
@@ -423,7 +417,7 @@ impl App {
         let has_sel = ui.sel.is_some();
         match b {
             Btn::RunTask | Btn::More => true,
-            Btn::EndTask | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop | Btn::StartEnable | Btn::StartDisable => {
+            Btn::EndTask | Btn::Efficiency | Btn::SvcStart | Btn::SvcStop => {
                 let _ = d;
                 has_sel
             }
@@ -691,14 +685,6 @@ impl App {
             ui.tip = None;
         }
         self.search.set_text("");
-        {
-            let mut d = self.data.borrow_mut();
-            match p {
-                Page::Startup => d.load_startup(),
-                Page::History => d.load_history(),
-                _ => {}
-            }
-        }
         self.rebuild();
         self.save_settings();
     }
@@ -745,6 +731,13 @@ impl App {
     }
 
     pub fn tick(&self) {
+        // v0.7.8 theme sync backstop: on the "system" theme setting,
+        // re-check the unified theme once a tick so a missed or
+        // cache-delayed broadcast can never leave this window in the
+        // old shade while the rest of the shell switched.
+        if self.data.borrow().cfg.theme == 2 && Self::unified_dark() != self.ui.borrow().th.dark {
+            self.apply_theme();
+        }
         {
             let ui = self.ui.borrow();
             self.data.borrow_mut().want_gpu_temp = ui.page == Page::Performance && matches!(ui.perf_sel, PerfKind::Gpu(_));
@@ -757,16 +750,6 @@ impl App {
         }
         if self.hidden() {
             return; // the table, the page lists and the repaint wait until the window is shown
-        }
-        {
-            let (page, ticks) = (self.ui.borrow().page, self.data.borrow().ticks);
-            let mut d = self.data.borrow_mut();
-            if page == Page::Startup && ticks % 10 == 0 {
-                d.load_startup();
-            }
-            if page == Page::History && ticks % 30 == 0 {
-                d.load_history();
-            }
         }
         self.rebuild();
         {
@@ -802,8 +785,6 @@ impl App {
             Btn::Efficiency => self.do_act(Act::Efficiency),
             Btn::SvcStart => self.do_act(Act::SvcStart),
             Btn::SvcStop => self.do_act(Act::SvcStop),
-            Btn::StartEnable => self.do_act(Act::StartEnable),
-            Btn::StartDisable => self.do_act(Act::StartDisable),
             Btn::More => {
                 let items = self.more_menu();
                 let r = self.ui.borrow().lay.as_ref().and_then(|l| l.buttons.iter().find(|x| x.1 == Btn::More).map(|x| x.0));
@@ -865,7 +846,6 @@ impl App {
                 v
             }
             Page::Services => vec![MI::Item(t!("Запустить службу", "Start service", ja: "サービスを開始", pt: "Iniciar serviço", zh: "启动服务"), Act::SvcStart), MI::Item(t!("Остановить службу", "Stop service", ja: "サービスを停止", pt: "Parar serviço", zh: "停止服务"), Act::SvcStop)],
-            Page::Startup => vec![MI::Item(t!("Включить", "Enable", ja: "有効にする", pt: "Ativar", zh: "启用"), Act::StartEnable), MI::Item(t!("Отключить", "Disable", ja: "無効にする", pt: "Desativar", zh: "禁用"), Act::StartDisable), MI::Sep, MI::Item(t!("Открыть расположение файла", "Open file location", ja: "ファイルの場所を開く", pt: "Abrir local do arquivo", zh: "打开文件所在位置"), Act::OpenDir)],
             _ => vec![],
         }
     }
@@ -989,10 +969,8 @@ impl App {
         if act == Act::Toggle {
             return self.toggle_expand(&row.key);
         }
-        match page {
-            Page::Services => return self.act_service(&row, act),
-            Page::Startup => return self.act_startup(&row, act),
-            _ => {}
+        if page == Page::Services {
+            return self.act_service(&row, act);
         }
         self.act_process(&row, act);
     }
@@ -1096,32 +1074,6 @@ impl App {
         });
     }
 
-    fn act_startup(&self, row: &Row, act: Act) {
-        let on = match act {
-            Act::StartEnable => true,
-            Act::StartDisable => false,
-            Act::OpenDir => {
-                if let Some(p) = &row.icon_path { winrust_common::reveal(p); }
-                return;
-            }
-            _ => return,
-        };
-        let msg = {
-            let d = self.data.borrow();
-            match d.startup.iter().find(|s| s.key() == row.key) {
-                Some(it) => match startup::set_enabled(it, on) {
-                    Ok(()) => format!("«{}»: {}", it.name, if on { t!("включено", "enabled", ja: "有効", pt: "ativado", zh: "已启用") } else { t!("отключено — не будет запускаться при входе в Windows", "disabled - will not start with Windows", ja: "無効 - Windows と同時に起動しません", pt: "desativado - não vai iniciar com o Windows", zh: "已禁用——不会随 Windows 启动") }),
-                    Err(5) => tf!("«{}»: нужны права администратора", "'{}': administrator rights needed", ja: "'{}': 管理者権限が必要です", pt: "'{}': direitos de administrador necessários", zh: "「{}」：需要管理员权限", it.name),
-                    Err(e) => tf!("«{}»: ошибка Win32 {e}", "'{}': Win32 error {e}", ja: "'{}': Win32 エラー {e}", pt: "'{}': erro Win32 {e}", zh: "「{}」：Win32 错误 {e}", it.name),
-                },
-                None => return,
-            }
-        };
-        self.data.borrow_mut().load_startup();
-        self.rebuild();
-        self.toast(&msg);
-    }
-
     fn confirm(&self, text: &str) -> bool {
         let p = nwg::MessageParams { title: t!("Подтверждение", "Confirmation", ja: "確認", pt: "Confirmação", zh: "确认"), content: text, buttons: nwg::MessageButtons::YesNo, icons: nwg::MessageIcons::Warning };
         nwg::modal_message(&self.win, &p) == nwg::MessageChoice::Yes
@@ -1151,13 +1103,20 @@ impl App {
     }
 
     // ================= окно, тема, настройки =================
+    /// The dark/light the unified MICPE theme currently asks for:
+    /// JS_THEME/mode in MICPEShellthemes.mic first (the single
+    /// source Settings writes), the HKCU Personalize value second.
+    pub fn unified_dark() -> bool {
+        winrust_common::style::mic_theme().mode.unwrap_or_else(sys::system_dark)
+    }
+
     pub fn apply_theme(&self) {
         let dark = {
             let d = self.data.borrow();
             match d.cfg.theme {
                 0 => false,
                 1 => true,
-                _ => sys::system_dark(),
+                _ => Self::unified_dark(),
             }
         };
         let th = theme(dark);

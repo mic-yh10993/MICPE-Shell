@@ -634,11 +634,33 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
                        DESKTOPBARBAR_HEIGHT, TRUE);
         }
         NotifySetWorkArea();
-        InvalidateRect(_hwnd, NULL, TRUE);
-        if (g_Globals._hwndShellView)
-            InvalidateRect(g_Globals._hwndShellView, NULL, TRUE);
+        // v0.7.8 theme sync: the Progman class brush was created
+        // once at startup from the then-current desktop colour and
+        // never followed a theme switch; re-point it (the old
+        // brush is ours to delete). Then redraw every surface
+        // with its children — plain InvalidateRect left the
+        // desktop list view, the bar's children and the start
+        // menu in the old shade.
+        {
+            HBRUSH newBk = CreateSolidBrush(DESKTOP_BKCOLOR());
+            HBRUSH oldBk = (HBRUSH)SetClassLongPtr(_hwnd, GCLP_HBRBACKGROUND, (LONG_PTR)newBk);
+            if (oldBk)
+                DeleteObject(oldBk);
+        }
+        RedrawWindow(_hwnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        if (g_Globals._hwndShellView) {
+            // let the shell view re-read its colours on the same
+            // channel the rest of the shell listens to
+            SendMessage(g_Globals._hwndShellView, WM_SETTINGCHANGE, 0,
+                        (LPARAM)TEXT("ImmersiveColorSet"));
+            RedrawWindow(g_Globals._hwndShellView, NULL, NULL,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
         if (_desktopBar)
-            InvalidateRect(_desktopBar, NULL, TRUE);
+            RedrawWindow(_desktopBar, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        HWND startMenu = FindWindow(TEXT("MicpeStartMenu"), NULL);
+        if (startMenu)
+            InvalidateRect(startMenu, NULL, TRUE);
         return 0;
     }
 
@@ -694,6 +716,14 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         break;
 
     case WM_SETTINGCHANGE:
+        // v0.7.8: a theme change announced as ImmersiveColorSet
+        // takes the same reload path as MICPE_ShellReloadConfig,
+        // so every surface follows whichever channel fired.
+        if (lparam && lstrcmpi((LPCTSTR)lparam, TEXT("ImmersiveColorSet")) == 0) {
+            UINT msg = MicpeReloadConfigMessage();
+            if (msg != 0)
+                PostMessage(_hwnd, msg, 0, 0);
+        }
         SendMessage(g_Globals._hwndShellView, nmsg, wparam, lparam);
         break;
 

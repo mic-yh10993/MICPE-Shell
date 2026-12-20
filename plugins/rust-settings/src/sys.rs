@@ -22,6 +22,28 @@ pub fn set_hkcu_dword(key: &str, name: &str, v: u32) -> bool {
     unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), REG_DWORD, &v as *const u32 as _, 4) == ERROR_SUCCESS }
 }
 
+/// The system computer name for display: GetComputerNameW (the
+/// name the builder baked in, MIC-PE), then the ComputerName
+/// registry value, then the COMPUTERNAME env var (in a PE the env
+/// var alone can be a stale MININT name or missing entirely).
+pub fn computer_name() -> String {
+    use windows_sys::Win32::System::SystemInformation::{ComputerNamePhysicalNetBIOS, GetComputerNameExW};
+    let mut buf = [0u16; 256];
+    let mut n = buf.len() as u32;
+    if unsafe { GetComputerNameExW(ComputerNamePhysicalNetBIOS, buf.as_mut_ptr(), &mut n) } != 0 && n > 0 {
+        let s = String::from_utf16_lossy(&buf[..n as usize]);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    if let Some(s) = string(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName", "ComputerName") {
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// Tells running programs the theme changed. In a thread: a hung window can hold the broadcast for seconds.
 pub fn announce_theme() {
     std::thread::spawn(|| {

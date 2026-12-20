@@ -43,6 +43,7 @@
 
 #include "../jconfig/jcfg.h"
 #include "../micpe/micpe_components.h"
+#include "../micpe/win11startmenu.h" // v0.7.8: unified search entry
 
 #define SHELLPATH_CONTROL_PANEL     TEXT("::{21EC2020-3AEA-1069-A2DD-08002B30309D}")
 #define SHELLPATH_PRINTERS          TEXT("::{2227A280-3AEA-1069-A2DE-08002B30309D}")
@@ -1962,8 +1963,12 @@ int StartMenuHandler::Command(int id, int code)
         break;
 
     case IDC_SEARCH:
+        // v0.7.8: one search surface - the Win11 start menu search
+        // (MicpeOpenWin11Search). The standalone panels search
+        // (--search) is retired; --quick stays.
         CloseStartMenu(id);
-        MicpeLaunchPanels(_hwnd, TEXT("--search"));
+        if (!MicpeOpenWin11Search(g_Globals._hwndDesktopBar))
+            MicpeToggleWin11StartMenu(g_Globals._hwndDesktopBar);
         break;
 
     case IDC_START_HELP:
