@@ -1235,6 +1235,150 @@ fn known_name_for_parsing(path: &str, low: &str) -> Option<&'static str> {
     })
 }
 
+/// Parse a .lnk (MS-SHLLINK) without COM: returns (icon location
+/// + index, target path). COM-free on purpose - this runs on icon
+/// worker threads in a slim PE where the shell COM machinery is
+/// exactly what we avoid. Only the fields the icon chain needs:
+/// the header IconIndex, LinkInfo LocalBasePath/CommonPathSuffix,
+/// and the StringData ICON_LOCATION / RELATIVE_PATH entries.
+fn lnk_parse(path: &str) -> Option<(Option<(String, i32)>, Option<String>)> {
+    let data = std::fs::read(path).ok()?;
+    if data.len() < 76 || u32::from_le_bytes(data[0..4].try_into().ok()?) != 0x4C {
+        return None;
+    }
+    let flags = u32::from_le_bytes(data[20..24].try_into().ok()?);
+    let icon_index = i32::from_le_bytes(data[56..60].try_into().ok()?);
+    let unicode = flags & 0x80 != 0;
+    let mut off = 76usize;
+    if flags & 0x1 != 0 {
+        let id_size = u16::from_le_bytes(data.get(off..off + 2)?.try_into().ok()?) as usize;
+        off += 2 + id_size;
+    }
+    let mut target: Option<String> = None;
+    if flags & 0x2 != 0 {
+        let li = off;
+        let li_size = u32::from_le_bytes(data.get(li..li + 4)?.try_into().ok()?) as usize;
+        let li_hdr = u32::from_le_bytes(data.get(li + 4..li + 8)?.try_into().ok()?) as usize;
+        let ansi_at = |rel: usize| -> Option<String> {
+            if rel == 0 {
+                return None;
+            }
+            let start = li + rel;
+            let end = data[start..].iter().position(|&b| b == 0)? + start;
+            Some(data[start..end].iter().map(|&b| b as char).collect())
+        };
+        let wide_at = |rel: usize| -> Option<String> {
+            if rel == 0 {
+                return None;
+            }
+            let start = li + rel;
+            let mut units = Vec::new();
+            let mut i = start;
+            while i + 1 < data.len() {
+                let u = u16::from_le_bytes(data[i..i + 2].try_into().ok()?);
+                if u == 0 {
+                    break;
+                }
+                units.push(u);
+                i += 2;
+            }
+            Some(String::from_utf16_lossy(&units))
+        };
+        let (mut base, mut suffix) = (None, None);
+        if li_hdr >= 0x24 {
+            let bo = u32::from_le_bytes(data.get(li + 28..li + 32)?.try_into().ok()?) as usize;
+            let so = u32::from_le_bytes(data.get(li + 32..li + 36)?.try_into().ok()?) as usize;
+            base = wide_at(bo);
+            suffix = wide_at(so);
+        }
+        if base.is_none() {
+            let bo = u32::from_le_bytes(data.get(li + 16..li + 20)?.try_into().ok()?) as usize;
+            let so = u32::from_le_bytes(data.get(li + 24..li + 28)?.try_into().ok()?) as usize;
+            base = ansi_at(bo);
+            suffix = ansi_at(so);
+        }
+        if let Some(b) = base {
+            target = Some(match suffix {
+                Some(s) if !s.is_empty() && !b.to_lowercase().ends_with(&s.to_lowercase()) => {
+                    if b.ends_with('\\') { format!("{b}{s}") } else { format!("{b}\\{s}") }
+                }
+                _ => b,
+            });
+        }
+        off += li_size;
+    }
+    let mut read_string = |off: &mut usize| -> Option<String> {
+        let count = u16::from_le_bytes(data.get(*off..*off + 2)?.try_into().ok()?) as usize;
+        *off += 2;
+        if unicode {
+            let bytes = data.get(*off..*off + count * 2)?;
+            *off += count * 2;
+            let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            Some(String::from_utf16_lossy(&units))
+        } else {
+            let bytes = data.get(*off..*off + count)?;
+            *off += count;
+            Some(bytes.iter().map(|&b| b as char).collect())
+        }
+    };
+    let mut icon_loc: Option<(String, i32)> = None;
+    for (bit, is_icon) in [(0x4u32, false), (0x8, false), (0x10, false), (0x20, false), (0x40, true)] {
+        if flags & bit != 0 {
+            let s = read_string(&mut off)?;
+            if is_icon && !s.is_empty() {
+                icon_loc = Some((expand_env(&s), icon_index));
+            } else if bit == 0x8 && target.is_none() && !s.is_empty() {
+                // RELATIVE_PATH: resolve against the shortcut's folder
+                if let Some(dir) = std::path::Path::new(path).parent() {
+                    target = Some(dir.join(&s).to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    Some((icon_loc, target))
+}
+
+/// A shortcut's icon: its IconLocation resource first, else the
+/// target's icon (exe resource / target file icon). The registry
+/// route alone cannot do this - lnkfile's DefaultIcon is "%1",
+/// which the generic registry walk resolves to the placeholder.
+fn lnk_icon(path: &str, px: i32) -> (isize, IconSource, String) {
+    let Some((icon_loc, target)) = lnk_parse(path) else {
+        return (0, IconSource::None, "lnk parse failed".into());
+    };
+    if let Some((loc, idx)) = icon_loc {
+        let loc = if std::path::Path::new(&loc).is_absolute() {
+            loc
+        } else if let Some(dir) = std::path::Path::new(path).parent() {
+            dir.join(&loc).to_string_lossy().into_owned()
+        } else {
+            loc
+        };
+        let ic = resource_uncached(&loc, idx, px);
+        if ic != 0 && unsafe { usable(ic, px) } && !is_generic_icon(ic) {
+            return (ic, IconSource::System, format!("lnk icon location {loc},{idx}"));
+        }
+        if ic != 0 {
+            unsafe { DestroyIcon(ic as _) };
+        }
+    }
+    if let Some(t) = target {
+        let text = std::path::Path::new(&t).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if matches!(text.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
+            let ic = unsafe { app_icon(&t, px) };
+            if ic != 0 {
+                return (ic, IconSource::System, format!("lnk target resource {t}"));
+            }
+        } else if text != "lnk" && std::path::Path::new(&t).exists() {
+            let (ic, src, d) = file_uncached(&t, px);
+            if ic != 0 {
+                return (ic, src, format!("lnk target {d}"));
+            }
+        }
+    }
+    (0, IconSource::None, "lnk has no usable icon".into())
+}
+
 fn file_uncached(path: &str, px: i32) -> (isize, IconSource, String) {
     let low = path.to_lowercase();
     if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
@@ -1343,11 +1487,18 @@ fn file_uncached(path: &str, px: i32) -> (isize, IconSource, String) {
         }
         return builtin_known("folder", px);
     }
-    // Regular files (v0.7.8 order): registry DefaultIcon (generic,
+    // Regular files (v0.7.8 order): shortcuts resolve their own
+    // IconLocation/target first -> registry DefaultIcon (generic,
     // per extension, extracted through the direct route) -> the
     // file's own exe resource -> SHGetFileInfo (guarded, generic
     // placeholders rejected) -> direct kind artwork -> built-in
     // fallback.
+    if ext == "lnk" {
+        let (ic, src, d) = lnk_icon(path, px);
+        if ic != 0 {
+            return (ic, src, d);
+        }
+    }
     if !ext.is_empty() {
         let (ic, src, d) = registry_icon_for_ext(&ext, px, path);
         if ic != 0 {
