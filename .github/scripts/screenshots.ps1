@@ -2876,9 +2876,11 @@ public static class U32D {
   Start-Sleep -Seconds 1
   $stR = New-Object U32+RECT
   [U32]::GetWindowRect($stWin, [ref]$stR) | Out-Null
-  # About is nav row 7 (52px pitch from y=88 in the 940x620 window)
-  [U32]::ClickAt($stR.Left + [int](90 * $scale), $stR.Top + [int](452 * $scale))
+  # About is nav row 7: client y = NAV_TOP(14) + 40*7 + 20 = 314,
+  # plus the ~37px caption band -> window Top + 350.
+  [U32]::ClickAt($stR.Left + [int](90 * $scale), $stR.Top + [int](350 * $scale))
   Start-Sleep -Seconds 1
+  Assert (WaitLogMatch 'settings page=7' 6) 'v078: about page opened (log)'
   CaptureWindow $stWin 'about-v078.png'
   $aboutPx = NonBgPixels (Join-Path $shots 'about-v078.png') ([int](300 * $scale)) ([int](60 * $scale)) ([int](700 * $scale)) ([int](200 * $scale))
   Log "v078 about page pixels=$aboutPx"

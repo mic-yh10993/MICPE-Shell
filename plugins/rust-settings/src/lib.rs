@@ -1752,6 +1752,15 @@ unsafe fn goto(hwnd: HWND, i: usize) {
             (a.pick, a.armed) = (None, None);
             (a.page, a.scroll, a.hover) = (i, 0, None);
         });
+        // v0.7.8 CI evidence: page switches land in the open log
+        // so gates can prove the About page actually opened.
+        {
+            use std::io::Write;
+            let path = std::env::temp_dir().join("micpe-open.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "settings page={i}");
+            }
+        }
         match i {
             NET_PAGE => {
                 wifi::scan();
