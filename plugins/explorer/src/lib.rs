@@ -936,30 +936,31 @@ fn cached_item_path(s: &State, item: i32) -> (String, bool) {
             v.clear();
             if let Some(fv) = commands::folder_view2(s) {
                 unsafe {
-                    if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
-                        if let Ok(n) = items.GetCount() {
-                            for i in 0..n {
-                                let mut path = String::new();
-                                if let Ok(it) = items.GetItemAt(i) {
-                                    for sigdn in [windows::Win32::UI::Shell::SIGDN_FILESYSPATH, windows::Win32::UI::Shell::SIGDN_DESKTOPABSOLUTEPARSING] {
-                                        if let Ok(p) = it.GetDisplayName(sigdn) {
-                                            path = p.to_string().unwrap_or_default();
-                                            windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as *const _));
-                                            if !path.is_empty() {
-                                                break;
-                                            }
+                    // Paths are indexed by listview position, so
+                    // they must come from IFolderView::Item(i);
+                    // Items(SVGIO_ALLVIEW) order differs (run 287).
+                    use windows::core::Interface as _;
+                    if let Ok(fv1) = fv.cast::<windows::Win32::UI::Shell::IFolderView>() {
+                        for i in 0..count {
+                            let mut path = String::new();
+                            if let Ok(rel) = fv1.Item(i) {
+                                if let Some(folder) = s.pidl.as_ref() {
+                                    if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                                        path = abs.file_path();
+                                        if path.is_empty() {
+                                            path = abs.name(SIGDN_DESKTOPABSOLUTEPARSING);
                                         }
                                     }
                                 }
-                                let is_folder = if path.starts_with("::{") {
-                                    true
-                                } else if !path.is_empty() {
-                                    std::path::Path::new(&path).is_dir()
-                                } else {
-                                    false
-                                };
-                                v.push((path, is_folder));
                             }
+                            let is_folder = if path.starts_with("::{") {
+                                true
+                            } else if !path.is_empty() {
+                                std::path::Path::new(&path).is_dir()
+                            } else {
+                                false
+                            };
+                            v.push((path, is_folder));
                         }
                     }
                 }
@@ -1234,19 +1235,23 @@ fn open_pidl_depth(s: &mut State, p: Pidl, mode: OpenMode, depth: u32) {
 }
 
 /// Open listview item `item` (double-click / Enter / middle-click).
+/// The PIDL comes from IFolderView::Item, which is indexed by the
+/// listview position. IFolderView2::Items(SVGIO_ALLVIEW) is NOT
+/// in listview order (run 287: listview index 8 was micpe-v078.txt
+/// while Items[8] was the neighbouring file, so double-click
+/// opened the wrong file).
 pub fn open_item_index(s: &mut State, item: i32, mode: OpenMode) {
     use windows::core::Interface as _;
     if item < 0 {
         return;
     }
-    let Some(fv) = commands::folder_view2(s) else { return };
+    let Some(view) = s.view.as_ref() else { return };
     unsafe {
-        if let Ok(items) = fv.Items::<windows::Win32::UI::Shell::IShellItemArray>(windows::Win32::UI::Shell::SVGIO_ALLVIEW) {
-            if let Ok(it) = items.GetItemAt(item as u32) {
-                let mut abs: *mut ITEMIDLIST = null_mut();
-                if SHGetIDListFromObject(it.as_raw(), &mut abs) == 0 {
-                    if let Some(p) = Pidl::from_raw(abs) {
-                        open_pidl(s, p, mode);
+        if let Ok(fv) = view.cast::<windows::Win32::UI::Shell::IFolderView>() {
+            if let Ok(rel) = fv.Item(item) {
+                if let Some(folder) = s.pidl.as_ref() {
+                    if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                        open_pidl(s, abs, mode);
                         return;
                     }
                 }
