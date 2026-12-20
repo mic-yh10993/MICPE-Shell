@@ -2740,7 +2740,13 @@ public static class U32D {
   $tc = [U32B]::LvItemCenter($ewLv, $tidx)
   [U32]::ClickAt($tc[0], $tc[1]); Start-Sleep -Milliseconds 300
   [U32]::ClickAt($tc[0], $tc[1])
-  $np = WaitWindow 'notepad for txt' 15 { [U32]::FindTitleContains('micpe-v078', 0) }
+  try {
+    $np = WaitWindow 'notepad for txt' 15 { [U32]::FindTitleContains('micpe-v078', 0) }
+  } catch {
+    Log '--- open log tail (txt diagnostics) ---'
+    Get-Content $openLog -Tail 160 -ErrorAction SilentlyContinue | ForEach-Object { Log $_ }
+    throw
+  }
   Assert ($np -ne [IntPtr]::Zero) 'v078: txt opens in an editor window'
   Assert (WaitLogMatch 'open-file .*route=' 6) 'v078: association open route logged'
   $logNow = Get-Content $openLog -Raw
