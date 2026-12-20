@@ -486,10 +486,15 @@ try {
   function New-FixtureShortcut($lnkPath, $target) {
     if (-not (Test-Path $target)) { Log "fixture: target missing, skip $lnkPath -> $target"; return }
     New-Item -ItemType Directory -Force (Split-Path $lnkPath) | Out-Null
-    $fxSc = $fxWsh.CreateShortcut($lnkPath)
+    # WScript.Shell mangles non-ANSI shortcut names (run 264: Save
+    # failed on the Chinese name); save under an ASCII temp name in
+    # the same folder, then rename - the .lnk payload is ASCII.
+    $tmpLnk = Join-Path (Split-Path $lnkPath) ('micpe-fixture-' + [Guid]::NewGuid().ToString('N') + '.lnk')
+    $fxSc = $fxWsh.CreateShortcut($tmpLnk)
     $fxSc.TargetPath = $target
     $fxSc.WorkingDirectory = Split-Path $target
     $fxSc.Save()
+    Move-Item $tmpLnk $lnkPath -Force
     Log "fixture shortcut: $lnkPath -> $target"
   }
   $fxStart = [Environment]::GetFolderPath('StartMenu')
