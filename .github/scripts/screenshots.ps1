@@ -2650,10 +2650,28 @@ public static class U32D {
   Assert (WaitLogMatch 'window rect x=\d+ y=\d+ w=\d+ h=\d+' 6) 'v078: default rect logged'
   CaptureWindow $ew 'explorer-v078-window.png'
   $titleX = [int](($ewr.Left + $ewr.Right) / 2); $titleY = $ewr.Top + [int](18 * $scale)
+  # activate first: a caption press on an inactive window may be
+  # eaten by activation (MA_ACTIVATEANDEAT), which is not a drag
+  # failure; real users drag the active window.
+  [U32]::ClickAt($titleX, $titleY)
+  Start-Sleep -Milliseconds 500
+  Log "v078 foreground before drag: $([U32]::TitleOf([U32C]::GetForegroundWindow()))"
   [U32]::DragAt($titleX, $titleY, $titleX + 120, $titleY + 70)
   Start-Sleep -Milliseconds 600
   $ewr2 = New-Object U32+RECT
   [U32]::GetWindowRect($ew, [ref]$ewr2) | Out-Null
+  if ([Math]::Abs($ewr2.Left - $ewr.Left) -lt 60) {
+    Log 'v078 drag retry after re-activation'
+    [U32]::ClickAt($titleX, $titleY)
+    Start-Sleep -Milliseconds 500
+    [U32]::DragAt($titleX, $titleY, $titleX + 120, $titleY + 70)
+    Start-Sleep -Milliseconds 600
+    [U32]::GetWindowRect($ew, [ref]$ewr2) | Out-Null
+    if ([Math]::Abs($ewr2.Left - $ewr.Left) -lt 60 -and (Test-Path $openLog)) {
+      Log '--- open log tail (drag diagnostics) ---'
+      Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ }
+    }
+  }
   Assert ([Math]::Abs($ewr2.Left - $ewr.Left) -ge 60) 'v078: explorer window drags by title bar'
   [U32]::DragAt($ewr2.Right - 3, $ewr2.Bottom - 3, $ewr2.Right + 110, $ewr2.Bottom + 60)
   Start-Sleep -Milliseconds 600
