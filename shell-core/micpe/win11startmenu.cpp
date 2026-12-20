@@ -654,8 +654,19 @@ HICON LoadSettingsPrototypeIcon(int size)
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool /*large*/)
 {
     LPCTSTR knownName = KnownIconNameForEntry(entry);
-    // Settings is our own surface: built-in Fluent gear, always.
+    // Settings entries take the system Settings app icon when the
+    // system chain yields a usable one (v0.7.4/v0.7.5 rule,
+    // reaffirmed 2026-12-17: system first, built-in gear only as
+    // the fallback - in PE without SystemSettings the chain
+    // returns NULL and the built-in gear shows).
     if (knownName && _tcscmp(knownName, TEXT("settings")) == 0) {
+        if (!IconForceFallback()) {
+            HICON known = MicpeSystemKnownIcon(knownName, size);
+            if (known) {
+                SmLog(TEXT("icon startmenu:%s source=system"), knownName);
+                return known;
+            }
+        }
         SmLog(TEXT("icon startmenu:%s source=builtin-settings"), entry.name.c_str());
         return LoadSettingsPrototypeIcon(size);
     }
