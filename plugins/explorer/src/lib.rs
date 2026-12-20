@@ -356,6 +356,7 @@ pub struct State {
     pub drag_ht: i32,
     pub drag_start: POINT,
     pub drag_rect: RECT,
+    pub drag_dbl: bool,
     // view settings
     pub view_mode: i32,
     pub view_icon_size: i32,
@@ -589,6 +590,7 @@ pub fn run() {
             drag_ht: 0,
             drag_start: POINT::default(),
             drag_rect: RECT::default(),
+            drag_dbl: false,
             view_mode: 4, // FVM_DETAILS
             view_icon_size: 48,
             sort_field: 0,
@@ -687,7 +689,7 @@ pub fn run() {
         let mut loop_n = 0;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             loop_n += 1;
-            if loop_n <= 400 {
+            if loop_n <= 60 {
                 log(&format!("loop[{loop_n}] msg=0x{:04X} hwnd={:p}", msg.message, msg.hwnd));
             }
             if !pretranslate(s, &msg) {
@@ -1713,13 +1715,18 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
 }
 
 /// Begin a manual caption drag / edge resize from a
-/// WM_NCLBUTTONDOWN hit-test code. Returns true when the drag
-/// was taken over (the caller then skips DefWindowProc, whose
-/// modal move loop synthetic input and slim PE shells cannot
-/// rely on - run 278/279 evidence: NCLBUTTONDOWN returned
-/// without moving). Maximised windows keep the system path
-/// (drag-to-restore is DefWindowProc's job).
-fn drag_begin(s: &mut State, ht: i32, lp: LPARAM) -> bool {
+/// WM_NCLBUTTONDOWN (or WM_NCLBUTTONDBLCLK) hit-test code.
+/// Returns true when the drag was taken over (the caller then
+/// skips DefWindowProc, whose modal move loop synthetic input
+/// and slim PE shells cannot rely on - run 278/279 evidence:
+/// NCLBUTTONDOWN returned without moving). A double-click
+/// down starts a drag too (run 281: activate-click + drag
+/// landed inside the double-click interval, so the drag down
+/// arrived as DBLCLK and fell through); if it ends without
+/// movement, drag_end turns it into the maximise toggle.
+/// Maximised windows keep the system path (drag-to-restore
+/// is DefWindowProc's job).
+fn drag_begin(s: &mut State, ht: i32, lp: LPARAM, dbl: bool) -> bool {
     const HTCAPTION: i32 = 2;
     if ht != HTCAPTION && !(10..=17).contains(&ht) {
         return false;
@@ -1733,11 +1740,39 @@ fn drag_begin(s: &mut State, ht: i32, lp: LPARAM) -> bool {
             return false;
         }
         s.drag_ht = ht;
+        s.drag_dbl = dbl;
         s.drag_start = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
         s.drag_rect = rc;
         SetCapture(s.hwnd);
-        log(&format!("drag begin ht={ht} at {},{} rect={},{},{},{}", s.drag_start.x, s.drag_start.y, rc.left, rc.top, rc.right, rc.bottom));
+        log(&format!("drag begin ht={ht} dbl={dbl} at {},{} rect={},{},{},{}", s.drag_start.x, s.drag_start.y, rc.left, rc.top, rc.right, rc.bottom));
         true
+    }
+}
+
+/// End a manual drag. A caption double-click that never moved
+/// the window is a maximise toggle, matching the system
+/// caption behaviour the manual drag replaced.
+fn drag_end(s: &mut State) {
+    unsafe {
+        let ht = s.drag_ht;
+        let dbl = s.drag_dbl;
+        s.drag_ht = 0;
+        s.drag_dbl = false;
+        ReleaseCapture();
+        if dbl && ht == 2 {
+            let mut rc: RECT = std::mem::zeroed();
+            GetWindowRect(s.hwnd, &mut rc);
+            let moved = (rc.left - s.drag_rect.left).abs() + (rc.top - s.drag_rect.top).abs();
+            if moved < 4 {
+                if IsZoomed(s.hwnd) != 0 {
+                    ShowWindow(s.hwnd, SW_RESTORE);
+                } else {
+                    ShowWindow(s.hwnd, SW_MAXIMIZE);
+                }
+                log("drag dblclick: maximise toggle");
+            }
+        }
+        s.invalidate();
     }
 }
 
@@ -1796,9 +1831,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
             log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
-        }
-        if (0x0080..=0x00B0).contains(&msg) {
-            log(&format!("nc entry msg=0x{msg:04X} wp={wp} lp=0x{:X}", lp as u32));
         }
         if msg == WM_SYSCOMMAND {
             // Handle before the state check: taskbar minimize/restore
@@ -1960,9 +1992,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             log("LBUTTONUP pre-match handler");
             if s.drag_ht != 0 {
                 log(&format!("drag end ht={} (client up)", s.drag_ht));
-                s.drag_ht = 0;
-                ReleaseCapture();
-                s.invalidate();
+                drag_end(s);
                 return 0;
             }
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
@@ -2071,9 +2101,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 s.invalidate();
                 0
             }
-            WM_NCLBUTTONDOWN | WM_MOUSEACTIVATE => {
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_MOUSEACTIVATE => {
                 log(&format!("nc/mouseactivate msg=0x{msg:04X} wp={wp} lp=0x{:X}", lp as u32));
-                if msg == WM_NCLBUTTONDOWN && drag_begin(s, wp as i32, lp) {
+                if msg != WM_MOUSEACTIVATE && drag_begin(s, wp as i32, lp, msg == WM_NCLBUTTONDBLCLK) {
                     return 0;
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
@@ -2081,9 +2111,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_NCLBUTTONUP | WM_CAPTURECHANGED => {
                 if s.drag_ht != 0 {
                     log(&format!("drag end ht={} msg=0x{msg:04X}", s.drag_ht));
-                    s.drag_ht = 0;
-                    if msg == WM_NCLBUTTONUP {
-                        ReleaseCapture();
+                    if msg == WM_CAPTURECHANGED {
+                        s.drag_ht = 0;
+                        s.drag_dbl = false;
+                    } else {
+                        drag_end(s);
                     }
                     return 0;
                 }
