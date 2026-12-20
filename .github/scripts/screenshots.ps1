@@ -2673,7 +2673,10 @@ public static class U32D {
     }
   }
   Assert ([Math]::Abs($ewr2.Left - $ewr.Left) -ge 60) 'v078: explorer window drags by title bar'
-  [U32]::DragAt($ewr2.Right - 3, $ewr2.Bottom - 3, $ewr2.Right + 110, $ewr2.Bottom + 60)
+  # resize from the top-left corner: after the +120/+70 move the
+  # bottom-right corner sits off-screen (1024-wide runner) and
+  # under the taskbar band, so it cannot be grabbed.
+  [U32]::DragAt($ewr2.Left + 3, $ewr2.Top + 3, $ewr2.Left - 70, $ewr2.Top - 40)
   Start-Sleep -Milliseconds 600
   $ewr3 = New-Object U32+RECT
   [U32]::GetWindowRect($ew, [ref]$ewr3) | Out-Null
