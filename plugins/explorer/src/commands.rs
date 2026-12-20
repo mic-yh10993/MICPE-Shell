@@ -197,7 +197,7 @@ pub fn display_name(folder: &IShellFolder, child: *const WITEMIDLIST) -> String 
 pub fn parsing_name(folder: &IShellFolder, child: *const WITEMIDLIST) -> String {
     unsafe {
         let mut sr: windows::Win32::UI::Shell::Common::STRRET = std::mem::zeroed();
-        let flags = windows::Win32::UI::Shell::SHGDN_FORPARSING | windows::Win32::UI::Shell::SHGDN_INFOLDER;
+        let flags = windows::Win32::UI::Shell::SHGDNF(windows::Win32::UI::Shell::SHGDN_FORPARSING.0 | windows::Win32::UI::Shell::SHGDN_INFOLDER.0);
         if folder.GetDisplayNameOf(child, flags, &mut sr).is_err() {
             return String::new();
         }
