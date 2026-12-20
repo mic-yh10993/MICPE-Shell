@@ -26,6 +26,7 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern IntPtr SendMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   public struct RECT { public int Left, Top, Right, Bottom; }
   public static int[] WindowSize(IntPtr h) { RECT r; GetWindowRect(h, out r); return new int[] { Math.Max(1, r.Right - r.Left), Math.Max(1, r.Bottom - r.Top) }; }
   public static uint PidOf(IntPtr h) { uint pid; GetWindowThreadProcessId(h, out pid); return pid; }
@@ -1640,7 +1641,7 @@ public static class U32C {
   $qPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('micpe-search-target')
   [U32]::SendMessage($smSearchEdit, 0x000C, [IntPtr]::Zero, $qPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($qPtr)
-  $seId = [U32D]::GetDlgCtrlID($smSearchEdit)
+  $seId = [U32]::GetDlgCtrlID($smSearchEdit)
   [U32]::PostMessage($smSearch, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($seId -band 0xFFFF)), $smSearchEdit) | Out-Null
   Assert (WaitLogMatch 'filesearch done q=micpe-search-target files=[1-9]' 30) 'file search surfaces the target file (log)'
   Start-Sleep -Milliseconds 600
@@ -1662,7 +1663,7 @@ public static class U32C {
   $qPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('sz')
   [U32]::SendMessage($smSearchEdit, 0x000C, [IntPtr]::Zero, $qPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($qPtr)
-  $seId = [U32D]::GetDlgCtrlID($smSearchEdit)
+  $seId = [U32]::GetDlgCtrlID($smSearchEdit)
   [U32]::PostMessage($smSearch, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($seId -band 0xFFFF)), $smSearchEdit) | Out-Null
   Assert (WaitLogMatch 'search q=sz apps=[1-9]' 10) 'pinyin-initial search finds apps (sz)'
   Start-Sleep -Milliseconds 600
