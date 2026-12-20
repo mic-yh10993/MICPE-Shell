@@ -1284,18 +1284,22 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     TCHAR detail[256] = TEXT("no-usable-system-icon");
     if (name && (_tcsicmp(name, TEXT("explorer")) == 0 ||
                  _tcsicmp(name, TEXT("settings")) == 0)) {
-        // v0.7.8 route order: the direct imageres table first,
-        // then explorer takes the genuine explorer.exe app icon;
-        // settings takes the Settings CLSID registry route, then
-        // the shell namespace icon (guarded), then the genuine
-        // SystemSettings.exe app icon, then the stock gear.
-        if (MicpeKnownFromDirect(name, size, TRUE, &icon,
-                                 NULL, 0, NULL, detail, 256)) {
-            source = TEXT("system");
-        } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
+        // Route order (v0.7.5 app-icon rule, v0.7.8 direct
+        // reads): explorer takes the genuine explorer.exe app
+        // icon first (the imageres -109 artwork is This PC, not
+        // File Explorer); settings takes the Settings CLSID
+        // registry route, then the shell namespace icon
+        // (guarded), then the genuine SystemSettings.exe app
+        // icon, then the stock gear. The direct imageres table
+        // is the last system resort for both.
+        if (_tcsicmp(name, TEXT("explorer")) == 0) {
             if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
-                                         NULL, 0, NULL, detail, 256))
+                                         NULL, 0, NULL, detail, 256)) {
                 source = TEXT("system");
+            } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                            NULL, 0, NULL, detail, 256)) {
+                source = TEXT("system");
+            }
         } else if (MicpeKnownFromRegistry(name, exePath, size, TRUE, &icon,
                                           NULL, 0, NULL, detail, 256)) {
             source = TEXT("registry");
@@ -1310,8 +1314,12 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                 source = TEXT("system");
             } else {
                 icon = MicpeKnownFromStock(name, size, detail, 256);
-                if (icon)
+                if (icon) {
                     source = TEXT("system");
+                } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                                NULL, 0, NULL, detail, 256)) {
+                    source = TEXT("system");
+                }
             }
         }
     } else {

@@ -1906,7 +1906,7 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
             // fallback when no genuine explorer.exe exists.
             "explorer" => or(
                 match native_app_exe(win_dir("explorer.exe")) {
-                    Some(app) => sys(app_icon(&app, px), "explorer.exe app icon"),
+                    Some(app) => sys(app_icon(&app, px), "app:explorer.exe,0"),
                     None => (0, IconSource::None, String::new()),
                 },
                 sys(
@@ -1921,28 +1921,31 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                     sys(stock(SIID_DRIVEFIXED as u32, px), "stock drive"),
                 ),
             ),
-            // Settings takes the imageres gear by direct read, then
-            // the Settings CLSID registration, then the genuine
-            // SystemSettings.exe app icon, then the stock gear.
+            // Settings takes the Settings CLSID registration, then
+            // the genuine SystemSettings.exe app icon, then the
+            // stock gear, then the imageres gear by direct read
+            // (the v0.7.5 app-icon rule; the direct gear is the
+            // same artwork as the stock one, kept as a late
+            // system resort for images without the registration).
             "settings" => or(
-                sys(
-                    first(
-                        dll(&imageres, -67, px),
-                        first(dll(&imageres, -68, px), dll(&imageres, -69, px)),
-                    ),
-                    "direct imageres -67/-68/-69 gear",
+                reg(
+                    clsid_icon("{60632754-C523-4B62-B45C-4172DA012619}", None, px),
+                    "CLSID {60632754-C523-4B62-B45C-4172DA012619} Settings DefaultIcon",
                 ),
                 or(
-                    reg(
-                        clsid_icon("{60632754-C523-4B62-B45C-4172DA012619}", None, px),
-                        "CLSID Settings DefaultIcon",
-                    ),
+                    match native_app_exe(win_dir("ImmersiveControlPanel\\SystemSettings.exe")) {
+                        Some(app) => sys(app_icon(&app, px), "app:SystemSettings.exe,0"),
+                        None => (0, IconSource::None, String::new()),
+                    },
                     or(
-                        match native_app_exe(win_dir("ImmersiveControlPanel\\SystemSettings.exe")) {
-                            Some(app) => sys(app_icon(&app, px), "SystemSettings.exe app icon"),
-                            None => (0, IconSource::None, String::new()),
-                        },
-                        sys(stock(SIID_SETTINGS as u32, px), "stock settings"),
+                        sys(stock(SIID_SETTINGS as u32, px), "stock:SIID_SETTINGS"),
+                        sys(
+                            first(
+                                dll(&imageres, -67, px),
+                                first(dll(&imageres, -68, px), dll(&imageres, -69, px)),
+                            ),
+                            "direct imageres -67/-68/-69 gear",
+                        ),
                     ),
                 ),
             ),
