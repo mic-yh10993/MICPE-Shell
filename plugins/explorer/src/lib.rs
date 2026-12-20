@@ -1005,6 +1005,34 @@ fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
 /// ready, else the placeholder from the one outstanding
 /// request_file_icon call (deduped here so paint never spawns a
 /// worker per frame).
+/// Fallback accounting (CI evidence, restored for the async icon
+/// path): items whose resolved icon came from the built-in set
+/// are counted once per path+size, and the running total is
+/// logged whenever it changes - the same `icon-fallback items=N
+/// forced=...` line the synchronous painter emitted.
+fn note_fallback_icon(path: &str, px: i32) {
+    use winrust_common::shell_icon::IconSource;
+    thread_local! {
+        static FALLBACK_PATHS: std::cell::RefCell<std::collections::HashSet<(String, i32)>> =
+            std::cell::RefCell::new(std::collections::HashSet::new());
+    }
+    let Some(src) = winrust_common::shell_icon::file_source_cached(path, px) else {
+        return;
+    };
+    if !matches!(src, IconSource::Builtin | IconSource::Glyph) {
+        return;
+    }
+    FALLBACK_PATHS.with_borrow_mut(|set| {
+        if set.insert((path.to_lowercase(), px)) {
+            log(&format!(
+                "icon-fallback items={} forced={}",
+                set.len(),
+                winrust_common::shell_icon::icon_force_fallback()
+            ));
+        }
+    });
+}
+
 fn async_icon(s: &State, path: &str, px: i32) -> isize {
     let key = (path.to_lowercase(), px);
     if let Some(slot) = ICON_SLOTS.with_borrow(|c| c.get(&key).copied()) {
@@ -1017,6 +1045,7 @@ fn async_icon(s: &State, path: &str, px: i32) -> isize {
     ICON_SLOTS.with_borrow_mut(|c| {
         c.insert(key, IconSlot::Pending(ph));
     });
+    note_fallback_icon(path, px);
     log(&format!("icon-request path='{path}' px={px} placeholder={ph}"));
     ph
 }
@@ -1059,6 +1088,7 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
             ICON_SLOTS.with_borrow_mut(|c| {
                 c.insert((path.clone(), px), IconSlot::Ready(v));
             });
+            note_fallback_icon(&path, px);
             changed.push(path);
         }
     }

@@ -924,7 +924,7 @@ pub unsafe fn window_icon(hwnd: isize, px: i32) -> isize {
 /// (MICPE_ICON_FORCE_FALLBACK=1). v0.7.1 applied it to file icons;
 /// v0.7.3 extends it to `known()` so both routes can be evidenced on
 /// every surface.
-fn icon_force_fallback() -> bool {
+pub fn icon_force_fallback() -> bool {
     static FORCE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FORCE.get_or_init(|| std::env::var_os("MICPE_ICON_FORCE_FALLBACK").is_some_and(|v| v != "0"))
 }
@@ -1540,6 +1540,14 @@ pub unsafe fn file(path: &str, px: i32) -> isize {
 /// Where `file(path, px)`'s icon came from (resolves it if needed).
 pub fn file_source(path: &str, px: i32) -> IconSource {
     unsafe { file_with_source(path, px).1 }
+}
+
+/// The cached source of `file(path, px)` without resolving it:
+/// None while the icon is still unresolved. UI threads use this
+/// for fallback accounting without ever blocking on extraction.
+pub fn file_source_cached(path: &str, px: i32) -> Option<IconSource> {
+    let key = format!("file:{}:{px}", path.to_lowercase());
+    lock(sources()).get(&key).copied()
 }
 
 /// The synchronous fast-path placeholder for `request_file_icon`:
