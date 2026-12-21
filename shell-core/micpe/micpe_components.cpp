@@ -1324,7 +1324,10 @@ static HICON MicpeStockGearViaImageList(int size)
     }
     DWORD *px = (DWORD *)bits;
     int ink = 0;
+    int blackInk = 0, whiteInk = 0;
     for (int i = 0; i < count; ++i) {
+        if ((black[i] & 0x00FFFFFF) != 0) ++blackInk;
+        if ((white[i] & 0x00FFFFFF) != 0x00FFFFFF) ++whiteInk;
         DWORD bpx = black[i], wpx = white[i];
         int bB = (int)(bpx & 0xFF), bG = (int)((bpx >> 8) & 0xFF), bR = (int)((bpx >> 16) & 0xFF);
         int wB = (int)(wpx & 0xFF), wG = (int)((wpx >> 8) & 0xFF), wR = (int)((wpx >> 16) & 0xFF);
@@ -1333,6 +1336,12 @@ static HICON MicpeStockGearViaImageList(int size)
         if (a > 255) a = 255;
         if (a >= 200) ++ink;
         px[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
+    }
+    {
+        TCHAR gmsg[160];
+        StringCchPrintf(gmsg, 160, TEXT("icon stock-gear size=%d sysidx=%d blackInk=%d whiteInk=%d ink=%d"),
+                        size, sii.iIcon, blackInk, whiteInk, ink);
+        MicpeSeedLog(gmsg);
     }
     if (ink < 3) {
         DeleteObject(dib);
