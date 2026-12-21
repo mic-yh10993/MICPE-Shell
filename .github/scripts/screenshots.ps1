@@ -686,8 +686,11 @@ public static class MicpeIcon {
   // at 24 directly picks a different frame/scaling than the
   // core's 32->24 copy and caps the identity ratio near 0.5.
   public static byte[] ExtractScaledPixels(string file, int index, int size) {
+    return ExtractScaledPixelsFrom(file, index, 32, size);
+  }
+  public static byte[] ExtractScaledPixelsFrom(string file, int index, int fromSize, int size) {
     var icons = new IntPtr[1]; var ids = new uint[1];
-    uint n = PrivateExtractIconsW(file, index, 32, 32, icons, ids, 1, 0);
+    uint n = PrivateExtractIconsW(file, index, fromSize, fromSize, icons, ids, 1, 0);
     if (n == 0 || icons[0] == IntPtr.Zero) return null;
     try {
       IntPtr copy = CopyImage(icons[0], 1, size, size, 0);
@@ -2383,15 +2386,14 @@ public static class U32D {
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
-  # diagnostic scan: find the resource whose 32px artwork,
-  # CopyImage-scaled to 24, matches the rendered taskbar gear
-  # (the stock gear's resource on this build). -177 turned
-  # out to be a magnifying glass (run 50807505621 reference
-  # PNG), so scan imageres and shell32 wider, with the
-  # scaled reference the core's stock path produces.
-  function Scan-IconId($bmp, $x, $y, $size, $dllPath, $id) {
-    $ref = [MicpeIcon]::ExtractScaledPixels($dllPath, $id, $size)
-    if ($null -eq $ref) { return 0 }
+  # diagnostic: the stock gear resource is imageres -121
+  # (SHGetStockIconInfo location, run 50813751192). Compare
+  # the rendered taskbar gear against -121 rendered through
+  # each plausible path (the core takes the image-list 32px
+  # icon and CopyImage-scales it to 24; frame choice and
+  # scaling path decide the pixel match).
+  function Compare-RefPixels($bmp, $x, $y, $size, $ref, $tol) {
+    if ($null -eq $ref) { return @{ ratio = 0; compared = 0 } }
     $counts = @{}
     $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
     $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
@@ -2404,8 +2406,8 @@ public static class U32D {
     $bgKey = 0; $bgBest = -1
     foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
     $bgR = ($bgKey -shr 16) -band 255; $bgG = ($bgKey -shr 8) -band 255; $bgB = $bgKey -band 255
-    $best = 0
-    foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1')) {
+    $best = 0; $bestCompared = 0
+    foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
       $offParts = $offStr.Split(',')
       $offX = [int]$offParts[0]; $offY = [int]$offParts[1]
       $compared = 0; $matched = 0
@@ -2419,56 +2421,27 @@ public static class U32D {
         $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
         $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
         $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
-        if ([Math]::Abs($c.R - $er) -le 16 -and [Math]::Abs($c.G - $eg) -le 16 -and [Math]::Abs($c.B - $eb) -le 16) { $matched++ }
+        if ([Math]::Abs($c.R - $er) -le $tol -and [Math]::Abs($c.G - $eg) -le $tol -and [Math]::Abs($c.B - $eb) -le $tol) { $matched++ }
         $compared++
       } }
-      if ($compared -ge 60) {
+      if ($compared -gt 0) {
         $ratio = $matched / $compared
-        if ($ratio -gt $best) { $best = $ratio }
+        if ($ratio -gt $best) { $best = $ratio; $bestCompared = $compared }
       }
     }
-    return $best
+    return @{ ratio = $best; compared = $bestCompared }
   }
-  $shell32Path = Join-Path $env:SystemRoot 'System32\shell32.dll'
-  # diagnostic: stock handle after image-list initialization
-  $initH = [MicpeIcon]::StockIconCopyInit(106, 32)
-  Log "v0710 diag StockIconCopyInit handle=$initH"
-  if ($initH -ne [IntPtr]::Zero) {
-    $initIc = [System.Drawing.Icon]::FromHandle($initH)
-    $initBm = $initIc.ToBitmap()
-    $initMaxA = 0; $initNz = 0
-    for ($j = 0; $j -lt $initBm.Height; $j++) { for ($i = 0; $i -lt $initBm.Width; $i++) {
-      $dc = $initBm.GetPixel($i, $j)
-      if ($dc.A -gt $initMaxA) { $initMaxA = $dc.A }
-      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $initNz++ }
-    } }
-    Log "v0710 diag init ToBitmap $($initBm.Width)x$($initBm.Height) format=$($initBm.PixelFormat) maxA=$initMaxA nonzero=$initNz"
-    $initBm.Save((Join-Path $shots 'ref-stock-init-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-    $initBm.Dispose(); $initIc.Dispose()
-    [MicpeIcon]::DestroyIconPub($initH)
-  }
-  Log "v0710 diag stock location: $([MicpeIcon]::StockIconLocation(106))"
-  # diagnostic: stock gear via system image list
-  $ilPx = [MicpeIcon]::StockPixelsViaImageList(106, 32)
-  if ($null -eq $ilPx) { Log 'v0710 diag StockPixelsViaImageList null' } else {
-    $ilMaxA = 0; $ilNz = 0
-    for ($i = 3; $i -lt $ilPx.Length; $i += 4) { if ($ilPx[$i] -gt $ilMaxA) { $ilMaxA = $ilPx[$i] } }
-    for ($i = 0; $i -lt $ilPx.Length; $i++) { if ($ilPx[$i] -gt 0) { $ilNz++ } }
-    Log "v0710 diag StockPixelsViaImageList len=$($ilPx.Length) maxA=$ilMaxA nonzeroBytes=$ilNz"
-    Save-RefPng $ilPx 32 'ref-stock-imagelist-32.png'
-  }
-  foreach ($scanDll in @(@($imageresPath, 'imageres'), @($shell32Path, 'shell32'))) {
-    $scanTop = @()
-    for ($scanId = -1201; $scanId -ge -4000; $scanId--) {
-      $scanR = Scan-IconId $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanDll[0] $scanId
-      if ($scanR -gt 0.3) { $scanTop += @{ id = $scanId; ratio = $scanR } }
+  $diagVariants = @(
+    @('direct24', [MicpeIcon]::ExtractPixels($imageresPath, -121, 24)),
+    @('scaled32', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 32, 24)),
+    @('scaled48', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 48, 24)),
+    @('scaled256', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 256, 24))
+  )
+  foreach ($v in $diagVariants) {
+    foreach ($tol in @(8, 16, 32)) {
+      $vr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $v[1] $tol
+      Log "v0710 diag -121 $($v[0]) tol=$tol ratio=$([Math]::Round($vr.ratio, 3)) compared=$($vr.compared)"
     }
-    $scanTop = @($scanTop | Sort-Object { $_.ratio } -Descending | Select-Object -First 5)
-    foreach ($t in $scanTop) {
-      Log "v0710 diag scan $($scanDll[1]) id=$($t.id) ratio=$([Math]::Round($t.ratio, 3))"
-      Save-RefPng ([MicpeIcon]::ExtractPixels($scanDll[0], $t.id, 32)) 32 "ref-scan-$($scanDll[1])-$([Math]::Abs($t.id))-32.png"
-    }
-    if ($scanTop.Count -eq 0) { Log "v0710 diag scan $($scanDll[1]) no candidate above 0.3" }
   }
   Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -177 'taskbar Settings button' 8 'imageres-scaled'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
