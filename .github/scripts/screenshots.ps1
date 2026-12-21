@@ -637,6 +637,35 @@ public static class MicpeIcon {
     SHGetFileInfoW("C:\\Windows\\explorer.exe", 0, ref fi, (uint)Marshal.SizeOf(fi), 0x4000u | 0x0u); // SHGFI_SYSICONINDEX | LARGEICON
     return StockIconCopy(siid, size);
   }
+  [ComImport, Guid("46EB5926-582E-4017-9FDF-E8998DAA0950"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IImageList {
+    void _Add(); void _ReplaceIcon(); void _SetOverlayImage(); void _Replace();
+    void _AddMasked(); void _Draw(); void _Remove();
+    int GetIcon(int i, uint flags, out IntPtr picon);
+  }
+  [DllImport("shell32.dll")]
+  static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+  // Stock icon via the system image list (SHGSI_SYSICONINDEX
+  // + IImageList::GetIcon), CopyImage-scaled to size and
+  // DrawIconEx-rendered. Diagnostic counterpart to the
+  // SHGSI_ICON handle, which renders blank in this process.
+  public static byte[] StockPixelsViaImageList(int siid, int size) {
+    var info = new SHSTOCKICONINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    uint flags = 0x4000u | (size > 16 ? 0u : 1u); // SHGSI_SYSICONINDEX | LARGE/SMALL
+    if (SHGetStockIconInfo(siid, flags, ref info) < 0) return null;
+    var iid = new Guid("46EB5926-582E-4017-9FDF-E8998DAA0950");
+    IImageList list;
+    if (SHGetImageList(size > 16 ? 0 : 1, ref iid, out list) < 0 || list == null) return null;
+    IntPtr hIcon;
+    if (list.GetIcon(info.iSysImageIndex, 1, out hIcon) < 0 || hIcon == IntPtr.Zero) return null;
+    try {
+      IntPtr copy = CopyImage(hIcon, 1, size, size, 0);
+      if (copy == IntPtr.Zero) return null;
+      try { return RenderDrawPixels(copy, size); }
+      finally { DestroyIcon(copy); }
+    } finally { DestroyIcon(hIcon); }
+  }
   // BGRA pixels of (file, index) extracted at 32px and
   // CopyImage-scaled to size, mirroring the core's stock path
   // (SHGetStockIconInfo LARGEICON 32px -> CopyImage to the
@@ -2407,9 +2436,18 @@ public static class U32D {
     $initBm.Dispose(); $initIc.Dispose()
     [MicpeIcon]::DestroyIconPub($initH)
   }
+  # diagnostic: stock gear via system image list
+  $ilPx = [MicpeIcon]::StockPixelsViaImageList(106, 32)
+  if ($null -eq $ilPx) { Log 'v0710 diag StockPixelsViaImageList null' } else {
+    $ilMaxA = 0; $ilNz = 0
+    for ($i = 3; $i -lt $ilPx.Length; $i += 4) { if ($ilPx[$i] -gt $ilMaxA) { $ilMaxA = $ilPx[$i] } }
+    for ($i = 0; $i -lt $ilPx.Length; $i++) { if ($ilPx[$i] -gt 0) { $ilNz++ } }
+    Log "v0710 diag StockPixelsViaImageList len=$($ilPx.Length) maxA=$ilMaxA nonzeroBytes=$ilNz"
+    Save-RefPng $ilPx 32 'ref-stock-imagelist-32.png'
+  }
   foreach ($scanDll in @(@($imageresPath, 'imageres'), @($shell32Path, 'shell32'))) {
     $scanTop = @()
-    for ($scanId = -1; $scanId -ge -1200; $scanId--) {
+    for ($scanId = -1201; $scanId -ge -4000; $scanId--) {
       $scanR = Scan-IconId $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanDll[0] $scanId
       if ($scanR -gt 0.3) { $scanTop += @{ id = $scanId; ratio = $scanR } }
     }
