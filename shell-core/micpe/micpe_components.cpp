@@ -326,6 +326,13 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     if (need < 3)
         need = 3;
     (void)px;
+    {
+        TCHAR umsg[160];
+        StringCchPrintf(umsg, 160, TEXT("icon usable w=%d h=%d anyAlpha=%d opaque=%d ink=%d verdict=%d"),
+                        w, h, anyAlpha ? 1 : 0, opaque, ink,
+                        (opaque >= need && ink >= 3) ? 1 : 0);
+        MicpeSeedLog(umsg);
+    }
     return opaque >= need && ink >= 3;
 }
 
