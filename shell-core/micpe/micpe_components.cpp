@@ -293,8 +293,14 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     int total = w * h;
     int changed = 0;
     int ink = 0;
+    DWORD firstChanged = 0;
+    bool varied = false;
     for (int i = 0; i < total; ++i) {
         if ((pixels[i] & 0x00FFFFFF) != 0x00FF00FF) {
+            if (changed == 0)
+                firstChanged = pixels[i] & 0x00FFFFFF;
+            else if ((pixels[i] & 0x00FFFFFF) != firstChanged)
+                varied = true;
             ++changed;
             // v0.7.6: a near-white glyph on the light start-menu
             // surface is invisible; require some non-white ink.
@@ -303,6 +309,10 @@ static BOOL MicpeIconUsable(HICON icon, int px)
                 ++ink;
         }
     }
+    // A uniform opaque square (blank conversion artefact)
+    // is not a usable icon (v0.7.10 CI).
+    if (!varied)
+        return FALSE;
     int need = total / 200;
     if (need < 3)
         need = 3;
@@ -1180,19 +1190,17 @@ static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
 // Stock-icon route (icon only, no file location): the Settings
 // gear from SHGetStockIconInfo, the last system resort before the
 // built-in fallback.
-// Convert an icon to an alpha-DIB icon. The icon is first
-// CopyImage'd: image-list (stock) handles do not render
-// into memory DCs at all (v0.7.10 CI: every render blank),
-// while their CopyImage copies render normally — the
-// taskbar's MicpeMakeTaskIcon relies on exactly that. The
-// copy is drawn into a zeroed DIBSection (transparent
-// black), which yields premultiplied BGRA pixels with the
-// icon's alpha, then rebuilt via CreateIconIndirect.
-// DI_NORMAL mask-blitting the original DDB icon destroys
-// the alpha channel on the start menu's layered paint DC
-// (pinned Settings blank, then black square); alpha-DIB
-// icons take DrawIconEx's AlphaBlend path and composite
-// correctly on both opaque and layered DCs.
+// Convert an icon to an alpha-DIB icon. Image-list (stock)
+// icons render only onto window/paint DCs in this process:
+// every memory-DC render (DIBSection, DDB, DrawIconEx,
+// ImageList_Draw, GetDIBits — v0.7.10 CI) comes back blank,
+// while paint DCs draw them correctly. So the icon is
+// rendered onto a hidden window's DC over black and white,
+// read back with BitBlt, alpha-solved, and rebuilt via
+// CreateIconIndirect. DI_NORMAL mask-blitting the original
+// DDB icon destroys the alpha channel on the start menu's
+// layered paint DC (pinned Settings blank, then black
+// square); alpha-DIB icons composite correctly everywhere.
 static HICON MicpeIconToAlphaDib(HICON icon, int size)
 {
     if (!icon || size <= 0)
@@ -1200,11 +1208,15 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     HICON copy = (HICON)CopyImage(icon, IMAGE_ICON, size, size, 0);
     if (!copy)
         return NULL;
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc) {
+    HWND hidden = CreateWindowEx(0, TEXT("STATIC"), NULL, WS_POPUP,
+                                 -100, -100, size, size, NULL, NULL,
+                                 GetModuleHandle(NULL), NULL);
+    if (!hidden) {
         DestroyIcon(copy);
         return NULL;
     }
+    HDC wdc = GetDC(hidden);
+    HDC dc = CreateCompatibleDC(wdc);
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1214,23 +1226,43 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void *bits = NULL;
-    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!dib || !bits) {
+    HBITMAP dib = dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    if (!wdc || !dc || !dib || !bits) {
         if (dib) DeleteObject(dib);
-        DeleteDC(dc);
+        if (dc) DeleteDC(dc);
+        if (wdc) ReleaseDC(hidden, wdc);
+        DestroyWindow(hidden);
         DestroyIcon(copy);
         return NULL;
     }
     HGDIOBJ old = SelectObject(dc, dib);
-    memset(bits, 0, (size_t)size * size * 4);
-    DrawIconEx(dc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
+    DWORD *px = (DWORD *)bits;
+    int count = size * size;
+    RECT full = { 0, 0, size, size };
+    HBRUSH blackBrush = CreateSolidBrush(RGB(0, 0, 0));
+    FillRect(wdc, &full, blackBrush);
+    DeleteObject(blackBrush);
+    DrawIconEx(wdc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
+    BitBlt(dc, 0, 0, size, size, wdc, 0, 0, SRCCOPY);
+    std::vector<DWORD> black(px, px + count);
+    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
+    FillRect(wdc, &full, whiteBrush);
+    DeleteObject(whiteBrush);
+    DrawIconEx(wdc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
+    BitBlt(dc, 0, 0, size, size, wdc, 0, 0, SRCCOPY);
+    int ink = 0, opaque = 0;
+    for (int i = 0; i < count; ++i) {
+        DWORD bpx = black[i], wpx = px[i];
+        int bB = (int)(bpx & 0xFF), bG = (int)((bpx >> 8) & 0xFF), bR = (int)((bpx >> 16) & 0xFF);
+        int wB = (int)(wpx & 0xFF), wG = (int)((wpx >> 8) & 0xFF), wR = (int)((wpx >> 16) & 0xFF);
+        int a = 255 - ((wR - bR) + (wG - bG) + (wB - bB)) / 3;
+        if (a < 0) a = 0;
+        if (a > 255) a = 255;
+        if ((bpx & 0x00FFFFFF) != 0) ++ink;
+        if (a >= 200) ++opaque;
+        px[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
+    }
     {
-        DWORD *px = (DWORD *)bits;
-        int ink = 0, opaque = 0;
-        for (int i = 0; i < size * size; ++i) {
-            if ((px[i] & 0x00FFFFFF) != 0) ++ink;
-            if ((BYTE)(px[i] >> 24) >= 200) ++opaque;
-        }
         TCHAR amsg[128];
         StringCchPrintf(amsg, 128, TEXT("icon alpha-dib size=%d ink=%d opaque=%d"),
                         size, ink, opaque);
@@ -1238,7 +1270,13 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     }
     SelectObject(dc, old);
     DeleteDC(dc);
+    ReleaseDC(hidden, wdc);
+    DestroyWindow(hidden);
     DestroyIcon(copy);
+    if (ink < 3) {
+        DeleteObject(dib);
+        return NULL;
+    }
     std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
     HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
     ICONINFO ii;
