@@ -1925,26 +1925,32 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                     sys(stock(SIID_DRIVEFIXED as u32, px), "stock drive"),
                 ),
             ),
-            // Settings identity first (v0.7.10): the imageres gear
-            // by direct read, then the genuine SystemSettings.exe
-            // app icon, then the stock gear. The Settings CLSID
-            // {60632754} DefaultIcon route is gone: on the runner
-            // it extracted a two-person artwork, and a usable-but-
-            // wrong icon is worse than the built-in gear.
+            // Settings identity first (v0.7.10): the stock
+            // SIID_SETTINGS gear, which the shell maps to the
+            // gear artwork on every Windows build. The imageres
+            // direct table (-67..-69) is only the next resort:
+            // imageres icon ids are not stable across builds
+            // (on the Server 2022 CI runner -67 is a
+            // page-with-gears document artwork, not the gear),
+            // then the genuine SystemSettings.exe app icon. The
+            // Settings CLSID {60632754} DefaultIcon route is
+            // gone: on the runner it extracted a two-person
+            // artwork, and a usable-but-wrong icon is worse
+            // than the built-in gear.
             "settings" => or(
-                sys(
-                    first(
-                        dll(&imageres, -67, px),
-                        first(dll(&imageres, -68, px), dll(&imageres, -69, px)),
-                    ),
-                    "direct imageres -67/-68/-69 gear",
-                ),
+                sys(stock(SIID_SETTINGS as u32, px), "stock:SIID_SETTINGS"),
                 or(
+                    sys(
+                        first(
+                            dll(&imageres, -67, px),
+                            first(dll(&imageres, -68, px), dll(&imageres, -69, px)),
+                        ),
+                        "direct imageres -67/-68/-69 gear",
+                    ),
                     match native_app_exe(win_dir("ImmersiveControlPanel\\SystemSettings.exe")) {
                         Some(app) => sys(app_icon(&app, px), "app:SystemSettings.exe,0"),
                         None => (0, IconSource::None, String::new()),
                     },
-                    sys(stock(SIID_SETTINGS as u32, px), "stock:SIID_SETTINGS"),
                 ),
             ),
             "taskmgr" => match taskmgr_native() {

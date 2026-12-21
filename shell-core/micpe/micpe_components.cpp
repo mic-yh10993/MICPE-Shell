@@ -1259,14 +1259,20 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
         // Route order: explorer takes the genuine explorer.exe
         // app icon first (the imageres -109 artwork is This PC,
         // not File Explorer), then the direct table. Settings
-        // identity first (v0.7.10): the imageres gear by direct
-        // read, then the genuine SystemSettings.exe app icon,
-        // then the stock gear; the Settings CLSID {60632754}
-        // registry route is gone (it extracted a two-person
-        // artwork on the runner — usable but wrong). This PC
-        // takes the direct imageres -109 artwork (then -15);
-        // when the direct read fails the caller falls back to
-        // the built-in computer icon (resource 302).
+        // identity first (v0.7.10): the stock SIID_SETTINGS
+        // gear, which the shell maps to the gear artwork on
+        // every Windows build; the imageres direct table
+        // (-67..-69) is only the next resort because imageres
+        // icon ids are not stable across builds (on the Server
+        // 2022 CI runner -67 is a page-with-gears document
+        // artwork, not the gear), then the genuine
+        // SystemSettings.exe app icon. The Settings CLSID
+        // {60632754} registry route is gone (it extracted a
+        // two-person artwork on the runner — usable but
+        // wrong). This PC takes the direct imageres -109
+        // artwork (then -15); when the direct read fails the
+        // caller falls back to the built-in computer icon
+        // (resource 302).
         if (_tcsicmp(name, TEXT("explorer")) == 0) {
             if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
                                          NULL, 0, NULL, detail, 256)) {
@@ -1280,16 +1286,17 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                                      NULL, 0, NULL, detail, 256)) {
                 source = TEXT("system");
             }
-        } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
-                                        NULL, 0, NULL, detail, 256)) {
-            source = TEXT("system");
-        } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
-                                            NULL, 0, NULL, detail, 256)) {
-            source = TEXT("system");
         } else {
             icon = MicpeKnownFromStock(name, size, detail, 256);
-            if (icon)
+            if (icon) {
                 source = TEXT("system");
+            } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                            NULL, 0, NULL, detail, 256)) {
+                source = TEXT("system");
+            } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
+                                                NULL, 0, NULL, detail, 256)) {
+                source = TEXT("system");
+            }
         }
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));

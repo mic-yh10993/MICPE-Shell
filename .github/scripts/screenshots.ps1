@@ -467,6 +467,15 @@ public static class MicpeIcon {
   static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint start, uint lines, byte[] bits, ref BITMAPINFO bmi, uint usage);
   [DllImport("gdi32.dll")]
   static extern bool DeleteObject(IntPtr h);
+  [DllImport("user32.dll")]
+  static extern IntPtr CopyImage(IntPtr h, uint type, int cx, int cy, uint flags);
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct SHSTOCKICONINFO {
+    public uint cbSize; public IntPtr hIcon; public int iSysImageIndex; public int iIcon;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string szPath;
+  }
+  [DllImport("shell32.dll")]
+  static extern int SHGetStockIconInfo(int siid, uint flags, ref SHSTOCKICONINFO info);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
   struct SHFILEINFO {
     public IntPtr hIcon; public int iIcon; public uint dwAttributes;
@@ -562,9 +571,34 @@ public static class MicpeIcon {
     var icons = new IntPtr[1]; var ids = new uint[1];
     uint n = PrivateExtractIconsW(file, index, size, size, icons, ids, 1, 0);
     if (n == 0 || icons[0] == IntPtr.Zero) return null;
+    try { return RenderPixels(icons[0], size); }
+    finally { DestroyIcon(icons[0]); }
+  }
+  // BGRA pixels of a stock shell icon (SIID_*) at size x size,
+  // or null. Mirrors the core's MicpeKnownFromStock +
+  // MicpeIconCopyChecked path: SHGetStockIconInfo (large above
+  // 16px) then CopyImage to the requested size, so the
+  // reference rendering scales exactly like the core's copy.
+  // The Settings gear identity reference (v0.7.10): imageres
+  // icon ids are not stable across Windows builds (-67 is a
+  // page-with-gears document artwork on Server 2022), while
+  // SIID_SETTINGS maps to the gear on every build.
+  public static byte[] ExtractStockPixels(int siid, int size) {
+    var info = new SHSTOCKICONINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    uint flags = 0x100u | (size > 16 ? 0u : 1u); // SHGSI_ICON | LARGE/SMALL
+    if (SHGetStockIconInfo(siid, flags, ref info) < 0 || info.hIcon == IntPtr.Zero) return null;
     try {
+      IntPtr copy = CopyImage(info.hIcon, 1, size, size, 0); // IMAGE_ICON
+      if (copy == IntPtr.Zero) return null;
+      try { return RenderPixels(copy, size); }
+      finally { DestroyIcon(copy); }
+    } finally { DestroyIcon(info.hIcon); }
+  }
+  static byte[] RenderPixels(IntPtr hIcon, int size) {
+    {
       ICONINFO ii;
-      if (!GetIconInfo(icons[0], out ii)) return null;
+      if (!GetIconInfo(hIcon, out ii)) return null;
       try {
         if (ii.hbmColor == IntPtr.Zero) return null;
         IntPtr hdc = CreateCompatibleDC(IntPtr.Zero);
@@ -592,7 +626,7 @@ public static class MicpeIcon {
         if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
         if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
       }
-    } finally { DestroyIcon(icons[0]); }
+    }
   }
   public static int[] GenericAppStats() {
     var info = new SHFILEINFO();
@@ -623,7 +657,7 @@ Assert ($tmIconStats[2] -ne $genericStats[2]) 'v079: taskmgr exe icon is not the
 # pixels. A +/-2 px placement search absorbs frame offsets; a
 # wrong artwork matches at no offset.
 $imageresPath = Join-Path $env:SystemRoot 'System32\imageres.dll'
-function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
+function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind = 'imageres') {
   $counts = @{}
   $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
   $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
@@ -642,7 +676,7 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
   # around a 48px icon). A wrong artwork matches at no size.
   foreach ($candSize in @($size, ($size - 2), ($size - 4), ($size - 6), ($size - 8))) {
     if ($candSize -lt 16) { continue }
-    $ref = [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $candSize)
+    $ref = if ($refKind -eq 'stock') { [MicpeIcon]::ExtractStockPixels($refIndex, $candSize) } else { [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $candSize) }
     if ($null -eq $ref) { continue }
     $baseOff = [int](($size - $candSize) / 2)
     foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
@@ -659,7 +693,7 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
         $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
         $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
         $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
-        if ([Math]::Abs($c.R - $er) -le 8 -and [Math]::Abs($c.G - $eg) -le 8 -and [Math]::Abs($c.B - $eb) -le 8) { $matched++ }
+        if ([Math]::Abs($c.R - $er) -le $tol -and [Math]::Abs($c.G - $eg) -le $tol -and [Math]::Abs($c.B - $eb) -le $tol) { $matched++ }
         $compared++
       } }
       if ($compared -gt 0) {
@@ -672,10 +706,33 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
   }
   return @{ ratio = $best; compared = $bestCompared; size = $bestSize }
 }
-function Assert-IconIdentity($bmp, $x, $y, $size, $refIndex, $label) {
-  $r = Compare-IconIdentity $bmp $x $y $size $refIndex
-  Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size (matched size $($r.size)) vs imageres $refIndex"
-  Assert ($r.compared -ge 60 -and $r.ratio -ge 0.9) "v0710: $label icon is the imageres $refIndex artwork (pixel identity)"
+function Assert-IconIdentity($bmp, $x, $y, $size, $refIndex, $label, $tol = 8, $refKind = 'imageres') {
+  $r = Compare-IconIdentity $bmp $x $y $size $refIndex $tol $refKind
+  $refDesc = if ($refKind -eq 'stock') { "stock SIID $refIndex" } else { "imageres $refIndex" }
+  Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size (matched size $($r.size)) vs $refDesc"
+  Assert ($r.compared -ge 60 -and $r.ratio -ge 0.9) "v0710: $label icon is the $refDesc artwork (pixel identity)"
+}
+# Save a reference rendering (BGRA premultiplied bytes) as a PNG
+# over a checkerboard-free light background, for visual
+# identification in the artifact (which artwork an imageres id
+# or stock id actually is on this runner build).
+function Save-RefPng($pixels, $size, $name) {
+  if ($null -eq $pixels) { Log "v0710 ref $name unavailable"; return }
+  $rb = New-Object System.Drawing.Bitmap $size, $size
+  for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+    $o = ($j * $size + $i) * 4
+    $a = [int]$pixels[$o + 3]
+    $r = [Math]::Min(255, [int]$pixels[$o + 2] + [int](230 * (255 - $a) / 255))
+    $g = [Math]::Min(255, [int]$pixels[$o + 1] + [int](235 * (255 - $a) / 255))
+    $b = [Math]::Min(255, [int]$pixels[$o] + [int](245 * (255 - $a) / 255))
+    $rb.SetPixel($i, $j, [System.Drawing.Color]::FromArgb($r, $g, $b))
+  } }
+  $big = New-Object System.Drawing.Bitmap ($size * 6), ($size * 6)
+  $gr = [System.Drawing.Graphics]::FromImage($big)
+  $gr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+  $gr.DrawImage($rb, 0, 0, $size * 6, $size * 6)
+  $big.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
+  $gr.Dispose(); $big.Dispose(); $rb.Dispose()
 }
 # v0.5.1: force the self-painted Win11 caption in the Rust components so
 # the captures prove the no-DWM caption (the runner has DWM, the PE does
@@ -2114,18 +2171,27 @@ public static class U32D {
   Assert ($clockPx -gt 40) 'win11 taskbar clock painted'
   # v0.7.10: the pinned Settings taskbar button (group slot 1:
   # @explorer, MICPE-Settings.exe, MICPE-TaskMgr.exe; button
-  # 40 + gap 4, icon 24 centred) must carry the imageres gear
-  # artwork, not the two-person CLSID extraction.
+  # 40 + gap 4, icon 24 centred) must carry the Settings gear
+  # artwork, not the two-person CLSID extraction. The gear
+  # reference is the stock SIID_SETTINGS rendering: imageres
+  # icon ids are not stable across Windows builds (on this
+  # Server 2022 runner -67 is a page-with-gears document
+  # artwork, proven by the reference PNGs saved below), while
+  # the stock id maps to the gear on every build.
+  Save-RefPng ([MicpeIcon]::ExtractStockPixels(106, 32)) 32 'ref-stock-settings-32.png'
+  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
+  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
+  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
   $tbBmp = [System.Drawing.Bitmap]::FromFile($tbPath)
   $tfc = GetTaskFirstCentre
   $tbIconSize = [int](24 * $scale)
   for ($slot = 0; $slot -lt 4; $slot++) {
     $slotX = ($tfc.left - $trayRect.Left) + [int](($slot * 44 + 8) * $scale)
-    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize -67
+    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize 106 8 'stock'
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
-  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -67 'taskbar Settings button'
+  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize 106 'taskbar Settings button' 8 'stock'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
   $tbBmp.Dispose()
   # start menu: open, search Notepad by name, launch it from results
@@ -2187,8 +2253,12 @@ public static class U32D {
   # and prove its result row carries the gear artwork. The
   # settings-page rows share the name 设置 but keep the
   # built-in Fluent gear by design, so the gate requires the
-  # app row (one of the first rows) to match the imageres -67
-  # reference and logs every row's ratio.
+  # app row (one of the first rows) to match the stock
+  # SIID_SETTINGS gear reference and logs every row's ratio.
+  # Tolerance is 16 here (not 8): the selected row's pill
+  # background tints semi-transparent icon pixels beyond the
+  # blend model (measured page-white shift of 10 on the
+  # previous run); a wrong artwork still matches near zero.
   $szPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('sz')
   [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $szPtr) | Out-Null
   [Runtime.InteropServices.Marshal]::FreeHGlobal($szPtr)
@@ -2200,9 +2270,15 @@ public static class U32D {
   $srBest = 0
   for ($row = 0; $row -lt 4; $row++) {
     $rowY = $smRect.Top + [int]((72 + $row * 40 + 8) * $scale)
-    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize -67
+    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize 106 16 'stock'
     Log "v0710 search-settings row $row gear ratio=$([Math]::Round($rowR.ratio, 3)) compared=$($rowR.compared)"
     if ($rowR.ratio -gt $srBest) { $srBest = $rowR.ratio }
+  }
+  # diagnostic: which imageres ids resemble the app row on
+  # this runner build (records the id-stability evidence)
+  foreach ($diagId in @(-67, -68, -69)) {
+    $diagR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) ($smRect.Top + [int](80 * $scale)) $srIconSize $diagId 16
+    Log "v0710 diag search row0 vs imageres $diagId ratio=$([Math]::Round($diagR.ratio, 3)) compared=$($diagR.compared)"
   }
   Assert ($srBest -ge 0.9) 'v0710: search Settings app row carries the gear artwork (pixel identity)'
   Save-Crop $srBmp @(($smRect.Left + [int](32 * $scale)), ($smRect.Top + [int](80 * $scale)), ($smRect.Left + [int](32 * $scale) + $srIconSize), ($smRect.Top + [int](80 * $scale) + $srIconSize)) 'startmenu-search-settings-crop.png'
@@ -2299,7 +2375,7 @@ public static class U32D {
   Assert ($setPos -ge 0) 'v0710: Settings present in pinned section'
   $setCellX = $smRect.Left + [int]((24 + ($setPos % 6) * 98 + 33) * $scale)
   $setCellY = $smRect.Top + [int]((132 + [Math]::Floor($setPos / 6) * 88 + 8) * $scale)
-  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize -67 'start menu Settings'
+  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize 106 'start menu Settings' 8 'stock'
   Save-Crop $smBmp @($setCellX, $setCellY, ($setCellX + $smIconSize), ($setCellY + $smIconSize)) 'startmenu-settings-crop.png'
   $smBmp.Dispose()
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
