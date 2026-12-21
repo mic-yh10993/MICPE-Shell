@@ -1569,16 +1569,17 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                 source = TEXT("system");
             }
         } else {
+            // Settings: stock gear only. The imageres direct
+            // table (-67..-69) is not a gear on every build
+            // (Server 2022: page-with-gears document), and the
+            // stock resource itself can be a blank placeholder
+            // (imageres -121 single blank frame there); when
+            // the stock route yields no usable gear the caller
+            // falls back to the built-in Fluent gear, which is
+            // the correct gear artwork on every build.
             icon = MicpeKnownFromStock(name, size, detail, 256);
-            if (icon) {
+            if (icon)
                 source = TEXT("system");
-            } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
-                                            NULL, 0, NULL, detail, 256)) {
-                source = TEXT("system");
-            } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
-                                                NULL, 0, NULL, detail, 256)) {
-                source = TEXT("system");
-            }
         }
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
