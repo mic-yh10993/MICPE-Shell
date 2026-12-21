@@ -1311,7 +1311,17 @@ static HICON MicpeStockGearViaImageList(int size)
     HBRUSH blackBrush = CreateSolidBrush(RGB(0, 0, 0));
     FillRect(dc, &full, blackBrush);
     DeleteObject(blackBrush);
-    ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
+    BOOL drewIl = ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
+    DWORD ilErr = GetLastError();
+    int ilCx = 0, ilCy = 0;
+    ImageList_GetIconSize(himl, &ilCx, &ilCy);
+    int ilCount = ImageList_GetImageCount(himl);
+    {
+        TCHAR imsg[160];
+        StringCchPrintf(imsg, 160, TEXT("icon stock-gear imagelist size=%d drew=%d err=%lu iconSize=%dx%d count=%d"),
+                        size, drewIl ? 1 : 0, (unsigned long)ilErr, ilCx, ilCy, ilCount);
+        MicpeSeedLog(imsg);
+    }
     std::vector<DWORD> black((size_t)count, 0);
     GetDIBits(dc, ddb, 0, size, &black[0], &bmi, DIB_RGB_COLORS);
     HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
