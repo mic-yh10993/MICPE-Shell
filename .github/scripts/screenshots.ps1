@@ -780,12 +780,12 @@ public static class MicpeIcon {
   }
   static byte[] ExtractResourcePixelsFrom(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
-    if (mod == IntPtr.Zero) return null;
+    if (mod == IntPtr.Zero) { lastResourceDiag += " loadFail=" + file; return null; }
     try {
       IntPtr groupName = index < 0 ? new IntPtr(-index) : IntPtr.Zero;
       if (index >= 0) return null;
       IntPtr hrsrc = FindResourceW(mod, groupName, new IntPtr(14)); // RT_GROUP_ICON
-      if (hrsrc == IntPtr.Zero) return null;
+      if (hrsrc == IntPtr.Zero) { lastResourceDiag += " groupFail=" + file; return null; }
       IntPtr hglob = LoadResource(mod, hrsrc);
       if (hglob == IntPtr.Zero) return null;
       IntPtr dirPtr = LockResource(hglob);
@@ -816,7 +816,7 @@ public static class MicpeIcon {
       if (iconId <= 0) iconId = LookupIconIdFromDirectoryEx(dir, true, size, size, 0);
       if (iconId <= 0) return null;
       hrsrc = FindResourceW(mod, new IntPtr(iconId), new IntPtr(3)); // RT_ICON
-      if (hrsrc == IntPtr.Zero) return null;
+      if (hrsrc == IntPtr.Zero) { lastResourceDiag += " iconFail=" + file; return null; }
       uint resSize = SizeofResource(mod, hrsrc);
       hglob = LoadResource(mod, hrsrc);
       if (hglob == IntPtr.Zero || resSize == 0) return null;
@@ -2629,7 +2629,7 @@ public static class U32D {
   }
   $diag121 = [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)
   if ($null -ne $diag121) { Save-RefPng $diag121 ([int][Math]::Sqrt($diag121.Length / 4)) 'ref-imageres-121-32.png' }
-  if ($null -eq $diag121) { Log 'v0710 diag -121 ExtractPixels32 null' } else {
+  if ($null -eq $diag121) { Log "v0710 diag -121 ExtractPixels32 null resourceDiag=$([MicpeIcon]::lastResourceDiag)" } else {
     $dMaxA = 0; $dNz = 0
     for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
     for ($i = 0; $i -lt $diag121.Length; $i++) { if ($diag121[$i] -gt 0) { $dNz++ } }
