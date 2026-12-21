@@ -1219,14 +1219,20 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
         // black render holds premultiplied colour already
         pixels[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
     }
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    // Deselect before CreateIconIndirect: it cannot reliably
+    // copy a bitmap still selected into a DC (v0.7.10 CI:
+    // the converted gear rendered as a black square). The
+    // mask is explicitly zeroed (fully opaque; the DIB alpha
+    // channel carries the shape).
+    SelectObject(dc, old);
+    std::vector<BYTE> maskBits(((size + 15) / 16) * 2 * size, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, &maskBits[0]);
     ICONINFO ii;
     ZeroMemory(&ii, sizeof(ii));
     ii.fIcon = TRUE;
     ii.hbmColor = dib;
     ii.hbmMask = mask;
     HICON out = CreateIconIndirect(&ii);
-    SelectObject(dc, old);
     DeleteObject(dib);
     if (mask) DeleteObject(mask);
     DeleteDC(dc);
