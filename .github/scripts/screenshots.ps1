@@ -748,8 +748,11 @@ public static class MicpeIcon {
       if (bitsPtr == IntPtr.Zero) return null;
       var bits = new byte[resSize];
       Marshal.Copy(bitsPtr, bits, 0, (int)resSize);
-      IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, size, size, 0);
-      if (icon == IntPtr.Zero) icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
+      // Create at native frame size: CreateIconFromResourceEx
+      // with a scaled size produces an all-zero colour bitmap
+      // for group 121's 16x16 4bpp frame (run 50828341039).
+      // Callers scale the native pixels themselves.
+      IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
       if (icon == IntPtr.Zero) return null;
       lastResourceDiag += " iconId=" + iconId + " resSize=" + resSize + " png=" + (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50);
       ICONINFO ii;
@@ -765,7 +768,16 @@ public static class MicpeIcon {
       // DrawIconEx: group 121 is a single 16x16 4bpp
       // mask-based frame; DI_IMAGE paints its palette-0
       // background opaque black, DI_NORMAL draws nothing.
-      try { return RenderPixels(icon, size); }
+      int native = 0;
+      ICONINFO nii;
+      if (GetIconInfo(icon, out nii)) {
+        if (nii.hbmColor != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(nii.hbmColor, Marshal.SizeOf(bm), ref bm) != 0) native = bm.bmWidth; }
+        if (nii.hbmColor != IntPtr.Zero) DeleteObject(nii.hbmColor);
+        if (nii.hbmMask != IntPtr.Zero) DeleteObject(nii.hbmMask);
+      }
+      if (native <= 0) { DestroyIcon(icon); return null; }
+      lastResourceDiag += " native=" + native;
+      try { return RenderPixels(icon, native); }
       finally { DestroyIcon(icon); }
     } finally { FreeLibrary(mod); }
   }
@@ -954,6 +966,7 @@ function Get-RefPixels($refKind, $refIndex, $size) {
 function Get-GdiPlusScaledRef($id, $fromSize, $size) {
   $src = [MicpeIcon]::ExtractResourcePixels($imageresPath, $id, $fromSize)
   if ($null -eq $src) { return $null }
+  $fromSize = [int][Math]::Sqrt($src.Length / 4)
   $srcBmp = New-Object System.Drawing.Bitmap $fromSize, $fromSize, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
   $rect = New-Object System.Drawing.Rectangle 0, 0, $fromSize, $fromSize
   $data = $srcBmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $srcBmp.PixelFormat)
@@ -2561,8 +2574,8 @@ public static class U32D {
     }
     return @{ ratio = $best; compared = $bestCompared }
   }
-  Save-RefPng ([MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)) 32 'ref-imageres-121-32.png'
   $diag121 = [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)
+  if ($null -ne $diag121) { Save-RefPng $diag121 ([int][Math]::Sqrt($diag121.Length / 4)) 'ref-imageres-121-32.png' }
   if ($null -eq $diag121) { Log 'v0710 diag -121 ExtractPixels32 null' } else {
     $dMaxA = 0; $dNz = 0
     for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
@@ -2570,9 +2583,7 @@ public static class U32D {
     Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz resourceDiag=$([MicpeIcon]::lastResourceDiag)"
   }
   $diagVariants = @(
-    @('resource24', [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 24)),
-    @('gdiplus32', (Get-GdiPlusScaledRef -121 32 24)),
-    @('gdiplus48', (Get-GdiPlusScaledRef -121 48 24))
+    @('gdiplus16', (Get-GdiPlusScaledRef -121 16 24))
   )
   foreach ($v in $diagVariants) {
     foreach ($tol in @(8, 16, 24, 32)) {
