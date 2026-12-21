@@ -2278,6 +2278,33 @@ public static class U32D {
   # artwork, proven by the reference PNGs saved below), while
   # the stock id maps to the gear on every build.
   Save-RefPng (Get-RefPixels 'stock' 106 32) 32 'ref-stock-settings-32.png'
+  # diagnostic: raw stock rendering stats + SystemSettings.exe
+  # reference (which route yields a usable gear reference here)
+  $diagH = [MicpeIcon]::StockIconCopy(106, 32)
+  Log "v0710 diag StockIconCopy handle=$diagH"
+  if ($diagH -ne [IntPtr]::Zero) {
+    $diagIc = [System.Drawing.Icon]::FromHandle($diagH)
+    $diagBm = $diagIc.ToBitmap()
+    $diagMaxA = 0; $diagNonzero = 0
+    for ($j = 0; $j -lt $diagBm.Height; $j++) { for ($i = 0; $i -lt $diagBm.Width; $i++) {
+      $dc = $diagBm.GetPixel($i, $j)
+      if ($dc.A -gt $diagMaxA) { $diagMaxA = $dc.A }
+      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $diagNonzero++ }
+    } }
+    Log "v0710 diag ToBitmap $($diagBm.Width)x$($diagBm.Height) format=$($diagBm.PixelFormat) maxA=$diagMaxA nonzero=$diagNonzero"
+    $diagBm.Save((Join-Path $shots 'ref-stock-tobitmap-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    $diagBm.Dispose(); $diagIc.Dispose()
+    [MicpeIcon]::DestroyIconPub($diagH)
+  }
+  $diagDraw = [MicpeIcon]::ExtractStockPixels(106, 32)
+  if ($null -eq $diagDraw) { Log 'v0710 diag ExtractStockPixels null' } else {
+    $diagMaxA2 = 0; $diagNz2 = 0
+    for ($i = 3; $i -lt $diagDraw.Length; $i += 4) { if ($diagDraw[$i] -gt $diagMaxA2) { $diagMaxA2 = $diagDraw[$i] } }
+    for ($i = 0; $i -lt $diagDraw.Length; $i++) { if ($diagDraw[$i] -gt 0) { $diagNz2++ } }
+    Log "v0710 diag ExtractStockPixels len=$($diagDraw.Length) maxA=$diagMaxA2 nonzeroBytes=$diagNz2"
+  }
+  $sysSetExe = Join-Path $env:SystemRoot 'ImmersiveControlPanel\SystemSettings.exe'
+  Save-RefPng ([MicpeIcon]::ExtractPixels($sysSetExe, 0, 32)) 32 'ref-systemsettings-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
