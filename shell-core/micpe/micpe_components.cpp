@@ -1224,6 +1224,18 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     HGDIOBJ old = SelectObject(dc, dib);
     memset(bits, 0, (size_t)size * size * 4);
     DrawIconEx(dc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
+    {
+        DWORD *px = (DWORD *)bits;
+        int ink = 0, opaque = 0;
+        for (int i = 0; i < size * size; ++i) {
+            if ((px[i] & 0x00FFFFFF) != 0) ++ink;
+            if ((BYTE)(px[i] >> 24) >= 200) ++opaque;
+        }
+        TCHAR amsg[128];
+        StringCchPrintf(amsg, 128, TEXT("icon alpha-dib size=%d ink=%d opaque=%d"),
+                        size, ink, opaque);
+        MicpeSeedLog(amsg);
+    }
     SelectObject(dc, old);
     DeleteDC(dc);
     DestroyIcon(copy);

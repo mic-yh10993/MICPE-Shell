@@ -368,6 +368,18 @@ void DrawEntryIcon(HDC dc, int x, int y, HICON icon, int size)
         if (a > 255) a = 255;
         px[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
     }
+    {
+        int bInk = 0, wInk = 0, sInk = 0;
+        for (int i = 0; i < count; ++i) {
+            if ((black[i] & 0x00FFFFFF) != 0) ++bInk;
+            if ((px[i] >> 24) >= 200) ++sInk;
+        }
+        TCHAR dmsg[160];
+        StringCchPrintf(dmsg, 160, TEXT("drawentry size=%d blackInk=%d solvedOpaque=%d"),
+                        size, bInk, sInk);
+        SmLog(dmsg);
+        (void)wInk;
+    }
     BLENDFUNCTION blend;
     blend.BlendOp = AC_SRC_OVER;
     blend.BlendFlags = 0;
