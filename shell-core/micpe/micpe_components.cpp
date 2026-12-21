@@ -251,12 +251,30 @@ static BOOL MicpeIconUsable(HICON icon, int px)
         return FALSE;
     }
     int w = cbm.bmWidth, h = cbm.bmHeight;
-    // Judge from the icon's own colour bitmap (GetDIBits +
-    // mask), not a DrawIconEx render: image-list (stock)
-    // icons do not render into memory DCs at all (v0.7.10
-    // CI: only the alpha byte changes), so a render-based
-    // check either passes them vacuously (alpha-only change
-    // counted as ink) or rejects the genuine stock gear.
+    DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    // Judge by rendering into a DDB-backed DC over magenta.
+    // Image-list (stock) icons render neither into DIBSection
+    // DCs (only the alpha byte changes) nor through
+    // GetIconInfo+GetDIBits (the copies lose alpha and the
+    // mask reads all-ones), but they draw correctly into
+    // compatible-bitmap DCs — the taskbar's own draw path
+    // (v0.7.10 CI diagnostics).
+    HDC screenDc = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screenDc);
+    HBITMAP ddb = dc ? CreateCompatibleBitmap(screenDc, w, h) : NULL;
+    if (!dc || !ddb) {
+        if (ddb) DeleteObject(ddb);
+        if (dc) DeleteDC(dc);
+        ReleaseDC(NULL, screenDc);
+        return TRUE; // cannot test: keep the icon rather than rejecting all
+    }
+    HGDIOBJ old = SelectObject(dc, ddb);
+    HBRUSH magenta = CreateSolidBrush(RGB(255, 0, 255));
+    RECT full = { 0, 0, w, h };
+    FillRect(dc, &full, magenta);
+    DeleteObject(magenta);
+    DrawIconEx(dc, 0, 0, icon, w, h, 0, NULL, DI_NORMAL);
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -265,53 +283,18 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
-    HDC screenDc = GetDC(NULL);
-    void *bits = NULL;
-    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!dib || !bits) {
-        if (dib) DeleteObject(dib);
-        ReleaseDC(NULL, screenDc);
-        DeleteObject(ii.hbmColor);
-        if (ii.hbmMask) DeleteObject(ii.hbmMask);
-        return TRUE; // cannot test: keep the icon rather than rejecting all
-    }
-    GetDIBits(screenDc, ii.hbmColor, 0, h, bits, &bmi, DIB_RGB_COLORS);
+    std::vector<DWORD> pixels((size_t)w * h, 0);
+    GetDIBits(dc, ddb, 0, h, &pixels[0], &bmi, DIB_RGB_COLORS);
+    SelectObject(dc, old);
+    DeleteObject(ddb);
+    DeleteDC(dc);
     ReleaseDC(NULL, screenDc);
-    DWORD *pixels = (DWORD *)bits;
     int total = w * h;
-    bool anyAlpha = false;
-    for (int i = 0; i < total; ++i) {
-        if ((BYTE)(pixels[i] >> 24) > 0) { anyAlpha = true; break; }
-    }
-    std::vector<BYTE> maskBits;
-    int maskRow = 0, maskW = 0, maskH = 0;
-    if (!anyAlpha && ii.hbmMask) {
-        BITMAP mbm;
-        if (GetObject(ii.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0 && mbm.bmHeight > 0) {
-            maskW = mbm.bmWidth; maskH = mbm.bmHeight;
-            maskRow = ((maskW + 15) / 16) * 2;
-            maskBits.assign((size_t)maskRow * maskH, 0);
-            if (!GetBitmapBits(ii.hbmMask, (LONG)maskBits.size(), &maskBits[0]))
-                maskBits.clear();
-        }
-    }
-    int opaque = 0;
+    int changed = 0;
     int ink = 0;
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            int i = y * w + x;
-            bool op;
-            if (anyAlpha) {
-                op = (BYTE)(pixels[i] >> 24) >= 200;
-            } else if (!maskBits.empty() && x < maskW && y < maskH) {
-                BYTE mb = maskBits[y * maskRow + x / 8];
-                op = !(mb & (0x80 >> (x % 8)));
-            } else {
-                op = true;
-            }
-            if (!op)
-                continue;
-            ++opaque;
+    for (int i = 0; i < total; ++i) {
+        if ((pixels[i] & 0x00FFFFFF) != 0x00FF00FF) {
+            ++changed;
             // v0.7.6: a near-white glyph on the light start-menu
             // surface is invisible; require some non-white ink.
             BYTE r = (BYTE)(pixels[i] >> 16), g = (BYTE)(pixels[i] >> 8), b = (BYTE)pixels[i];
@@ -319,21 +302,18 @@ static BOOL MicpeIconUsable(HICON icon, int px)
                 ++ink;
         }
     }
-    DeleteObject(dib);
-    DeleteObject(ii.hbmColor);
-    if (ii.hbmMask) DeleteObject(ii.hbmMask);
     int need = total / 200;
     if (need < 3)
         need = 3;
     (void)px;
     {
         TCHAR umsg[160];
-        StringCchPrintf(umsg, 160, TEXT("icon usable w=%d h=%d anyAlpha=%d opaque=%d ink=%d verdict=%d"),
-                        w, h, anyAlpha ? 1 : 0, opaque, ink,
-                        (opaque >= need && ink >= 3) ? 1 : 0);
+        StringCchPrintf(umsg, 160, TEXT("icon usable w=%d h=%d changed=%d ink=%d verdict=%d"),
+                        w, h, changed, ink,
+                        (changed >= need && ink >= 3) ? 1 : 0);
         MicpeSeedLog(umsg);
     }
-    return opaque >= need && ink >= 3;
+    return changed >= need && ink >= 3;
 }
 
 // Render `icon` into a 32x32 top-down BGRA buffer over magenta
