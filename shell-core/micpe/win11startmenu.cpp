@@ -347,8 +347,27 @@ void DrawEntryIcon(HDC dc, int x, int y, HICON icon, int size)
         return;
     }
     HGDIOBJ old = SelectObject(mem, dib);
-    memset(bits, 0, (size_t)size * size * 4);
+    // Black/white alpha solve: DDB icons mask-blit (their
+    // render carries no alpha), alpha icons blend; solving
+    // from two opaque renders handles both. A single render
+    // over transparent black leaves DDB icons at alpha 0
+    // (invisible after AlphaBlend).
+    DWORD *px = (DWORD *)bits;
+    int count = size * size;
+    for (int i = 0; i < count; ++i) px[i] = 0xFF000000;
     DrawIconEx(mem, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    std::vector<DWORD> black(px, px + count);
+    for (int i = 0; i < count; ++i) px[i] = 0xFFFFFFFF;
+    DrawIconEx(mem, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    for (int i = 0; i < count; ++i) {
+        DWORD bpx = black[i], wpx = px[i];
+        int bB = (int)(bpx & 0xFF), bG = (int)((bpx >> 8) & 0xFF), bR = (int)((bpx >> 16) & 0xFF);
+        int wB = (int)(wpx & 0xFF), wG = (int)((wpx >> 8) & 0xFF), wR = (int)((wpx >> 16) & 0xFF);
+        int a = 255 - ((wR - bR) + (wG - bG) + (wB - bB)) / 3;
+        if (a < 0) a = 0;
+        if (a > 255) a = 255;
+        px[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
+    }
     BLENDFUNCTION blend;
     blend.BlendOp = AC_SRC_OVER;
     blend.BlendFlags = 0;
