@@ -422,39 +422,104 @@ $core = Join-Path $install 'MICPE-Shell.exe'
 # generic icon (icon log source=none), suspected to be the
 # native-windows-gui embed-resource default colliding with
 # our own resource. This gate is the evidence either way.
-Add-Type -ReferencedAssemblies System.Drawing.Common @'
+Add-Type @'
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Runtime.InteropServices;
 public static class MicpeIcon {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)]
   static extern uint PrivateExtractIconsW(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);
   [DllImport("user32.dll")]
   static extern bool DestroyIcon(IntPtr icon);
+  [DllImport("user32.dll")]
+  static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO info);
   [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
   static extern IntPtr SHGetFileInfoW(string path, uint attrs, ref SHFILEINFO info, uint size, uint flags);
+  [DllImport("gdi32.dll")]
+  static extern int GetObjectW(IntPtr h, int size, ref BITMAP bm);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+  [DllImport("gdi32.dll")]
+  static extern bool DeleteDC(IntPtr hdc);
+  [DllImport("gdi32.dll")]
+  static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint start, uint lines, byte[] bits, ref BITMAPINFO bmi, uint usage);
+  [DllImport("gdi32.dll")]
+  static extern bool DeleteObject(IntPtr h);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
   struct SHFILEINFO {
     public IntPtr hIcon; public int iIcon; public uint dwAttributes;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string szDisplayName;
     [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string szTypeName;
   }
-  // {opaquePixels, distinctColors, hash} of an HICON at 32px,
-  // or {-1,0,0} when extraction failed.
+  [StructLayout(LayoutKind.Sequential)]
+  struct ICONINFO { public bool fIcon; public uint xHotspot; public uint yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct BITMAP { public int bmType; public int bmWidth; public int bmHeight; public int bmWidthBytes; public ushort bmPlanes; public ushort bmBitsPixel; public IntPtr bmBits; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct BITMAPINFOHEADER { public uint biSize; public int biWidth; public int biHeight; public ushort biPlanes; public ushort biBitCount; public uint biCompression; public uint biSizeImage; public int biXPelsPerMeter; public int biYPelsPerMeter; public uint biClrUsed; public uint biClrImportant; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct BITMAPINFO { public BITMAPINFOHEADER bmiHeader; [MarshalAs(UnmanagedType.ByValArray, SizeConst=1)] public uint[] bmiColors; }
+  // 32bpp top-down DIB pixels (BGRA) of a bitmap, or null.
+  static byte[] Dib32(IntPtr hdc, IntPtr hbmp, out int w, out int h) {
+    w = 0; h = 0;
+    var bm = new BITMAP();
+    if (GetObjectW(hbmp, Marshal.SizeOf(bm), ref bm) == 0) return null;
+    w = bm.bmWidth; h = bm.bmHeight;
+    if (w <= 0 || h <= 0) return null;
+    var bmi = new BITMAPINFO();
+    bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(bmi.bmiHeader);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = 0; // BI_RGB
+    bmi.bmiColors = new uint[1];
+    var bits = new byte[w * h * 4];
+    if (GetDIBits(hdc, hbmp, 0, (uint)h, bits, ref bmi, 0) == 0) return null;
+    return bits;
+  }
+  // {opaquePixels, distinctColors, hash} of an HICON, or
+  // {-1,0,0} when the icon cannot be read. Pure Win32
+  // (GetIconInfo + GetDIBits): no System.Drawing reference,
+  // whose Add-Type assembly set varies by runtime version.
   static int[] Stats(IntPtr hIcon) {
     if (hIcon == IntPtr.Zero) return new int[] { -1, 0, 0 };
-    using (Icon icon = Icon.FromHandle(hIcon))
-    using (Bitmap bmp = icon.ToBitmap()) {
-      var colors = new HashSet<int>();
-      int opaque = 0; int hash = 17;
-      for (int y = 0; y < bmp.Height; y++)
-        for (int x = 0; x < bmp.Width; x++) {
-          int argb = bmp.GetPixel(x, y).ToArgb();
-          if (((argb >> 24) & 0xFF) > 16) { opaque++; colors.Add(argb); }
-          hash = hash * 31 + argb;
+    ICONINFO ii;
+    if (!GetIconInfo(hIcon, out ii)) return new int[] { -1, 0, 0 };
+    try {
+      if (ii.hbmColor == IntPtr.Zero) return new int[] { -1, 0, 0 };
+      IntPtr hdc = CreateCompatibleDC(IntPtr.Zero);
+      if (hdc == IntPtr.Zero) return new int[] { -1, 0, 0 };
+      try {
+        int w, h;
+        byte[] color = Dib32(hdc, ii.hbmColor, out w, out h);
+        if (color == null) return new int[] { -1, 0, 0 };
+        byte[] mask = null;
+        bool anyAlpha = false;
+        for (int i = 3; i < color.Length; i += 4) if (color[i] > 16) { anyAlpha = true; break; }
+        if (!anyAlpha && ii.hbmMask != IntPtr.Zero) {
+          int mw, mh;
+          mask = Dib32(hdc, ii.hbmMask, out mw, out mh);
+          if (mask == null || mw != w || mh != h) mask = null;
         }
-      return new int[] { opaque, colors.Count, hash };
+        var colors = new HashSet<int>();
+        int opaque = 0; int hash = 17;
+        for (int i = 0; i < w * h; i++) {
+          int o = i * 4;
+          bool isOpaque = anyAlpha ? color[o + 3] > 16
+            : (mask == null || (mask[o] == 0 && mask[o + 1] == 0 && mask[o + 2] == 0));
+          if (isOpaque) {
+            opaque++;
+            int rgb = (color[o + 2] << 16) | (color[o + 1] << 8) | color[o];
+            colors.Add(rgb);
+            hash = hash * 31 + rgb;
+          }
+        }
+        return new int[] { opaque, colors.Count, hash };
+      } finally { DeleteDC(hdc); }
+    } finally {
+      if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+      if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
     }
   }
   public static int[] ExtractStats(string exePath) {
