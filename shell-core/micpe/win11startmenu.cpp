@@ -650,7 +650,7 @@ HICON LoadSettingsPrototypeIcon(int size)
     // bulk entry-icon load, and falling through to IDI_CONFIG
     // shows a document icon for Settings (v0.7.10 CI).
     HICON icon = NULL;
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; attempt < 4; ++attempt) {
         icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
                                 IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
         if (icon && IconHasVisiblePixels(icon))
@@ -658,12 +658,20 @@ HICON LoadSettingsPrototypeIcon(int size)
         if (icon)
             DestroyIcon(icon);
         icon = NULL;
-        if (attempt == 0)
+        if (attempt < 3)
             Sleep(10);
     }
+    // IDI_CONFIG is a near-white gear: invisible on the light
+    // menu, so it only counts when it passes the same visible
+    // check (v0.7.10 CI: unchecked, it left the pinned
+    // Settings cell blank-looking).
     icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_CONFIG),
                             IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
-    return icon ? icon : BuiltinAppIcon(size);
+    if (icon && IconHasVisiblePixels(icon))
+        return icon;
+    if (icon)
+        DestroyIcon(icon);
+    return BuiltinAppIcon(size);
 }
 
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool /*large*/)

@@ -584,6 +584,11 @@ static HICON MicpeDirectResourceShared(LPCTSTR path, int index, int size)
         result = MicpeDirectResourceFromModule(mod, index, size);
         FreeLibrary(mod);
     }
+    // Negative verdicts are not cached (transient load
+    // failures during bulk icon scans must not poison the
+    // session; v0.7.10 CI).
+    if (!result)
+        return NULL;
     MicpeIconCacheStore(key, result);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
@@ -1169,18 +1174,25 @@ static HICON MicpeKnownFromStock(LPCTSTR name, int size,
 {
     if (!name || _tcsicmp(name, TEXT("settings")) != 0)
         return NULL;
-    SHSTOCKICONINFO sii;
-    ZeroMemory(&sii, sizeof(sii));
-    sii.cbSize = sizeof(sii);
     UINT flags = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
-    if (FAILED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) || !sii.hIcon)
-        return NULL;
-    if (!MicpeIconUsable(sii.hIcon, size)) {
-        DestroyIcon(sii.hIcon);
-        return NULL;
+    // The stock icon copy can transiently fail the usable
+    // check during bulk icon loads; retry briefly before
+    // giving up the identity route (v0.7.10 CI).
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        SHSTOCKICONINFO sii;
+        ZeroMemory(&sii, sizeof(sii));
+        sii.cbSize = sizeof(sii);
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) && sii.hIcon) {
+            if (MicpeIconUsable(sii.hIcon, size)) {
+                StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
+                return sii.hIcon;
+            }
+            DestroyIcon(sii.hIcon);
+        }
+        if (attempt < 2)
+            Sleep(10);
     }
-    StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
-    return sii.hIcon;
+    return NULL;
 }
 
 // v0.7.8 direct table for the known names (ICON-DIRECTREAD-MAP):
@@ -1247,8 +1259,16 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     // times). Callers still receive an owned copy.
     std::wstring key = MicpeIconKey(TEXT("known"), name ? name : TEXT(""), size);
     HICON shared = NULL;
-    if (MicpeIconCacheLookup(key, shared))
-        return MicpeIconCopyChecked(shared, size);
+    if (MicpeIconCacheLookup(key, shared)) {
+        HICON copy = MicpeIconCopyChecked(shared, size);
+        if (copy)
+            return copy;
+        // A cached icon whose copy transiently fails the
+        // usable check must not demote the surface to the
+        // built-in fallback for the whole session (v0.7.10
+        // CI: pinned Settings went blank on the second menu
+        // open). Fall through and re-resolve.
+    }
 
     HICON icon = NULL;
     LPCTSTR source = TEXT("none");
@@ -1301,9 +1321,13 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
     }
-    // The resolved icon becomes the shared cached icon (NULL
-    // caches the negative verdict); only this resolving call logs.
-    MicpeIconCacheStore(key, icon);
+    // The resolved icon becomes the shared cached icon. A
+    // NULL verdict is NOT cached: transient GDI failures
+    // during bulk icon loads would otherwise poison the
+    // whole session (v0.7.10 CI). Only this resolving call
+    // logs.
+    if (icon)
+        MicpeIconCacheStore(key, icon);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
@@ -1327,10 +1351,16 @@ HICON MicpeAppIcon(LPCTSTR exePath, int size)
         size = 256;
     std::wstring key = MicpeIconKey(TEXT("app"), exePath, size);
     HICON shared = NULL;
-    if (MicpeIconCacheLookup(key, shared))
-        return MicpeIconCopyChecked(shared, size);
+    if (MicpeIconCacheLookup(key, shared)) {
+        HICON copy = MicpeIconCopyChecked(shared, size);
+        if (copy)
+            return copy;
+        // Transient copy failure: re-resolve below instead of
+        // demoting the surface to a fallback (v0.7.10 CI).
+    }
     HICON icon = MicpeExtractIconAtSize(exePath, 0, size);
-    MicpeIconCacheStore(key, icon);
+    if (icon)
+        MicpeIconCacheStore(key, icon);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
