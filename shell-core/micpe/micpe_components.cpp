@@ -605,11 +605,6 @@ static HICON MicpeDirectResourceShared(LPCTSTR path, int index, int size)
         result = MicpeDirectResourceFromModule(mod, index, size);
         FreeLibrary(mod);
     }
-    // Negative verdicts are not cached (transient load
-    // failures during bulk icon scans must not poison the
-    // session; v0.7.10 CI).
-    if (!result)
-        return NULL;
     MicpeIconCacheStore(key, result);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
@@ -1584,13 +1579,12 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
     }
-    // The resolved icon becomes the shared cached icon. A
-    // NULL verdict is NOT cached: transient GDI failures
-    // during bulk icon loads would otherwise poison the
-    // whole session (v0.7.10 CI). Only this resolving call
-    // logs.
-    if (icon)
-        MicpeIconCacheStore(key, icon);
+    // The resolved icon becomes the shared cached icon
+    // (NULL caches the negative verdict; callers fall back
+    // to built-in artwork, and a cached positive icon whose
+    // copy transiently fails re-resolves above). Only this
+    // resolving call logs.
+    MicpeIconCacheStore(key, icon);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
@@ -1622,8 +1616,7 @@ HICON MicpeAppIcon(LPCTSTR exePath, int size)
         // demoting the surface to a fallback (v0.7.10 CI).
     }
     HICON icon = MicpeExtractIconAtSize(exePath, 0, size);
-    if (icon)
-        MicpeIconCacheStore(key, icon);
+    MicpeIconCacheStore(key, icon);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
     TCHAR msg[512];
