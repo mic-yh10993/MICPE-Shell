@@ -642,7 +642,12 @@ public static class MicpeIcon {
     try {
       IntPtr copy = CopyImage(icons[0], 1, size, size, 0);
       if (copy == IntPtr.Zero) return null;
-      try { return RenderPixels(copy, size); }
+      // DrawIconEx rendering, not GetIconInfo: the CopyImage
+      // copy's colour bitmap carries no usable alpha for the
+      // GetIconInfo route (compared=4 on run 50807505621),
+      // while DrawIconEx renders the copy correctly (the
+      // core's own MicpeIconUsable uses the same route).
+      try { return RenderDrawPixels(copy, size); }
       finally { DestroyIcon(copy); }
     } finally { DestroyIcon(icons[0]); }
   }
@@ -2328,6 +2333,66 @@ public static class U32D {
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
+  # diagnostic scan: find the resource whose 32px artwork,
+  # CopyImage-scaled to 24, matches the rendered taskbar gear
+  # (the stock gear's resource on this build). -177 turned
+  # out to be a magnifying glass (run 50807505621 reference
+  # PNG), so scan imageres and shell32 wider, with the
+  # scaled reference the core's stock path produces.
+  function Scan-IconId($bmp, $x, $y, $size, $dllPath, $id) {
+    $ref = [MicpeIcon]::ExtractScaledPixels($dllPath, $id, $size)
+    if ($null -eq $ref) { return 0 }
+    $counts = @{}
+    $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
+    $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
+    for ($j = $by0; $j -le $by1; $j++) { for ($i = $bx0; $i -le $bx1; $i++) {
+      if ($i -ge $x -and $i -lt ($x + $size) -and $j -ge $y -and $j -lt ($y + $size)) { continue }
+      $c = $bmp.GetPixel($i, $j)
+      $k = ($c.R -shl 16) -bor ($c.G -shl 8) -bor $c.B
+      if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
+    } }
+    $bgKey = 0; $bgBest = -1
+    foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
+    $bgR = ($bgKey -shr 16) -band 255; $bgG = ($bgKey -shr 8) -band 255; $bgB = $bgKey -band 255
+    $best = 0
+    foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1')) {
+      $offParts = $offStr.Split(',')
+      $offX = [int]$offParts[0]; $offY = [int]$offParts[1]
+      $compared = 0; $matched = 0
+      for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+        $o = ($j * $size + $i) * 4
+        $a = [int]$ref[$o + 3]
+        if ($a -lt 240) { continue }
+        $px = $x + $offX + $i; $py = $y + $offY + $j
+        if ($px -lt 0 -or $py -lt 0 -or $px -ge $bmp.Width -or $py -ge $bmp.Height) { continue }
+        $c = $bmp.GetPixel($px, $py)
+        $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
+        $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
+        $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
+        if ([Math]::Abs($c.R - $er) -le 16 -and [Math]::Abs($c.G - $eg) -le 16 -and [Math]::Abs($c.B - $eb) -le 16) { $matched++ }
+        $compared++
+      } }
+      if ($compared -ge 60) {
+        $ratio = $matched / $compared
+        if ($ratio -gt $best) { $best = $ratio }
+      }
+    }
+    return $best
+  }
+  $shell32Path = Join-Path $env:SystemRoot 'System32\shell32.dll'
+  foreach ($scanDll in @(@($imageresPath, 'imageres'), @($shell32Path, 'shell32'))) {
+    $scanTop = @()
+    for ($scanId = -1; $scanId -ge -400; $scanId--) {
+      $scanR = Scan-IconId $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanDll[0] $scanId
+      if ($scanR -gt 0.3) { $scanTop += @{ id = $scanId; ratio = $scanR } }
+    }
+    $scanTop = @($scanTop | Sort-Object { $_.ratio } -Descending | Select-Object -First 5)
+    foreach ($t in $scanTop) {
+      Log "v0710 diag scan $($scanDll[1]) id=$($t.id) ratio=$([Math]::Round($t.ratio, 3))"
+      Save-RefPng ([MicpeIcon]::ExtractPixels($scanDll[0], $t.id, 32)) 32 "ref-scan-$($scanDll[1])-$([Math]::Abs($t.id))-32.png"
+    }
+    if ($scanTop.Count -eq 0) { Log "v0710 diag scan $($scanDll[1]) no candidate above 0.3" }
+  }
   Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -177 'taskbar Settings button' 8 'imageres-scaled'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
   $tbBmp.Dispose()
