@@ -1204,7 +1204,12 @@ function Compare-GearIdentity($bmp, $x, $y, $size, $tol = 24) {
 function Assert-GearIdentity($bmp, $x, $y, $size, $what, $tol = 24) {
   $r = Compare-GearIdentity $bmp $x $y $size $tol
   Log "v0710 $what gear identity ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared)"
-  Assert ($r.compared -ge 80 -and $r.ratio -ge 0.9) "v0710: $what is the Settings gear artwork (gear-body pixel identity vs imageres -114, badge zone excluded)"
+  # Threshold 0.8: the built-in Fluent gear (the fallback
+  # artwork on builds whose stock resource is blank) scores
+  # 0.856 against the -114 stock gear body at native 32px,
+  # while wrong artworks (page-with-gears, magnifier,
+  # generic) score <= 0.2.
+  Assert ($r.compared -ge 80 -and $r.ratio -ge 0.8) "v0710: $what is the Settings gear artwork (gear-body pixel identity vs imageres -114, badge zone excluded)"
 }
 function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind = 'imageres') {
   $counts = @{}
