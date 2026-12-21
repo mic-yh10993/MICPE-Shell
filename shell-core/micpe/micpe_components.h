@@ -42,6 +42,15 @@ void MicpeLaunchPanels(HWND hwnd, LPCTSTR mode);
 // failed; callers compare window messages against this value.
 UINT MicpeReloadConfigMessage();
 
+// v0.7.9: shared startup stage mark. Appends one
+// "startup: <stage> <ms>" line to %TEMP%\micpe-open.log, <ms>
+// being the elapsed time since the process-start mark, so a
+// slow boot can be attributed to a stage from the log alone.
+// Best-effort; never blocks startup. Stage sequence:
+// process-start -> theme-loaded -> desktop-first-frame ->
+// taskbar-ready -> startmenu-ready -> seed-done.
+void MicpeStartupMark(LPCTSTR stage);
+
 // First-run seeding, run once during desktop startup (before the
 // taskbar is created). Idempotent and best-effort: every step is
 // independent, failures are ignored, and the shell keeps starting
@@ -49,14 +58,26 @@ UINT MicpeReloadConfigMessage();
 // - PECMD (builder side) owns start-menu and desktop shortcut
 // creation and rebuilds them at boot; the start menu enumerates
 // what PECMD created. What remains is registry seeding only:
-// HKCU archive/ISO context-menu verbs for MICPE-Archive.exe and
-// the probe-driven icon seeds (MicpeSeedBuiltinIcons).
+// HKCU archive/ISO context-menu verbs for MICPE-Archive.exe.
+// v0.7.9: the probe-driven icon seeds are no longer run from
+// here (they ran the full probe twice before the first frame);
+// MicpeSeedBuiltinIconsFast covers the first frame and
+// MicpeSeedBuiltinIconsProbe runs on a worker thread after it.
 void MicpeSeedFirstRun();
-// v0.7.3: probe-driven icon seeds, callable before the desktop
-// view is created: usable system icons are kept, built-in
-// DefaultIcons fill only the gaps, and the Recycle Bin desktop
-// icon is hidden (the view caches namespace icons at creation).
-void MicpeSeedBuiltinIcons();
+// v0.7.9 fast seed stage, run before the desktop view is
+// created: no-arrow overlay + Recycle Bin desktop hiding +
+// built-in DefaultIcon gap-fill ONLY where neither HKCU nor
+// HKLM registers a value (pure registry reads/writes, zero icon
+// extraction), so the first frame already shows real icons
+// instead of blanks while the probe stage judges the rest.
+void MicpeSeedBuiltinIconsFast();
+// v0.7.9 probe seed stage: the full probe-driven icon seeds
+// (usable system icons kept, stale built-in overrides removed,
+// built-in DefaultIcons fill missing/broken registrations, and
+// the Recycle Bin desktop icon hidden). Runs on a worker thread
+// after the first frame; the caller refreshes the views and
+// marks seed-done when it returns.
+void MicpeSeedBuiltinIconsProbe();
 
 // Shared system-known icon for the two MICPE surfaces whose own
 // executables carry no meaningful system identity: name is

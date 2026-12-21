@@ -414,6 +414,74 @@ foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MI
   Copy-Item "target/release/$c" $install -Force
 }
 $core = Join-Path $install 'MICPE-Shell.exe'
+# v0.7.9: MICPE-TaskMgr.exe must carry its own icon resource
+# (app.rc id 1, embedded by build.rs). Extract it the way the
+# shell does (PrivateExtractIcons) and require real pixels
+# that are not the generic application placeholder: the v0.7.8
+# PE field report had the task manager falling back to the
+# generic icon (icon log source=none), suspected to be the
+# native-windows-gui embed-resource default colliding with
+# our own resource. This gate is the evidence either way.
+Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.InteropServices;
+public static class MicpeIcon {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  static extern uint PrivateExtractIconsW(string file, int index, int cx, int cy, IntPtr[] icons, uint[] ids, uint count, uint flags);
+  [DllImport("user32.dll")]
+  static extern bool DestroyIcon(IntPtr icon);
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+  static extern IntPtr SHGetFileInfoW(string path, uint attrs, ref SHFILEINFO info, uint size, uint flags);
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  struct SHFILEINFO {
+    public IntPtr hIcon; public int iIcon; public uint dwAttributes;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=260)] public string szDisplayName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst=80)] public string szTypeName;
+  }
+  // {opaquePixels, distinctColors, hash} of an HICON at 32px,
+  // or {-1,0,0} when extraction failed.
+  static int[] Stats(IntPtr hIcon) {
+    if (hIcon == IntPtr.Zero) return new int[] { -1, 0, 0 };
+    using (Icon icon = Icon.FromHandle(hIcon))
+    using (Bitmap bmp = icon.ToBitmap()) {
+      var colors = new HashSet<int>();
+      int opaque = 0; int hash = 17;
+      for (int y = 0; y < bmp.Height; y++)
+        for (int x = 0; x < bmp.Width; x++) {
+          int argb = bmp.GetPixel(x, y).ToArgb();
+          if (((argb >> 24) & 0xFF) > 16) { opaque++; colors.Add(argb); }
+          hash = hash * 31 + argb;
+        }
+      return new int[] { opaque, colors.Count, hash };
+    }
+  }
+  public static int[] ExtractStats(string exePath) {
+    var icons = new IntPtr[1]; var ids = new uint[1];
+    uint n = PrivateExtractIconsW(exePath, 0, 32, 32, icons, ids, 1, 0);
+    if (n == 0 || icons[0] == IntPtr.Zero) return new int[] { -1, 0, 0 };
+    int[] s = Stats(icons[0]);
+    DestroyIcon(icons[0]);
+    return s;
+  }
+  public static int[] GenericAppStats() {
+    var info = new SHFILEINFO();
+    // SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES, FILE_ATTRIBUTE_NORMAL
+    IntPtr rc = SHGetFileInfoW("micpe-generic-probe.exe", 0x80, ref info, (uint)Marshal.SizeOf(info), 0x110);
+    if (rc == IntPtr.Zero) return new int[] { -1, 0, 0 };
+    int[] s = Stats(info.hIcon);
+    if (info.hIcon != IntPtr.Zero) DestroyIcon(info.hIcon);
+    return s;
+  }
+}
+'@
+$tmIconStats = [MicpeIcon]::ExtractStats((Join-Path $install 'MICPE-TaskMgr.exe'))
+$genericStats = [MicpeIcon]::GenericAppStats()
+Log "v079 taskmgr icon opaque=$($tmIconStats[0]) colors=$($tmIconStats[1]) hash=$($tmIconStats[2]); generic opaque=$($genericStats[0]) colors=$($genericStats[1]) hash=$($genericStats[2])"
+Assert ($tmIconStats[0] -gt 100) 'v079: taskmgr exe icon extracts with real pixels'
+Assert ($tmIconStats[1] -gt 8) 'v079: taskmgr exe icon is not a flat/blank placeholder'
+Assert ($tmIconStats[2] -ne $genericStats[2]) 'v079: taskmgr exe icon is not the generic app icon'
 # v0.5.1: force the self-painted Win11 caption in the Rust components so
 # the captures prove the no-DWM caption (the runner has DWM, the PE does
 # not). The core ignores this variable.
@@ -562,6 +630,20 @@ try {
   foreach ($stage in @('process-start','theme-loaded','desktop-first-frame','taskbar-ready','startmenu-ready')) {
     Assert ($bootLog -match "startup: $stage \d+") "startup mark present: $stage"
   }
+  # v0.7.9: the probe-driven icon seeds run on a worker thread
+  # after the first frame. seed-done must land, and the
+  # desktop-first-frame mark must precede it both in log
+  # position and in elapsed ms. Waiting for seed-done here
+  # also makes the icon-seed verdict assertions below read a
+  # complete probe log.
+  Assert (WaitLogMatch 'startup: seed-done \d+' 90) 'v079: seed probe completes (seed-done mark)'
+  $seedOrderLog = Get-Content $openLog -Raw -Encoding UTF8
+  $ffM = [regex]::Match($seedOrderLog, 'startup: desktop-first-frame (\d+)')
+  $sdM = [regex]::Match($seedOrderLog, 'startup: seed-done (\d+)')
+  Assert ($ffM.Success -and $sdM.Success) 'v079: first-frame and seed-done marks parse'
+  Log "v079 first-frame ms=$($ffM.Groups[1].Value) seed-done ms=$($sdM.Groups[1].Value)"
+  Assert ([int]$ffM.Groups[1].Value -lt [int]$sdM.Groups[1].Value) 'v079: desktop first frame precedes seed completion (ms)'
+  Assert ($ffM.Index -lt $sdM.Index) 'v079: first-frame mark logged before seed-done'
   Assert (WaitLogMatch 'icon-seed .* system-kept' 20) 'seed probe ran (system-kept lines in log)'
   $seedLog = Get-Content $openLog -Raw -Encoding UTF8
   Assert ($seedLog -match 'icon-seed CLSID\\\{FDD39AD0-238F-46AF-9275-6C95439B08C1\} seeded-builtin res=-313 reason=[^\r\n]*file-missing') 'seed: broken Documents icon seeded built-in (-313)'

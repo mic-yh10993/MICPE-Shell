@@ -172,11 +172,27 @@ pub fn run_with_args(args: Vec<String>) {
     // invocation (Settings' old route) lands on the saved page.
     let page = NAV.get(cfg.view).map_or(Page::Processes, |n| n.0);
 
-    // иконки из ресурса exe (id 1); если ресурса нет — системная
-    let embed = nwg::EmbedResource::load(None).ok();
+    // v0.7.9: window/tray icons load straight from this exe's
+    // own icon resource (app.rc id 1, embedded by build.rs).
+    // NWG's EmbedResource route is gone with the embed-resource
+    // feature, so the exe carries exactly one icon resource
+    // set - ours - and the shell's extraction sees the same
+    // pixels this window shows. The HICONs are process-lifetime
+    // (window + tray), so they are deliberately not destroyed.
     let load_icon = |out: &mut nwg::Icon, size: (u32, u32)| {
-        let ok = embed.as_ref().is_some_and(|e| nwg::Icon::builder().source_embed(Some(e)).source_embed_id(1).size(Some(size)).build(out).is_ok());
-        if !ok {
+        let hicon = unsafe {
+            LoadImageW(
+                winapi::um::libloaderapi::GetModuleHandleW(std::ptr::null()),
+                1 as *const u16, // MAKEINTRESOURCE(1): app.rc icon id
+                IMAGE_ICON,
+                size.0 as i32,
+                size.1 as i32,
+                LR_DEFAULTCOLOR,
+            )
+        };
+        if !hicon.is_null() {
+            out.handle = hicon;
+        } else {
             nwg::Icon::builder().source_system(Some(nwg::OemIcon::Information)).build(out).unwrap();
         }
     };

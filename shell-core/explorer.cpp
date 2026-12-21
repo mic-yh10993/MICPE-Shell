@@ -1054,41 +1054,10 @@ static void ChangeUserProfileEnv()
     }
 }
 
-// MICPE-Shell v0.7.8: startup stage marks. Each mark appends one
-// "startup: <stage> <ms>" line to %TEMP%\micpe-open.log, where
-// <ms> is the elapsed time since the process-start mark, so a
-// slow boot can be attributed to a stage from the log alone
-// (field report: ~5 minutes to the taskbar, icon resolution
-// blocking the first frame). Marks are best-effort and never
-// block startup.
-static ULONGLONG g_startupTick0 = 0;
-
-static void MicpeStartupMark(LPCTSTR stage)
-{
-    ULONGLONG now = GetTickCount64();
-    if (g_startupTick0 == 0)
-        g_startupTick0 = now;
-    TCHAR dir[MAX_PATH] = {0};
-    if (GetTempPath(MAX_PATH, dir) == 0)
-        return;
-    String path(dir);
-    path += TEXT("micpe-open.log");
-    HANDLE h = CreateFile(path.c_str(), FILE_APPEND_DATA,
-                          FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE)
-        return;
-    TCHAR line[256];
-    _sntprintf(line, COUNTOF(line), TEXT("startup: %s %I64u\r\n"),
-               stage, (unsigned __int64)(now - g_startupTick0));
-    char utf8[512];
-    int len = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), NULL, NULL);
-    if (len > 1) {
-        DWORD written = 0;
-        WriteFile(h, utf8, (DWORD)(len - 1), &written, NULL);
-    }
-    CloseHandle(h);
-}
+// MICPE-Shell v0.7.8/v0.7.9: startup stage marks live in
+// micpe_components (MicpeStartupMark) so the entry point, the
+// desktop window and the post-first-frame seed worker share one
+// tick base and log line shape.
 
 int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdLine, int nShowCmd)
 {

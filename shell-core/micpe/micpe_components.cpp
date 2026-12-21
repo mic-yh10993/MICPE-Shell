@@ -26,6 +26,39 @@ static void MicpeLog(LPCTSTR text)
     OutputDebugString(TEXT("\n"));
 }
 
+// v0.7.9: startup stage marks, shared by the entry point, the
+// desktop window and the seed worker (moved here from
+// explorer.cpp so the post-first-frame seed-done mark can use
+// the same tick base and log line shape).
+static ULONGLONG g_startupTick0 = 0;
+
+void MicpeStartupMark(LPCTSTR stage)
+{
+    ULONGLONG now = GetTickCount64();
+    if (g_startupTick0 == 0)
+        g_startupTick0 = now;
+    TCHAR path[MAX_PATH];
+    if (GetTempPath(MAX_PATH, path) == 0)
+        return;
+    if (FAILED(StringCchCat(path, MAX_PATH, TEXT("micpe-open.log"))))
+        return;
+    HANDLE file = CreateFile(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return;
+    TCHAR line[256];
+    StringCchPrintf(line, 256, TEXT("startup: %s %I64u"),
+                    stage, (unsigned __int64)(now - g_startupTick0));
+    char utf8[512];
+    int n = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, sizeof(utf8) - 2, NULL, NULL);
+    if (n > 1) {
+        utf8[n - 1] = '\n';
+        DWORD written = 0;
+        WriteFile(file, utf8, (DWORD)n, &written, NULL);
+    }
+    CloseHandle(file);
+}
+
 // Append one diagnostic line to %TEMP%\micpe-open.log (the same log
 // the open chain uses; CI reads it, and it survives in PE for
 // post-mortem). Best-effort only.
@@ -1867,7 +1900,132 @@ static void MicpeSeedExplorerClsidSmart(LPCTSTR clsid, LPCTSTR valueName,
     MicpeWriteExplorerClsidIcon(clsid, valueName, exePath, resId);
 }
 
-void MicpeSeedBuiltinIcons()
+// v0.7.9: the icon seed table, shared by the fast stage (before
+// the first frame) and the probe stage (worker thread, after
+// it). key/valueName address Software\Classes\<key>\DefaultIcon;
+// explorerClsid entries address the Explorer\CLSID route the
+// desktop namespace icons resolve through (Recycle Bin
+// empty/full, This PC). The Recycle Bin dual state rides the
+// named "empty"/"full" values; the unnamed default stays 303.
+struct MicpeIconSeedEntry { LPCTSTR key; LPCTSTR valueName; int resId; int probeKind; LPCTSTR probeArg; LPCTSTR explorerClsid; };
+static const MicpeIconSeedEntry kMicpeIconSeeds[] = {
+    { TEXT("Folder"), NULL, 300, MICPE_PROBE_DIR, NULL, NULL },
+    { TEXT("Directory"), NULL, 300, MICPE_PROBE_DIR, NULL, NULL },
+    { TEXT("Drive"), NULL, 301, MICPE_PROBE_DRIVE, NULL, NULL },
+    { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), NULL, 302, MICPE_PROBE_CLSID, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), NULL }, // This PC
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), NULL, 303, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL }, // Recycle Bin
+    { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), NULL, 318, MICPE_PROBE_CLSID, TEXT("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), NULL }, // Desktop (folder-desktop)
+    { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), NULL, 313, MICPE_PROBE_CLSID, TEXT("{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), NULL }, // Documents (folder-documents)
+    { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), NULL, 314, MICPE_PROBE_CLSID, TEXT("{374DE290-123F-4565-9164-39C4925E467B}"), NULL }, // Downloads (folder-downloads)
+    { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL, 315, MICPE_PROBE_CLSID, TEXT("{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL }, // Pictures (folder-pictures)
+    { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL, 316, MICPE_PROBE_CLSID, TEXT("{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL }, // Music (folder-music)
+    { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL, 317, MICPE_PROBE_CLSID, TEXT("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL }, // Videos (folder-videos)
+    { TEXT("txtfile"), NULL, 304, MICPE_PROBE_EXT, TEXT(".txt"), NULL },
+    { TEXT(".txt"), NULL, 304, MICPE_PROBE_EXT, TEXT(".txt"), NULL },
+    { TEXT(".log"), NULL, 304, MICPE_PROBE_EXT, TEXT(".log"), NULL },
+    { TEXT(".md"), NULL, 304, MICPE_PROBE_EXT, TEXT(".md"), NULL },
+    { TEXT(".ini"), NULL, 304, MICPE_PROBE_EXT, TEXT(".ini"), NULL },
+    { TEXT(".cfg"), NULL, 304, MICPE_PROBE_EXT, TEXT(".cfg"), NULL },
+    { TEXT(".png"), NULL, 305, MICPE_PROBE_EXT, TEXT(".png"), NULL },
+    { TEXT(".jpg"), NULL, 305, MICPE_PROBE_EXT, TEXT(".jpg"), NULL },
+    { TEXT(".jpeg"), NULL, 305, MICPE_PROBE_EXT, TEXT(".jpeg"), NULL },
+    { TEXT(".bmp"), NULL, 305, MICPE_PROBE_EXT, TEXT(".bmp"), NULL },
+    { TEXT(".gif"), NULL, 305, MICPE_PROBE_EXT, TEXT(".gif"), NULL },
+    { TEXT(".webp"), NULL, 305, MICPE_PROBE_EXT, TEXT(".webp"), NULL },
+    { TEXT(".zip"), NULL, 306, MICPE_PROBE_EXT, TEXT(".zip"), NULL },
+    { TEXT(".7z"), NULL, 306, MICPE_PROBE_EXT, TEXT(".7z"), NULL },
+    { TEXT(".rar"), NULL, 306, MICPE_PROBE_EXT, TEXT(".rar"), NULL },
+    { TEXT(".gz"), NULL, 306, MICPE_PROBE_EXT, TEXT(".gz"), NULL },
+    { TEXT(".tar"), NULL, 306, MICPE_PROBE_EXT, TEXT(".tar"), NULL },
+    { TEXT(".cab"), NULL, 306, MICPE_PROBE_EXT, TEXT(".cab"), NULL },
+    { TEXT(".mp3"), NULL, 308, MICPE_PROBE_EXT, TEXT(".mp3"), NULL },
+    { TEXT(".wav"), NULL, 308, MICPE_PROBE_EXT, TEXT(".wav"), NULL },
+    { TEXT(".flac"), NULL, 308, MICPE_PROBE_EXT, TEXT(".flac"), NULL },
+    { TEXT(".ogg"), NULL, 308, MICPE_PROBE_EXT, TEXT(".ogg"), NULL },
+    { TEXT(".mp4"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mp4"), NULL },
+    { TEXT(".mkv"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mkv"), NULL },
+    { TEXT(".avi"), NULL, 309, MICPE_PROBE_EXT, TEXT(".avi"), NULL },
+    { TEXT(".mov"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mov"), NULL },
+    { TEXT(".webm"), NULL, 309, MICPE_PROBE_EXT, TEXT(".webm"), NULL },
+    { TEXT(".bat"), NULL, 311, MICPE_PROBE_EXT, TEXT(".bat"), NULL },
+    { TEXT(".cmd"), NULL, 311, MICPE_PROBE_EXT, TEXT(".cmd"), NULL },
+    { TEXT(".msi"), NULL, 311, MICPE_PROBE_EXT, TEXT(".msi"), NULL },
+    { TEXT("lnkfile"), NULL, 310, MICPE_PROBE_EXT, TEXT(".lnk"), NULL },
+    { TEXT("Unknown"), NULL, 307, MICPE_PROBE_NONE, NULL, NULL },
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("empty"), 303, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL },
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("full"), 312, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL },
+    { NULL, NULL, 303, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, TEXT("empty"), 303, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, TEXT("full"), 312, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, NULL, 302, MICPE_PROBE_CLSID, NULL, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}") },
+};
+
+// TRUE when a DefaultIcon value is registered (non-empty) under
+// either hive root. Pure registry read: no icon extraction, so
+// the fast stage can use it before the first frame.
+static BOOL MicpeDefaultIconRegistered(LPCTSTR keyPath, LPCTSTR valueName)
+{
+    TCHAR value[MAX_PATH + 64];
+    return MicpeReadRegString(HKEY_CURRENT_USER, keyPath, valueName, value, MAX_PATH + 64) ||
+           MicpeReadRegString(HKEY_LOCAL_MACHINE, keyPath, valueName, value, MAX_PATH + 64);
+}
+
+// v0.7.9 fast seed stage. Runs before the desktop view is
+// created and must stay extraction-free: the probe stage's
+// per-entry shell probes cost ~306 s under QEMU TCG (builder
+// run 367/368: desktop-first-frame at 306375 ms), which is the
+// whole boot delay this stage exists to remove. Entries with
+// no registered DefaultIcon value at all get the built-in
+// override immediately (first frame shows a real icon);
+// entries with any registered value are left for the probe
+// stage to judge (usable system icons stay untouched).
+void MicpeSeedBuiltinIconsFast()
+{
+    TCHAR exePath[MAX_PATH];
+    if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
+        return;
+    // No-arrow overlay and the Recycle Bin desktop hiding go
+    // first, before the view builds its image list (same reason
+    // as the probe stage: SHGetFileInfo caches the overlay icon
+    // named by Shell Icons 29 at first use).
+    MicpeSeedNoShortcutArrow(exePath);
+    MicpeSeedHideRecycleDesktop();
+    for (size_t i = 0; i < sizeof(kMicpeIconSeeds) / sizeof(kMicpeIconSeeds[0]); ++i) {
+        const MicpeIconSeedEntry &e = kMicpeIconSeeds[i];
+        TCHAR keyPath[MAX_PATH];
+        if (e.explorerClsid) {
+            StringCchPrintf(keyPath, MAX_PATH,
+                            TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon"),
+                            e.explorerClsid);
+            if (!MicpeDefaultIconRegistered(keyPath, e.valueName)) {
+                MicpeWriteExplorerClsidIcon(e.explorerClsid, e.valueName, exePath, e.resId);
+                TCHAR msg[384];
+                StringCchPrintf(msg, 384, TEXT("icon-seed-fast ExplorerCLSID %s%s seeded-builtin res=-%d (no registered value)"),
+                                e.explorerClsid, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                MicpeSeedLog(msg);
+            }
+        } else {
+            StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), e.key);
+            if (!MicpeDefaultIconRegistered(keyPath, e.valueName)) {
+                MicpeWriteDefaultIconValue(e.key, e.valueName, exePath, e.resId);
+                TCHAR msg[384];
+                StringCchPrintf(msg, 384, TEXT("icon-seed-fast %s%s seeded-builtin res=-%d (no registered value)"),
+                                e.key, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                MicpeSeedLog(msg);
+            }
+        }
+    }
+    MicpeLog(TEXT("icon seeds fast stage done (registry-only gap-fill)"));
+}
+
+// v0.7.9 probe seed stage: the full probe-driven logic that
+// used to run (twice) before the first frame. Now runs on a
+// worker thread after the first frame; every verdict is logged
+// (system-kept / seeded-builtin + reason) exactly as before.
+// The caller posts the completion back to the desktop window,
+// which broadcasts the association change, refreshes the view
+// and marks seed-done.
+void MicpeSeedBuiltinIconsProbe()
 {
     TCHAR exePath[MAX_PATH];
     if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
@@ -1875,70 +2033,19 @@ void MicpeSeedBuiltinIcons()
     // No shortcut arrow overlay FIRST: the probes below call
     // SHGetFileInfo, which initialises the shell image list and
     // caches the overlay icon named by Shell Icons 29 at that
-    // moment. Seeding 29 after the probes (the v0.7.3 first cut)
-    // left the system arrow baked into the image list for the
-    // whole session (CI run 225: every desktop shortcut carried
-    // an arrow despite the -319 seed landing). HideDesktopIcons
-    // goes first for the same view-creation reason.
+    // moment. (The fast stage already seeded it before the view
+    // was created; re-seeding here is idempotent and keeps this
+    // stage correct if it ever runs standalone.)
     MicpeSeedNoShortcutArrow(exePath);
     MicpeSeedHideRecycleDesktop();
-    struct IconMap { LPCTSTR key; int resId; int probeKind; LPCTSTR probeArg; };
-    static const IconMap maps[] = {
-        { TEXT("Folder"), 300, MICPE_PROBE_DIR, NULL },
-        { TEXT("Directory"), 300, MICPE_PROBE_DIR, NULL },
-        { TEXT("Drive"), 301, MICPE_PROBE_DRIVE, NULL },
-        { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), 302, MICPE_PROBE_CLSID, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}") }, // This PC
-        { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), 303, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") }, // Recycle Bin
-        { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), 318, MICPE_PROBE_CLSID, TEXT("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}") }, // Desktop (folder-desktop)
-        { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), 313, MICPE_PROBE_CLSID, TEXT("{FDD39AD0-238F-46AF-9275-6C95439B08C1}") }, // Documents (folder-documents)
-        { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), 314, MICPE_PROBE_CLSID, TEXT("{374DE290-123F-4565-9164-39C4925E467B}") }, // Downloads (folder-downloads)
-        { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), 315, MICPE_PROBE_CLSID, TEXT("{33E28130-4E1E-4676-835A-98395C3BC3BB}") }, // Pictures (folder-pictures)
-        { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), 316, MICPE_PROBE_CLSID, TEXT("{4BD8D571-6D19-48D3-BE97-422220080E43}") }, // Music (folder-music)
-        { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), 317, MICPE_PROBE_CLSID, TEXT("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}") }, // Videos (folder-videos)
-        { TEXT("txtfile"), 304, MICPE_PROBE_EXT, TEXT(".txt") },
-        { TEXT(".txt"), 304, MICPE_PROBE_EXT, TEXT(".txt") }, { TEXT(".log"), 304, MICPE_PROBE_EXT, TEXT(".log") }, { TEXT(".md"), 304, MICPE_PROBE_EXT, TEXT(".md") },
-        { TEXT(".ini"), 304, MICPE_PROBE_EXT, TEXT(".ini") }, { TEXT(".cfg"), 304, MICPE_PROBE_EXT, TEXT(".cfg") },
-        { TEXT(".png"), 305, MICPE_PROBE_EXT, TEXT(".png") }, { TEXT(".jpg"), 305, MICPE_PROBE_EXT, TEXT(".jpg") }, { TEXT(".jpeg"), 305, MICPE_PROBE_EXT, TEXT(".jpeg") },
-        { TEXT(".bmp"), 305, MICPE_PROBE_EXT, TEXT(".bmp") }, { TEXT(".gif"), 305, MICPE_PROBE_EXT, TEXT(".gif") }, { TEXT(".webp"), 305, MICPE_PROBE_EXT, TEXT(".webp") },
-        { TEXT(".zip"), 306, MICPE_PROBE_EXT, TEXT(".zip") }, { TEXT(".7z"), 306, MICPE_PROBE_EXT, TEXT(".7z") }, { TEXT(".rar"), 306, MICPE_PROBE_EXT, TEXT(".rar") },
-        { TEXT(".gz"), 306, MICPE_PROBE_EXT, TEXT(".gz") }, { TEXT(".tar"), 306, MICPE_PROBE_EXT, TEXT(".tar") }, { TEXT(".cab"), 306, MICPE_PROBE_EXT, TEXT(".cab") },
-        { TEXT(".mp3"), 308, MICPE_PROBE_EXT, TEXT(".mp3") }, { TEXT(".wav"), 308, MICPE_PROBE_EXT, TEXT(".wav") }, { TEXT(".flac"), 308, MICPE_PROBE_EXT, TEXT(".flac") }, { TEXT(".ogg"), 308, MICPE_PROBE_EXT, TEXT(".ogg") },
-        { TEXT(".mp4"), 309, MICPE_PROBE_EXT, TEXT(".mp4") }, { TEXT(".mkv"), 309, MICPE_PROBE_EXT, TEXT(".mkv") }, { TEXT(".avi"), 309, MICPE_PROBE_EXT, TEXT(".avi") },
-        { TEXT(".mov"), 309, MICPE_PROBE_EXT, TEXT(".mov") }, { TEXT(".webm"), 309, MICPE_PROBE_EXT, TEXT(".webm") },
-        { TEXT(".bat"), 311, MICPE_PROBE_EXT, TEXT(".bat") }, { TEXT(".cmd"), 311, MICPE_PROBE_EXT, TEXT(".cmd") }, { TEXT(".msi"), 311, MICPE_PROBE_EXT, TEXT(".msi") },
-        // Shortcut: lnkfile's system DefaultIcon is "%1" (the target's
-        // own icon), which the probe counts as system-kept; the plain
-        // Fluent document body (310, no arrow overlay, user directive
-        // of 2026-12-16) is seeded only when that registration is
-        // missing or broken.
-        { TEXT("lnkfile"), 310, MICPE_PROBE_EXT, TEXT(".lnk") },
-        { TEXT("Unknown"), 307, MICPE_PROBE_NONE, NULL },
-    };
-    for (size_t i = 0; i < sizeof(maps) / sizeof(maps[0]); ++i)
-        MicpeSeedDefaultIconSmart(maps[i].key, NULL, exePath, maps[i].resId,
-                                  maps[i].probeKind, maps[i].probeArg);
-    // Recycle Bin dual state: the shell picks the "empty"/"full" named
-    // values under DefaultIcon; the unnamed default stays 303 above.
-    MicpeSeedDefaultIconSmart(TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"),
-                              TEXT("empty"), exePath, 303,
-                              MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"));
-    MicpeSeedDefaultIconSmart(TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"),
-                              TEXT("full"), exePath, 312,
-                              MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"));
-    // Desktop namespace icons resolve via Explorer\CLSID (see
-    // MicpeWriteExplorerClsidIcon): Recycle Bin empty/full and
-    // This PC are smart-seeded there as well.
-    MicpeSeedExplorerClsidSmart(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
-                                NULL, exePath, 303);
-    MicpeSeedExplorerClsidSmart(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
-                                TEXT("empty"), exePath, 303);
-    MicpeSeedExplorerClsidSmart(TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
-                                TEXT("full"), exePath, 312);
-    MicpeSeedExplorerClsidSmart(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
-                                NULL, exePath, 302);
-    // (HideDesktopIcons + Shell Icons 29 were seeded first, above,
-    // before any shell probe could cache the system arrow.)
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+    for (size_t i = 0; i < sizeof(kMicpeIconSeeds) / sizeof(kMicpeIconSeeds[0]); ++i) {
+        const MicpeIconSeedEntry &e = kMicpeIconSeeds[i];
+        if (e.explorerClsid)
+            MicpeSeedExplorerClsidSmart(e.explorerClsid, e.valueName, exePath, e.resId);
+        else
+            MicpeSeedDefaultIconSmart(e.key, e.valueName, exePath, e.resId,
+                                      e.probeKind, e.probeArg);
+    }
     MicpeLog(TEXT("icon seeds done (system-first, built-in gap-fill)"));
 }
 
@@ -1956,7 +2063,13 @@ void MicpeSeedFirstRun()
     // those probes).
     MicpeSeedLog(TEXT("seed shortcuts skipped: PECMD owns start-menu/desktop shortcuts"));
     MicpeSeedArchiveVerbs();
-    MicpeSeedBuiltinIcons();
+    // v0.7.9: the icon seeds are NOT run here any more. This
+    // function used to call the full probe stage a second time
+    // (the desktop init had already run it before the view), so
+    // every shell probe ran twice before the first frame. The
+    // fast stage ran before the view; the probe stage runs on
+    // the seed worker thread the desktop starts after the
+    // taskbar exists.
 }
 
 // ---------------------------------------------------------------------------

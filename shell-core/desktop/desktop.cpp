@@ -296,18 +296,38 @@ HWND DesktopWindow::Create()
 }
 
 #define WM_SHNOTIFY  (WM_USER+0x1)
+// v0.7.9: seed probe completion, posted by the worker thread.
+#define WM_MICPE_SEED_DONE  (WM_USER+0x2)
+#define ID_TIMER_MICPE_SEED_PROBE 816
+
+// v0.7.9: probe-stage seed worker. Runs the full probe-driven
+// icon seeds off the UI thread (they cost ~306 s under QEMU
+// TCG when run synchronously before the first frame), then
+// posts the completion back to the desktop window.
+static DWORD WINAPI MicpeSeedProbeWorker(LPVOID param)
+{
+    HWND hwnd = (HWND)param;
+    MicpeSeedBuiltinIconsProbe();
+    if (hwnd)
+        PostMessage(hwnd, WM_MICPE_SEED_DONE, 0, 0);
+    return 0;
+}
 
 LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
 {
     if (super::Init(pcs))
         return 1;
 
-    // MICPE-Shell v0.7.3: probe-driven icon seeds before the desktop
-    // view builds its image list: usable system icons are kept,
-    // built-in DefaultIcons fill only the gaps (and the Recycle Bin
-    // desktop icon is hidden), so first boot matches the probe
-    // verdicts instead of stale cached defaults.
-    MicpeSeedBuiltinIcons();
+    // MICPE-Shell v0.7.9: fast seed stage before the desktop
+    // view builds its image list: no-arrow overlay, Recycle Bin
+    // desktop hiding, and built-in DefaultIcon gap-fill only
+    // where no DefaultIcon value is registered at all (pure
+    // registry work, zero icon extraction). The probe-driven
+    // stage that judges registered values runs on a worker
+    // thread after the first frame (see the seed timer below);
+    // running it here cost ~306 s under QEMU TCG and it ran
+    // twice (builder run 367/368).
+    MicpeSeedBuiltinIconsFast();
 
     HRESULT hr = GetDesktopFolder()->CreateViewObject(_hwnd, IID_IShellView, (void **)&_pShellView);
     /* also possible:
@@ -415,13 +435,6 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     _hSHNotify = SHChangeNotifyRegister(_hwnd, fSources,
                                         SHCNE_CREATE | SHCNE_MKDIR, WM_SHNOTIFY, 1, &ps);
 
-    // MICPE-Shell: first-run seeding runs BEFORE the taskbar is created.
-    // StartMenuRoot scans CSIDL_STARTMENU/CSIDL_PROGRAMS when the taskbar
-    // builds it, so shortcuts seeded afterwards would be missing from
-    // the root menu on first boot (the root also rescans on open; see
-    // StartMenuRoot::RefreshEntries).
-    MicpeSeedFirstRun();
-
     // create the explorer bar
     if (JCFG_TB(2, "notaskbar").ToBool() == FALSE) {
         _desktopBar = DesktopBar::Create();
@@ -432,9 +445,21 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
 
     RegisterHotkeys();
 
-    // MICPE-Shell: best-effort Ctrl+Alt+Del capture hook (seeding ran
-    // above, before taskbar creation). Neither may block startup.
+    // MICPE-Shell: best-effort Ctrl+Alt+Del capture hook.
+    // Neither may block startup.
     MicpeInstallSasHook();
+
+    // MICPE-Shell v0.7.9: deferred seeding. The archive verbs
+    // and the probe-driven icon seeds used to run synchronously
+    // before the taskbar was created (the icon probes twice:
+    // once here via MicpeSeedFirstRun, once before the view),
+    // which put ~306 s of shell probing in front of the first
+    // frame under QEMU TCG. Shortcuts are PECMD's now, so
+    // nothing seeded here is needed for the first frame or the
+    // start menu's first scan: run the fast first-run seeds
+    // (archive verbs) and the probe stage from a one-shot
+    // timer after the desktop and taskbar exist.
+    SetTimer(_hwnd, ID_TIMER_MICPE_SEED_PROBE, 30, NULL);
     return 0;
 }
 
@@ -751,6 +776,42 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         NotificationReceipt(wparam, lparam);
         goto def;
     }
+
+    case WM_TIMER:
+        // v0.7.9 deferred seeding (see DesktopWindow::Init):
+        // fast first-run seeds on this thread, probe stage on a
+        // worker thread; completion arrives as WM_MICPE_SEED_DONE.
+        if (wparam == ID_TIMER_MICPE_SEED_PROBE) {
+            KillTimer(_hwnd, ID_TIMER_MICPE_SEED_PROBE);
+            MicpeSeedFirstRun();
+            HANDLE th = CreateThread(NULL, 0, MicpeSeedProbeWorker, _hwnd, 0, NULL);
+            if (th) {
+                CloseHandle(th);
+            } else {
+                // No worker: probe inline rather than skip the
+                // verdicts entirely, then take the same
+                // completion path.
+                MicpeSeedBuiltinIconsProbe();
+                PostMessage(_hwnd, WM_MICPE_SEED_DONE, 0, 0);
+            }
+            return 0;
+        }
+        goto def;
+
+    case WM_MICPE_SEED_DONE:
+        // Probe stage finished: broadcast the association
+        // change so every view re-resolves icons under the
+        // final verdicts, refresh the desktop view, and mark
+        // the stage. desktop-first-frame precedes this mark by
+        // construction (the timer is armed after the taskbar
+        // exists and the probe runs off-thread).
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+        if (_pShellView)
+            _pShellView->Refresh();
+        if (_pDesktopShellView)
+            _pDesktopShellView->ArrangeIcons();
+        MicpeStartupMark(TEXT("seed-done"));
+        return 0;
 default: def:
         return super::WndProc(nmsg, wparam, lparam);
     }
