@@ -740,6 +740,10 @@ public static class MicpeIcon {
           int idx = (x % 2 == 0) ? (bits[bi] >> 4) : (bits[bi] & 0xF);
           int po = 40 + idx * 4;
           b = bits[po]; g = bits[po + 1]; r = bits[po + 2];
+        } else if (bpp == 8) {
+          int bi = xorOff + srcRow * xorStride + x;
+          int po = 40 + bits[bi] * 4;
+          b = bits[po]; g = bits[po + 1]; r = bits[po + 2];
         } else if (bpp == 32) {
           int bi = xorOff + srcRow * xorStride + x * 4;
           b = bits[bi]; g = bits[bi + 1]; r = bits[bi + 2]; a = bits[bi + 3];
@@ -777,6 +781,41 @@ public static class MicpeIcon {
       if (any) return px;
     }
     return null;
+  }
+  // Decoded native pixels of the frame LookupIconIdFromDirectoryEx
+  // picks for lookupSize (the shell image list's frame choice).
+  // PNG frames: returns null and stashes the PNG bytes in
+  // lastPngBytes for the caller to decode.
+  public static byte[] lastPngBytes = null;
+  public static byte[] ExtractResourcePixelsAt(string file, int index, int lookupSize) {
+    lastPngBytes = null;
+    IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u);
+    if (mod == IntPtr.Zero) return null;
+    try {
+      if (index >= 0) return null;
+      IntPtr hrsrc = FindResourceW(mod, new IntPtr(-index), new IntPtr(14));
+      if (hrsrc == IntPtr.Zero) return null;
+      IntPtr hglob = LoadResource(mod, hrsrc);
+      if (hglob == IntPtr.Zero) return null;
+      IntPtr dirPtr = LockResource(hglob);
+      uint dirSize = SizeofResource(mod, hrsrc);
+      if (dirPtr == IntPtr.Zero || dirSize == 0) return null;
+      var dir = new byte[dirSize];
+      Marshal.Copy(dirPtr, dir, 0, (int)dirSize);
+      int iconId = LookupIconIdFromDirectoryEx(dir, true, lookupSize, lookupSize, 0);
+      if (iconId <= 0) return null;
+      hrsrc = FindResourceW(mod, new IntPtr(iconId), new IntPtr(3));
+      if (hrsrc == IntPtr.Zero) return null;
+      uint resSize = SizeofResource(mod, hrsrc);
+      hglob = LoadResource(mod, hrsrc);
+      if (hglob == IntPtr.Zero || resSize == 0) return null;
+      IntPtr bitsPtr = LockResource(hglob);
+      if (bitsPtr == IntPtr.Zero) return null;
+      var bits = new byte[resSize];
+      Marshal.Copy(bitsPtr, bits, 0, (int)resSize);
+      if (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50) { lastPngBytes = bits; return null; }
+      return DecodeIconBits(bits);
+    } finally { FreeLibrary(mod); }
   }
   static byte[] ExtractResourcePixelsFrom(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
@@ -2636,14 +2675,57 @@ public static class U32D {
     for ($i = 0; $i -lt $diag121.Length; $i++) { if ($diag121[$i] -gt 0) { $dNz++ } }
     Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz resourceDiag=$([MicpeIcon]::lastResourceDiag)"
   }
-  $diagVariants = @(
-    @('gdiplus16', (Get-GdiPlusScaledRef -121 16 24))
-  )
-  foreach ($v in $diagVariants) {
-    foreach ($tol in @(8, 16, 24, 32)) {
-      $vr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $v[1] $tol
-      Log "v0710 diag -121 $($v[0]) tol=$tol ratio=$([Math]::Round($vr.ratio, 3)) compared=$($vr.compared)"
+  # Diagnostic scan v2: decode-based references (manual frame
+  # decode + GDI+ scale) across imageres/shell32 -1..-400.
+  # The earlier PrivateExtractIcons-based scan could not see
+  # mask-based or CopyImage-blank frames (the -121 lesson).
+  $shell32Path = Join-Path $env:SystemRoot 'System32\shell32.dll'
+  $scanBest = @()
+  foreach ($scanFile in @($imageresPath, $shell32Path)) {
+    $scanName = [System.IO.Path]::GetFileName($scanFile)
+    for ($scanId = -1; $scanId -ge -400; $scanId--) {
+      $spx = [MicpeIcon]::ExtractResourcePixelsAt($scanFile, $scanId, 32)
+      if ($null -eq $spx -and $null -ne [MicpeIcon]::lastPngBytes) {
+        $ms = New-Object System.IO.MemoryStream(,[MicpeIcon]::lastPngBytes)
+        $pbmp = [System.Drawing.Bitmap]::FromStream($ms)
+        $pn = $pbmp.Width
+        $spx = New-Object byte[] ($pn * $pn * 4)
+        for ($j = 0; $j -lt $pn; $j++) { for ($i = 0; $i -lt $pn; $i++) {
+          $c = $pbmp.GetPixel($i, $j); $o = ($j * $pn + $i) * 4
+          $spx[$o] = [byte][int]($c.B * $c.A / 255); $spx[$o + 1] = [byte][int]($c.G * $c.A / 255); $spx[$o + 2] = [byte][int]($c.R * $c.A / 255); $spx[$o + 3] = [byte]$c.A
+        } }
+        $pbmp.Dispose(); $ms.Dispose()
+      }
+      if ($null -eq $spx) { continue }
+      $sn = [int][Math]::Sqrt($spx.Length / 4)
+      if ($sn -le 0) { continue }
+      $scaled = $spx
+      if ($sn -ne $tbIconSize) {
+        $sBmp = New-Object System.Drawing.Bitmap $sn, $sn, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        $sRect = New-Object System.Drawing.Rectangle 0, 0, $sn, $sn
+        $sData = $sBmp.LockBits($sRect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $sBmp.PixelFormat)
+        [System.Runtime.InteropServices.Marshal]::Copy($spx, 0, $sData.Scan0, $spx.Length)
+        $sBmp.UnlockBits($sData)
+        $dBmp = New-Object System.Drawing.Bitmap $tbIconSize, $tbIconSize, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        $sGr = [System.Drawing.Graphics]::FromImage($dBmp)
+        $sGr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+        $sGr.DrawImage($sBmp, 0, 0, $tbIconSize, $tbIconSize)
+        $sGr.Dispose()
+        $scaled = New-Object byte[] ($tbIconSize * $tbIconSize * 4)
+        for ($j = 0; $j -lt $tbIconSize; $j++) { for ($i = 0; $i -lt $tbIconSize; $i++) {
+          $c = $dBmp.GetPixel($i, $j); $o = ($j * $tbIconSize + $i) * 4
+          $scaled[$o] = [byte][int]($c.B * $c.A / 255); $scaled[$o + 1] = [byte][int]($c.G * $c.A / 255); $scaled[$o + 2] = [byte][int]($c.R * $c.A / 255); $scaled[$o + 3] = [byte]$c.A
+        } }
+        $dBmp.Dispose(); $sBmp.Dispose()
+      }
+      $sr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scaled 24
+      if ($sr.compared -ge 60 -and $sr.ratio -gt 0.3) {
+        $scanBest += [pscustomobject]@{ file = $scanName; id = $scanId; ratio = $sr.ratio; compared = $sr.compared; native = $sn }
+      }
     }
+  }
+  foreach ($b in ($scanBest | Sort-Object ratio -Descending | Select-Object -First 10)) {
+    Log "v0710 diag scan2 $($b.file) $($b.id) ratio=$([Math]::Round($b.ratio, 3)) compared=$($b.compared) native=$($b.native)"
   }
   Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -177 'taskbar Settings button' 8 'imageres-scaled'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
