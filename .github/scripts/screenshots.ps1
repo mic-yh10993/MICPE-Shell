@@ -780,7 +780,8 @@ public static class MicpeIcon {
   }
   static byte[] ExtractResourcePixelsFrom(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
-    if (mod == IntPtr.Zero) { lastResourceDiag += " loadFail=" + file; return null; }
+    if (mod == IntPtr.Zero) mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u); // AS_DATAFILE only (.mun files)
+    if (mod == IntPtr.Zero) { lastResourceDiag += " loadFail=" + file + " err=" + Marshal.GetLastWin32Error() + " exists=" + System.IO.File.Exists(file); return null; }
     try {
       IntPtr groupName = index < 0 ? new IntPtr(-index) : IntPtr.Zero;
       if (index >= 0) return null;
