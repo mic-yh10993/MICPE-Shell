@@ -627,6 +627,16 @@ public static class MicpeIcon {
   // DrawIconEx black/white alpha-solve rendering of any HICON
   // (diagnostic: separates CopyImage from rendering).
   public static byte[] RenderIconDraw(IntPtr hIcon, int size) { return RenderDrawPixels(hIcon, size); }
+  // Stock icon copy after forcing system image-list
+  // initialization via SHGetFileInfo (diagnostic: the core
+  // process renders the stock gear fine, this script process
+  // rendered blank handles; the core has shell image lists
+  // initialized long before its stock call).
+  public static IntPtr StockIconCopyInit(int siid, int size) {
+    var fi = new SHFILEINFO();
+    SHGetFileInfoW("C:\\Windows\\explorer.exe", 0, ref fi, (uint)Marshal.SizeOf(fi), 0x4000u | 0x0u); // SHGFI_SYSICONINDEX | LARGEICON
+    return StockIconCopy(siid, size);
+  }
   // BGRA pixels of (file, index) extracted at 32px and
   // CopyImage-scaled to size, mirroring the core's stock path
   // (SHGetStockIconInfo LARGEICON 32px -> CopyImage to the
@@ -2380,9 +2390,26 @@ public static class U32D {
     return $best
   }
   $shell32Path = Join-Path $env:SystemRoot 'System32\shell32.dll'
+  # diagnostic: stock handle after image-list initialization
+  $initH = [MicpeIcon]::StockIconCopyInit(106, 32)
+  Log "v0710 diag StockIconCopyInit handle=$initH"
+  if ($initH -ne [IntPtr]::Zero) {
+    $initIc = [System.Drawing.Icon]::FromHandle($initH)
+    $initBm = $initIc.ToBitmap()
+    $initMaxA = 0; $initNz = 0
+    for ($j = 0; $j -lt $initBm.Height; $j++) { for ($i = 0; $i -lt $initBm.Width; $i++) {
+      $dc = $initBm.GetPixel($i, $j)
+      if ($dc.A -gt $initMaxA) { $initMaxA = $dc.A }
+      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $initNz++ }
+    } }
+    Log "v0710 diag init ToBitmap $($initBm.Width)x$($initBm.Height) format=$($initBm.PixelFormat) maxA=$initMaxA nonzero=$initNz"
+    $initBm.Save((Join-Path $shots 'ref-stock-init-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    $initBm.Dispose(); $initIc.Dispose()
+    [MicpeIcon]::DestroyIconPub($initH)
+  }
   foreach ($scanDll in @(@($imageresPath, 'imageres'), @($shell32Path, 'shell32'))) {
     $scanTop = @()
-    for ($scanId = -1; $scanId -ge -400; $scanId--) {
+    for ($scanId = -1; $scanId -ge -1200; $scanId--) {
       $scanR = Scan-IconId $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanDll[0] $scanId
       if ($scanR -gt 0.3) { $scanTop += @{ id = $scanId; ratio = $scanR } }
     }
