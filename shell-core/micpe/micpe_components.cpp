@@ -1320,6 +1320,8 @@ static HICON MicpeStockGearViaImageList(int size)
     FillRect(dc, &full, blackBrush);
     DeleteObject(blackBrush);
     BOOL drewIl = ImageList_DrawEx(himl, sii.iSysImageIndex, dc, 0, 0, size, size, RGB(0, 0, 0), CLR_DEFAULT, ILD_NORMAL);
+    if (warm)
+        DrawIconEx(dc, 0, 0, warm, size, size, 0, NULL, DI_NORMAL);
     DWORD ilErr = GetLastError();
     int ilCx = 0, ilCy = 0;
     ImageList_GetIconSize(himl, &ilCx, &ilCy);
@@ -1343,6 +1345,8 @@ static HICON MicpeStockGearViaImageList(int size)
     GetDIBits(screenDc, surf, 0, size, &white[0], &bmi, DIB_RGB_COLORS);
     DeleteObject(surf);
     DeleteDC(dc);
+    if (warm)
+        DestroyIcon(warm);
     void *bits = NULL;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
     ReleaseDC(NULL, screenDc);
