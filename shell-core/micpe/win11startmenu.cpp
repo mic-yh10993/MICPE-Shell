@@ -374,10 +374,7 @@ void DrawEntryIcon(HDC dc, int x, int y, HICON icon, int size)
             if ((black[i] & 0x00FFFFFF) != 0) ++bInk;
             if ((px[i] >> 24) >= 200) ++sInk;
         }
-        TCHAR dmsg[160];
-        StringCchPrintf(dmsg, 160, TEXT("drawentry size=%d blackInk=%d solvedOpaque=%d"),
-                        size, bInk, sInk);
-        SmLog(dmsg);
+        SmLog(TEXT("drawentry size=%d blackInk=%d solvedOpaque=%d"), size, bInk, sInk);
         (void)wInk;
     }
     BLENDFUNCTION blend;
