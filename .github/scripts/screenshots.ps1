@@ -795,8 +795,6 @@ public static class MicpeIcon {
   static extern IntPtr CreateIconIndirect(ref ICONINFO info);
   [DllImport("gdi32.dll")]
   static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
-  [DllImport("user32.dll")]
-  static extern IntPtr CopyImage(IntPtr h, uint type, int cx, int cy, uint flags);
   // Scale premultiplied BGRA pixels from fromSize to size the
   // way the core scales icons: CreateIconIndirect from the
   // pixels, CopyImage to the target size, DrawIconEx render.
