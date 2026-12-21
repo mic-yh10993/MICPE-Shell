@@ -627,6 +627,25 @@ public static class MicpeIcon {
   // DrawIconEx black/white alpha-solve rendering of any HICON
   // (diagnostic: separates CopyImage from rendering).
   public static byte[] RenderIconDraw(IntPtr hIcon, int size) { return RenderDrawPixels(hIcon, size); }
+  // BGRA pixels of (file, index) extracted at 32px and
+  // CopyImage-scaled to size, mirroring the core's stock path
+  // (SHGetStockIconInfo LARGEICON 32px -> CopyImage to the
+  // requested size in MicpeIconCopyChecked). The stock gear's
+  // imageres resource on the runner is id -177 (scan evidence:
+  // best match for the rendered taskbar gear); extracting it
+  // at 24 directly picks a different frame/scaling than the
+  // core's 32->24 copy and caps the identity ratio near 0.5.
+  public static byte[] ExtractScaledPixels(string file, int index, int size) {
+    var icons = new IntPtr[1]; var ids = new uint[1];
+    uint n = PrivateExtractIconsW(file, index, 32, 32, icons, ids, 1, 0);
+    if (n == 0 || icons[0] == IntPtr.Zero) return null;
+    try {
+      IntPtr copy = CopyImage(icons[0], 1, size, size, 0);
+      if (copy == IntPtr.Zero) return null;
+      try { return RenderPixels(copy, size); }
+      finally { DestroyIcon(copy); }
+    } finally { DestroyIcon(icons[0]); }
+  }
   static byte[] RenderPixels(IntPtr hIcon, int size) {
     {
       ICONINFO ii;
@@ -747,6 +766,7 @@ $imageresPath = Join-Path $env:SystemRoot 'System32\imageres.dll'
 # System.Drawing (GDI+ renders the stock gear's alpha/mask
 # correctly where the raw GDI routes produced blank pixels).
 function Get-RefPixels($refKind, $refIndex, $size) {
+  if ($refKind -eq 'imageres-scaled') { return [MicpeIcon]::ExtractScaledPixels($imageresPath, $refIndex, $size) }
   if ($refKind -ne 'stock') { return [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $size) }
   $h = [MicpeIcon]::StockIconCopy($refIndex, $size)
   if ($h -eq [IntPtr]::Zero) { return $null }
@@ -819,7 +839,7 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind
 }
 function Assert-IconIdentity($bmp, $x, $y, $size, $refIndex, $label, $tol = 8, $refKind = 'imageres') {
   $r = Compare-IconIdentity $bmp $x $y $size $refIndex $tol $refKind
-  $refDesc = if ($refKind -eq 'stock') { "stock SIID $refIndex" } else { "imageres $refIndex" }
+  $refDesc = if ($refKind -eq 'stock') { "stock SIID $refIndex" } elseif ($refKind -eq 'imageres-scaled') { "imageres $refIndex (32px CopyImage-scaled)" } else { "imageres $refIndex" }
   Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size (matched size $($r.size)) vs $refDesc"
   Assert ($r.compared -ge 60 -and $r.ratio -ge 0.9) "v0710: $label icon is the $refDesc artwork (pixel identity)"
 }
@@ -2283,64 +2303,19 @@ public static class U32D {
   # v0.7.10: the pinned Settings taskbar button (group slot 1:
   # @explorer, MICPE-Settings.exe, MICPE-TaskMgr.exe; button
   # 40 + gap 4, icon 24 centred) must carry the Settings gear
-  # artwork, not the two-person CLSID extraction. The gear
-  # reference is the stock SIID_SETTINGS rendering: imageres
-  # icon ids are not stable across Windows builds (on this
-  # Server 2022 runner -67 is a page-with-gears document
-  # artwork, proven by the reference PNGs saved below), while
-  # the stock id maps to the gear on every build.
-  Save-RefPng (Get-RefPixels 'stock' 106 32) 32 'ref-stock-settings-32.png'
-  # diagnostic: raw stock rendering stats + SystemSettings.exe
-  # reference (which route yields a usable gear reference here)
-  $diagH = [MicpeIcon]::StockIconCopy(106, 32)
-  Log "v0710 diag StockIconCopy handle=$diagH"
-  if ($diagH -ne [IntPtr]::Zero) {
-    $diagIc = [System.Drawing.Icon]::FromHandle($diagH)
-    $diagBm = $diagIc.ToBitmap()
-    $diagMaxA = 0; $diagNonzero = 0
-    for ($j = 0; $j -lt $diagBm.Height; $j++) { for ($i = 0; $i -lt $diagBm.Width; $i++) {
-      $dc = $diagBm.GetPixel($i, $j)
-      if ($dc.A -gt $diagMaxA) { $diagMaxA = $dc.A }
-      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $diagNonzero++ }
-    } }
-    Log "v0710 diag ToBitmap $($diagBm.Width)x$($diagBm.Height) format=$($diagBm.PixelFormat) maxA=$diagMaxA nonzero=$diagNonzero"
-    $diagBm.Save((Join-Path $shots 'ref-stock-tobitmap-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-    $diagBm.Dispose(); $diagIc.Dispose()
-    [MicpeIcon]::DestroyIconPub($diagH)
-  }
-  $diagDraw = [MicpeIcon]::ExtractStockPixels(106, 32)
-  if ($null -eq $diagDraw) { Log 'v0710 diag ExtractStockPixels null' } else {
-    $diagMaxA2 = 0; $diagNz2 = 0
-    for ($i = 3; $i -lt $diagDraw.Length; $i += 4) { if ($diagDraw[$i] -gt $diagMaxA2) { $diagMaxA2 = $diagDraw[$i] } }
-    for ($i = 0; $i -lt $diagDraw.Length; $i++) { if ($diagDraw[$i] -gt 0) { $diagNz2++ } }
-    Log "v0710 diag ExtractStockPixels len=$($diagDraw.Length) maxA=$diagMaxA2 nonzeroBytes=$diagNz2"
-  }
-  $sysSetExe = Join-Path $env:SystemRoot 'ImmersiveControlPanel\SystemSettings.exe'
-  Save-RefPng ([MicpeIcon]::ExtractPixels($sysSetExe, 0, 32)) 32 'ref-systemsettings-32.png'
-  # diagnostic 2: raw stock handle rendering (no CopyImage)
-  $rawH = [MicpeIcon]::StockIconRaw(106, 32)
-  Log "v0710 diag StockIconRaw handle=$rawH"
-  if ($rawH -ne [IntPtr]::Zero) {
-    $rawIc = [System.Drawing.Icon]::FromHandle($rawH)
-    $rawBm = $rawIc.ToBitmap()
-    $rawMaxA = 0; $rawNz = 0
-    for ($j = 0; $j -lt $rawBm.Height; $j++) { for ($i = 0; $i -lt $rawBm.Width; $i++) {
-      $dc = $rawBm.GetPixel($i, $j)
-      if ($dc.A -gt $rawMaxA) { $rawMaxA = $dc.A }
-      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $rawNz++ }
-    } }
-    Log "v0710 diag raw ToBitmap $($rawBm.Width)x$($rawBm.Height) format=$($rawBm.PixelFormat) maxA=$rawMaxA nonzero=$rawNz"
-    $rawBm.Save((Join-Path $shots 'ref-stock-raw-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-    $rawBm.Dispose(); $rawIc.Dispose()
-    $rawDraw = [MicpeIcon]::RenderIconDraw($rawH, 32)
-    if ($null -eq $rawDraw) { Log 'v0710 diag raw RenderIconDraw null' } else {
-      $rdMaxA = 0; $rdNz = 0
-      for ($i = 3; $i -lt $rawDraw.Length; $i += 4) { if ($rawDraw[$i] -gt $rdMaxA) { $rdMaxA = $rawDraw[$i] } }
-      for ($i = 0; $i -lt $rawDraw.Length; $i++) { if ($rawDraw[$i] -gt 0) { $rdNz++ } }
-      Log "v0710 diag raw RenderIconDraw maxA=$rdMaxA nonzeroBytes=$rdNz"
-    }
-    [MicpeIcon]::DestroyIconPub($rawH)
-  }
+  # artwork, not the two-person CLSID extraction. The core
+  # resolves Settings through the stock SIID_SETTINGS gear
+  # (build-stable mapping; imageres -67 is a page-with-gears
+  # document artwork on this Server 2022 runner). The stock
+  # handle renders blank in this script process (run
+  # 50805710350 diagnostics: ToBitmap and DrawIconEx both
+  # yield zero pixels for raw and copied handles), so the
+  # identity reference is the stock gear's imageres resource
+  # on this build (id -177, found by scanning ids against
+  # the rendered gear), extracted at 32px and CopyImage-
+  # scaled exactly like the core's stock path. The reference
+  # PNGs record which artwork each candidate id is here.
+  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -177, 32)) 32 'ref-imageres-177-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
@@ -2349,22 +2324,11 @@ public static class U32D {
   $tbIconSize = [int](24 * $scale)
   for ($slot = 0; $slot -lt 4; $slot++) {
     $slotX = ($tfc.left - $trayRect.Left) + [int](($slot * 44 + 8) * $scale)
-    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize 106 8 'stock'
+    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize -177 8 'imageres-scaled'
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
-  # diagnostic: find the imageres id whose artwork matches the
-  # rendered taskbar gear on this runner build (the stock
-  # gear's resource id here; PrivateExtractIcons references
-  # render reliably, unlike the stock handle in this process)
-  $scanBest = 0; $scanBestId = 0
-  for ($scanId = -1; $scanId -ge -320; $scanId--) {
-    $scanR = Compare-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanId
-    if ($scanR.ratio -gt $scanBest) { $scanBest = $scanR.ratio; $scanBestId = $scanId }
-    if ($scanBest -ge 0.98) { break }
-  }
-  Log "v0710 diag imageres gear scan best id=$scanBestId ratio=$([Math]::Round($scanBest, 3))"
-  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize 106 'taskbar Settings button' 8 'stock'
+  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -177 'taskbar Settings button' 8 'imageres-scaled'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
   $tbBmp.Dispose()
   # start menu: open, search Notepad by name, launch it from results
@@ -2443,7 +2407,7 @@ public static class U32D {
   $srBest = 0
   for ($row = 0; $row -lt 4; $row++) {
     $rowY = $smRect.Top + [int]((72 + $row * 40 + 8) * $scale)
-    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize 106 16 'stock'
+    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize -177 16 'imageres-scaled'
     Log "v0710 search-settings row $row gear ratio=$([Math]::Round($rowR.ratio, 3)) compared=$($rowR.compared)"
     if ($rowR.ratio -gt $srBest) { $srBest = $rowR.ratio }
   }
@@ -2548,7 +2512,7 @@ public static class U32D {
   Assert ($setPos -ge 0) 'v0710: Settings present in pinned section'
   $setCellX = $smRect.Left + [int]((24 + ($setPos % 6) * 98 + 33) * $scale)
   $setCellY = $smRect.Top + [int]((132 + [Math]::Floor($setPos / 6) * 88 + 8) * $scale)
-  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize 106 'start menu Settings' 8 'stock'
+  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize -177 'start menu Settings' 8 'imageres-scaled'
   Save-Crop $smBmp @($setCellX, $setCellY, ($setCellX + $smIconSize), ($setCellY + $smIconSize)) 'startmenu-settings-crop.png'
   $smBmp.Dispose()
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
