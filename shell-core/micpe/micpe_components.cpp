@@ -1260,35 +1260,48 @@ static HICON MicpeStockGearFromStrip(int size)
     if (!GetObject(info.hbmImage, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0)
         return NULL;
     int sw = bm.bmWidth, sh = bm.bmHeight;
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = sw;
-    bmi.bmiHeader.biHeight = -sh;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    std::vector<DWORD> strip((size_t)sw * sh, 0);
-    HDC screenDc = GetDC(NULL);
-    int got = GetDIBits(screenDc, info.hbmImage, 0, sh, &strip[0], &bmi, DIB_RGB_COLORS);
-    ReleaseDC(NULL, screenDc);
-    if (!got)
-        return NULL;
     int cellW = info.rcImage.right - info.rcImage.left;
     int cellH = info.rcImage.bottom - info.rcImage.top;
     if (cellW <= 0 || cellH <= 0)
         return NULL;
-    // Crop the cell, premultiplying when the strip carries
-    // straight alpha; stamp alpha from the mask strip when
-    // the colour strip has none.
+    // BitBlt the cell out of the strip: GetDIBits readback
+    // of the strip yields zeros in this process (v0.7.10
+    // CI), while GDI blits (the paint path) transfer the
+    // pixels correctly.
+    HDC screenDc = GetDC(NULL);
+    HDC srcDc = CreateCompatibleDC(screenDc);
+    HDC dstDc = CreateCompatibleDC(screenDc);
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cellW;
+    bmi.bmiHeader.biHeight = -cellH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *cellBits = NULL;
+    HBITMAP cellDib = dstDc ? CreateDIBSection(dstDc, &bmi, DIB_RGB_COLORS, &cellBits, NULL, 0) : NULL;
+    if (!srcDc || !dstDc || !cellDib || !cellBits) {
+        if (cellDib) DeleteObject(cellDib);
+        if (srcDc) DeleteDC(srcDc);
+        if (dstDc) DeleteDC(dstDc);
+        ReleaseDC(NULL, screenDc);
+        return NULL;
+    }
+    HGDIOBJ oldSrc = SelectObject(srcDc, info.hbmImage);
+    HGDIOBJ oldDst = SelectObject(dstDc, cellDib);
+    BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
+    SelectObject(srcDc, oldSrc);
+    SelectObject(dstDc, oldDst);
+    DeleteDC(srcDc);
+    DeleteDC(dstDc);
+    ReleaseDC(NULL, screenDc);
     std::vector<DWORD> cell((size_t)cellW * cellH, 0);
+    memcpy(&cell[0], cellBits, (size_t)cellW * cellH * 4);
+    DeleteObject(cellDib);
     bool anyAlpha = false;
-    for (int y = 0; y < cellH; ++y) {
-        for (int x = 0; x < cellW; ++x) {
-            DWORD v = strip[(info.rcImage.top + y) * sw + info.rcImage.left + x];
-            cell[y * cellW + x] = v;
-            if ((BYTE)(v >> 24) > 0) anyAlpha = true;
-        }
+    for (size_t i = 0; i < cell.size(); ++i) {
+        if ((BYTE)(cell[i] >> 24) > 0) { anyAlpha = true; break; }
     }
     if (!anyAlpha && info.hbmMask) {
         BITMAP mbm;
