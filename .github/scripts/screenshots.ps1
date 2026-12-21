@@ -751,7 +751,7 @@ public static class MicpeIcon {
       IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, size, size, 0);
       if (icon == IntPtr.Zero) icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
       if (icon == IntPtr.Zero) return null;
-      lastResourceDiag = "iconId=" + iconId + " resSize=" + resSize + " png=" + (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50);
+      lastResourceDiag += " iconId=" + iconId + " resSize=" + resSize + " png=" + (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50);
       ICONINFO ii;
       if (GetIconInfo(icon, out ii)) {
         int w = 0, h = 0, mw = 0, mh = 0;
