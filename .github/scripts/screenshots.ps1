@@ -615,6 +615,18 @@ public static class MicpeIcon {
     finally { DestroyIcon(info.hIcon); }
   }
   public static void DestroyIconPub(IntPtr icon) { if (icon != IntPtr.Zero) DestroyIcon(icon); }
+  // The raw SHGetStockIconInfo handle (caller destroys it);
+  // diagnostic counterpart to StockIconCopy (no CopyImage).
+  public static IntPtr StockIconRaw(int siid, int size) {
+    var info = new SHSTOCKICONINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    uint flags = 0x100u | (size > 16 ? 0u : 1u);
+    if (SHGetStockIconInfo(siid, flags, ref info) < 0) return IntPtr.Zero;
+    return info.hIcon;
+  }
+  // DrawIconEx black/white alpha-solve rendering of any HICON
+  // (diagnostic: separates CopyImage from rendering).
+  public static byte[] RenderIconDraw(IntPtr hIcon, int size) { return RenderDrawPixels(hIcon, size); }
   static byte[] RenderPixels(IntPtr hIcon, int size) {
     {
       ICONINFO ii;
@@ -2305,6 +2317,30 @@ public static class U32D {
   }
   $sysSetExe = Join-Path $env:SystemRoot 'ImmersiveControlPanel\SystemSettings.exe'
   Save-RefPng ([MicpeIcon]::ExtractPixels($sysSetExe, 0, 32)) 32 'ref-systemsettings-32.png'
+  # diagnostic 2: raw stock handle rendering (no CopyImage)
+  $rawH = [MicpeIcon]::StockIconRaw(106, 32)
+  Log "v0710 diag StockIconRaw handle=$rawH"
+  if ($rawH -ne [IntPtr]::Zero) {
+    $rawIc = [System.Drawing.Icon]::FromHandle($rawH)
+    $rawBm = $rawIc.ToBitmap()
+    $rawMaxA = 0; $rawNz = 0
+    for ($j = 0; $j -lt $rawBm.Height; $j++) { for ($i = 0; $i -lt $rawBm.Width; $i++) {
+      $dc = $rawBm.GetPixel($i, $j)
+      if ($dc.A -gt $rawMaxA) { $rawMaxA = $dc.A }
+      if ($dc.A -gt 0 -or $dc.R -gt 0 -or $dc.G -gt 0 -or $dc.B -gt 0) { $rawNz++ }
+    } }
+    Log "v0710 diag raw ToBitmap $($rawBm.Width)x$($rawBm.Height) format=$($rawBm.PixelFormat) maxA=$rawMaxA nonzero=$rawNz"
+    $rawBm.Save((Join-Path $shots 'ref-stock-raw-32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+    $rawBm.Dispose(); $rawIc.Dispose()
+    $rawDraw = [MicpeIcon]::RenderIconDraw($rawH, 32)
+    if ($null -eq $rawDraw) { Log 'v0710 diag raw RenderIconDraw null' } else {
+      $rdMaxA = 0; $rdNz = 0
+      for ($i = 3; $i -lt $rawDraw.Length; $i += 4) { if ($rawDraw[$i] -gt $rdMaxA) { $rdMaxA = $rawDraw[$i] } }
+      for ($i = 0; $i -lt $rawDraw.Length; $i++) { if ($rawDraw[$i] -gt 0) { $rdNz++ } }
+      Log "v0710 diag raw RenderIconDraw maxA=$rdMaxA nonzeroBytes=$rdNz"
+    }
+    [MicpeIcon]::DestroyIconPub($rawH)
+  }
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
@@ -2317,6 +2353,17 @@ public static class U32D {
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
+  # diagnostic: find the imageres id whose artwork matches the
+  # rendered taskbar gear on this runner build (the stock
+  # gear's resource id here; PrivateExtractIcons references
+  # render reliably, unlike the stock handle in this process)
+  $scanBest = 0; $scanBestId = 0
+  for ($scanId = -1; $scanId -ge -320; $scanId--) {
+    $scanR = Compare-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scanId
+    if ($scanR.ratio -gt $scanBest) { $scanBest = $scanR.ratio; $scanBestId = $scanId }
+    if ($scanBest -ge 0.98) { break }
+  }
+  Log "v0710 diag imageres gear scan best id=$scanBestId ratio=$([Math]::Round($scanBest, 3))"
   Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize 106 'taskbar Settings button' 8 'stock'
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
   $tbBmp.Dispose()
