@@ -846,6 +846,39 @@ function Get-RefPixels($refKind, $refIndex, $size) {
     } finally { $bm.Dispose(); $ic.Dispose() }
   } finally { [MicpeIcon]::DestroyIconPub($h) }
 }
+# Reference pixels for imageres $id extracted at $fromSize
+# and scaled to $size with GDI+ (premultiplied bitmap +
+# HighQualityBilinear). Used for the Settings gear (-121):
+# CopyImage copies of its icon render blank in this process
+# (PNG-frame copy), while the GetIconInfo rendering at the
+# native size is sound; GDI+ scaling of the premultiplied
+# pixels tracks the core's CopyImage scaling closely enough
+# for the identity compare at tolerance 24.
+function Get-GdiPlusScaledRef($id, $fromSize, $size) {
+  $src = [MicpeIcon]::ExtractPixels($imageresPath, $id, $fromSize)
+  if ($null -eq $src) { return $null }
+  $srcBmp = New-Object System.Drawing.Bitmap $fromSize, $fromSize, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+  $rect = New-Object System.Drawing.Rectangle 0, 0, $fromSize, $fromSize
+  $data = $srcBmp.LockBits($rect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $srcBmp.PixelFormat)
+  [System.Runtime.InteropServices.Marshal]::Copy($src, 0, $data.Scan0, $src.Length)
+  $srcBmp.UnlockBits($data)
+  $dstBmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+  $gr = [System.Drawing.Graphics]::FromImage($dstBmp)
+  $gr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+  $gr.DrawImage($srcBmp, 0, 0, $size, $size)
+  $gr.Dispose()
+  $bytes = New-Object byte[] ($size * $size * 4)
+  for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+    $c = $dstBmp.GetPixel($i, $j)
+    $o = ($j * $size + $i) * 4
+    $bytes[$o] = [byte][int]($c.B * $c.A / 255)
+    $bytes[$o + 1] = [byte][int]($c.G * $c.A / 255)
+    $bytes[$o + 2] = [byte][int]($c.R * $c.A / 255)
+    $bytes[$o + 3] = [byte]$c.A
+  } }
+  $dstBmp.Dispose(); $srcBmp.Dispose()
+  return $bytes
+}
 function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind = 'imageres') {
   $counts = @{}
   $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
@@ -2431,14 +2464,22 @@ public static class U32D {
     }
     return @{ ratio = $best; compared = $bestCompared }
   }
+  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -121, 32)) 32 'ref-imageres-121-32.png'
+  $diag121 = [MicpeIcon]::ExtractPixels($imageresPath, -121, 32)
+  if ($null -eq $diag121) { Log 'v0710 diag -121 ExtractPixels32 null' } else {
+    $dMaxA = 0; $dNz = 0
+    for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
+    for ($i = 0; $i -lt $diag121.Length; $i++) { if ($diag121[$i] -gt 0) { $dNz++ } }
+    Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz"
+  }
   $diagVariants = @(
     @('direct24', [MicpeIcon]::ExtractPixels($imageresPath, -121, 24)),
     @('scaled32', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 32, 24)),
-    @('scaled48', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 48, 24)),
-    @('scaled256', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 256, 24))
+    @('gdiplus32', (Get-GdiPlusScaledRef -121 32 24)),
+    @('gdiplus48', (Get-GdiPlusScaledRef -121 48 24))
   )
   foreach ($v in $diagVariants) {
-    foreach ($tol in @(8, 16, 32)) {
+    foreach ($tol in @(8, 16, 24, 32)) {
       $vr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $v[1] $tol
       Log "v0710 diag -121 $($v[0]) tol=$tol ratio=$([Math]::Round($vr.ratio, 3)) compared=$($vr.compared)"
     }
