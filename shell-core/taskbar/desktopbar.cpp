@@ -822,8 +822,8 @@ void Win11StatusCluster::Paint()
         for (int i = 0; i < 3; ++i) {
             float r = s * (0.30f + 0.25f * i);
             float px = 0, py = 0;
-            for (int k = 0; k <= 8; ++k) {
-                float a = 3.14159265f * (1.25f + 0.5f * k / 8.0f);
+            for (int k = 0; k <= 24; ++k) {
+                float a = 3.14159265f * (1.25f + 0.5f * k / 24.0f);
                 float nx = bx + r * cosf(a), ny = by + r * sinf(a);
                 if (k > 0)
                     MicpeDrawLineAA(canvas, px, py, nx, ny, wdt, ink);
@@ -843,14 +843,12 @@ void Win11StatusCluster::Paint()
         int x0 = x - s / 2, y0 = cy - s / 2;
         POINT cone[3] = {{x0 + s / 3, y0 + s / 4}, {x0 + s, y0}, {x0 + s, y0 + s}};
         HBRUSH br = CreateSolidBrush(ink);
-        HGDIOBJ ob = SelectObject(canvas, br);
-        HGDIOBJ op = SelectObject(canvas, GetStockObject(NULL_PEN));
         RECT body = {x0, y0 + s / 3, x0 + s / 3 + 1, y0 + 2 * s / 3};
         FillRect(canvas, &body, br);
-        Polygon(canvas, cone, 3);
-        SelectObject(canvas, op);
-        SelectObject(canvas, ob);
         DeleteObject(br);
+        // v0.7.10: the cone goes through the supersampled AA
+        // fill (the axis-aligned body keeps its plain rect).
+        MicpeFillPolygonAA(canvas, cone, 3, ink);
         float wdt = (float)DPI_SX(2);
         if (wdt < 1.4f) wdt = 1.4f;
         if (_muted) {
@@ -861,8 +859,8 @@ void Win11StatusCluster::Paint()
             for (int i = 0; i < 2; ++i) {
                 float r = s * (0.35f + 0.3f * i);
                 float px = 0, py = 0;
-                for (int k = 0; k <= 6; ++k) {
-                    float a = 3.14159265f * (-0.25f + 0.5f * k / 6.0f);
+                for (int k = 0; k <= 24; ++k) {
+                    float a = 3.14159265f * (-0.25f + 0.5f * k / 24.0f);
                     float nx = (x0 + s) + r * cosf(a), ny = cy + r * sinf(a);
                     if (k > 0)
                         MicpeDrawLineAA(canvas, px, py, nx, ny, wdt, ink);

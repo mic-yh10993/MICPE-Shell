@@ -306,6 +306,57 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     return changed >= need && ink >= 3;
 }
 
+// Render `icon` into a 32x32 top-down BGRA buffer over magenta
+// (the same rendering MicpeIconUsable judges). FALSE when the
+// render cannot be produced. Used by the v0.7.10 This PC seed
+// identity check: two extractions of the same resource render
+// pixel-identical buffers, a different artwork does not.
+static BOOL MicpeIconPixels32(HICON icon, DWORD *out)
+{
+    if (!icon || !out)
+        return FALSE;
+    const int px = 32;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc)
+        return FALSE;
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = px;
+    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp)
+            DeleteObject(bmp);
+        DeleteDC(dc);
+        return FALSE;
+    }
+    HGDIOBJ old = SelectObject(dc, bmp);
+    DWORD *pixels = (DWORD *)bits;
+    for (int i = 0; i < px * px; ++i)
+        pixels[i] = 0xFFFF00FF;
+    DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
+    memcpy(out, pixels, (size_t)px * px * sizeof(DWORD));
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    return TRUE;
+}
+
+// TRUE when both icons render pixel-identical at 32px (zero
+// tolerance: same resource, same rendering path).
+static BOOL MicpeIconsIdentical32(HICON a, HICON b)
+{
+    DWORD pa[32 * 32], pb[32 * 32];
+    if (!MicpeIconPixels32(a, pa) || !MicpeIconPixels32(b, pb))
+        return FALSE;
+    return memcmp(pa, pb, sizeof(pa)) == 0;
+}
+
 static void MicpeToWide(LPCTSTR s, LPWSTR out, int outChars)
 {
 #ifdef UNICODE
@@ -982,13 +1033,15 @@ static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
 // v0.7.4 system-known icons (explorer / settings), v0.7.5 corrected
 // to the app icons: File Explorer takes the genuine explorer.exe
 // app icon (not the plain Folder icon) and Settings takes the
-// Settings app icon (immersive control panel CLSID /
-// SystemSettings.exe / stock gear, not the classic Control Panel
-// icon). The File Explorer seed target is the core exe itself and
-// the Settings component exe carries only a generic app icon, so
-// their surfaces must not show the target's own icon: the system
-// app icon is resolved explicitly here and shared by the start
-// menu, the taskbar pinned icons and the seeded shortcuts.
+// Settings gear identity (v0.7.10: imageres gear direct read /
+// SystemSettings.exe / stock gear; the immersive Settings CLSID
+// route is gone — it yielded a two-person artwork). This PC
+// (v0.7.10) takes the imageres -109 artwork. The File Explorer
+// seed target is the core exe itself and the Settings component
+// exe carries only a generic app icon, so their surfaces must
+// not show the target's own icon: the system icon is resolved
+// explicitly here and shared by the start menu, the taskbar
+// pinned icons and the seeded shortcuts.
 // ---------------------------------------------------------------------------
 
 // Extract one icon resource at exactly `size` px and keep it only
@@ -1017,138 +1070,6 @@ static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
         return NULL;
     }
     return icon;
-}
-
-// Registry DefaultIcon routes for one known name, in priority
-// order. Each route is tried under HKCU then HKLM (the merged HKCR
-// view); a value pointing at our own core exe is a seeded built-in
-// override, never a system icon, and is skipped so the system
-// registration underneath still gets its chance.
-struct MicpeKnownRoute {
-    LPCTSTR keyPath;    // ...\DefaultIcon key, default value
-    LPCTSTR detailBase; // log detail without the root prefix
-};
-
-static int MicpeKnownRoutes(LPCTSTR name, const MicpeKnownRoute **routesOut)
-{
-    if (!name) {
-        *routesOut = NULL;
-        return 0;
-    }
-    // v0.7.5: explorer has no registry route (the Folder/Directory
-    // DefaultIcon chain yields the plain folder icon, not the File
-    // Explorer app icon); it resolves through the genuine
-    // explorer.exe app file below. Settings resolves through the
-    // immersive Settings CLSID, not the classic Control Panel CLSID.
-    static const MicpeKnownRoute settingsRoutes[] = {
-        { TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\{60632754-C523-4B62-B45C-4172DA012619}\\DefaultIcon"),
-          TEXT("Explorer/CLSID/{60632754-C523-4B62-B45C-4172DA012619}/DefaultIcon") },
-        { TEXT("Software\\Classes\\CLSID\\{60632754-C523-4B62-B45C-4172DA012619}\\DefaultIcon"),
-          TEXT("Classes/CLSID/{60632754-C523-4B62-B45C-4172DA012619}/DefaultIcon") },
-    };
-    if (_tcsicmp(name, TEXT("settings")) == 0) {
-        *routesOut = settingsRoutes;
-        return (int)(sizeof(settingsRoutes) / sizeof(settingsRoutes[0]));
-    }
-    *routesOut = NULL;
-    return 0;
-}
-
-// Walk the registry routes for `name`. With wantIcon set, the first
-// route whose value extracts usable at `size` wins and its HICON is
-// returned; otherwise the first route probing usable at 32px wins
-// and its (path, index) location is returned for shortcut seeding.
-// detailOut names the winning route (root + key) for the log.
-static BOOL MicpeKnownFromRegistry(LPCTSTR name, LPCTSTR exePath, int size,
-                                   BOOL wantIcon, HICON *iconOut,
-                                   LPTSTR pathOut, DWORD pathChars, int *indexOut,
-                                   LPTSTR detailOut, DWORD detailChars)
-{
-    const MicpeKnownRoute *routes = NULL;
-    int routeCount = MicpeKnownRoutes(name, &routes);
-    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
-    for (int r = 0; r < routeCount; ++r) {
-        for (int i = 0; i < 2; ++i) {
-            TCHAR value[MAX_PATH + 64];
-            if (!MicpeReadRegString(roots[i], routes[r].keyPath, NULL,
-                                    value, MAX_PATH + 64))
-                continue;
-            TCHAR path[MAX_PATH];
-            int index = 0;
-            if (MicpeParseDefaultIconValue(value, path, MAX_PATH, &index) != 1)
-                continue;
-            if (MicpeIsOurIconPath(path, exePath))
-                continue; // our seeded built-in, not a system icon
-            if (!MicpeFileExists(path))
-                continue;
-            if (wantIcon) {
-                HICON icon = MicpeExtractIconAtSize(path, index, size);
-                if (!icon)
-                    continue;
-                *iconOut = icon;
-            } else {
-                if (!MicpeProbeIconResource(path, index))
-                    continue;
-                if (FAILED(StringCchCopy(pathOut, pathChars, path)))
-                    continue;
-                *indexOut = index;
-            }
-            StringCchPrintf(detailOut, detailChars, TEXT("%s:%s"),
-                            i == 0 ? TEXT("HKCU") : TEXT("HKLM"),
-                            routes[r].detailBase);
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-// Shell route: SHGetFileInfo on the namespace CLSID (v0.7.8:
-// behind the worker-thread timeout guard), rejected when blank
-// or when the system image-list index is one of the generic
-// placeholders. The icon is resized to `size` when the shell
-// handed back a different size.
-static HICON MicpeKnownFromShell(LPCTSTR clsid, int size,
-                                 LPTSTR detailOut, DWORD detailChars)
-{
-    TCHAR name[MAX_PATH];
-    StringCchPrintf(name, MAX_PATH, TEXT("::%s"), clsid);
-    UINT flags = SHGFI_ICON | SHGFI_SYSICONINDEX |
-                 (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-    HICON shellIcon = NULL;
-    int shellIndex = -1;
-    if (!MicpeShellFileInfoGuarded(name, 0, flags, &shellIcon, &shellIndex) || !shellIcon)
-        return NULL;
-    int docIdx, appIdx;
-    MicpeGenericIconIndexes(&docIdx, &appIdx);
-    BOOL generic = (docIdx >= 0 && shellIndex == docIdx) ||
-                   (appIdx >= 0 && shellIndex == appIdx);
-    if (generic || !MicpeIconUsable(shellIcon, size)) {
-        DestroyIcon(shellIcon);
-        return NULL;
-    }
-    StringCchPrintf(detailOut, detailChars, TEXT("shell::%s"), clsid);
-    ICONINFO ii;
-    ZeroMemory(&ii, sizeof(ii));
-    if (GetIconInfo(shellIcon, &ii)) {
-        BITMAP bm;
-        BOOL dimsKnown = ii.hbmColor &&
-                         GetObject(ii.hbmColor, sizeof(bm), &bm) &&
-                         bm.bmWidth > 0 && bm.bmHeight > 0;
-        int w = dimsKnown ? (int)bm.bmWidth : size;
-        int h = dimsKnown ? (int)bm.bmHeight : size;
-        if (ii.hbmMask)
-            DeleteObject(ii.hbmMask);
-        if (ii.hbmColor)
-            DeleteObject(ii.hbmColor);
-        if (w != size || h != size) {
-            HICON copy = (HICON)CopyImage(shellIcon, IMAGE_ICON, size, size, 0);
-            if (copy) {
-                DestroyIcon(shellIcon);
-                return copy;
-            }
-        }
-    }
-    return shellIcon;
 }
 
 // Genuine Windows app exe usable as an icon source for `name`, or
@@ -1250,10 +1171,11 @@ static HICON MicpeKnownFromStock(LPCTSTR name, int size,
 
 // v0.7.8 direct table for the known names (ICON-DIRECTREAD-MAP):
 // settings takes the imageres gear (-67..-69), explorer the
-// imageres computer artwork (-109/-15), read straight out of the
-// resource directory before any registry or shell-service route.
-// With wantIcon set the HICON at `size` is returned; otherwise
-// the probing (path, index) location form is returned.
+// imageres computer artwork (-109/-15), thispc the This PC
+// artwork (-109, then -15), read straight out of the resource
+// directory before any registry or shell-service route. With
+// wantIcon set the HICON at `size` is returned; otherwise the
+// probing (path, index) location form is returned.
 static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
                                  HICON *iconOut,
                                  LPTSTR pathOut, DWORD pathChars, int *indexOut,
@@ -1261,6 +1183,7 @@ static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
 {
     static const int settingsIdx[3] = { -67, -68, -69 };
     static const int explorerIdx[2] = { -109, -15 };
+    static const int thispcIdx[2] = { -109, -15 };
     const int *indexes = NULL;
     int count = 0;
     if (!name)
@@ -1270,6 +1193,9 @@ static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
         count = 3;
     } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
         indexes = explorerIdx;
+        count = 2;
+    } else if (_tcsicmp(name, TEXT("thispc")) == 0) {
+        indexes = thispcIdx;
         count = 2;
     } else {
         return FALSE;
@@ -1310,21 +1236,23 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     if (MicpeIconCacheLookup(key, shared))
         return MicpeIconCopyChecked(shared, size);
 
-    TCHAR exePath[MAX_PATH] = TEXT("");
-    GetModuleFileName(NULL, exePath, MAX_PATH);
     HICON icon = NULL;
     LPCTSTR source = TEXT("none");
     TCHAR detail[256] = TEXT("no-usable-system-icon");
     if (name && (_tcsicmp(name, TEXT("explorer")) == 0 ||
-                 _tcsicmp(name, TEXT("settings")) == 0)) {
-        // Route order (v0.7.5 app-icon rule, v0.7.8 direct
-        // reads): explorer takes the genuine explorer.exe app
-        // icon first (the imageres -109 artwork is This PC, not
-        // File Explorer); settings takes the Settings CLSID
-        // registry route, then the shell namespace icon
-        // (guarded), then the genuine SystemSettings.exe app
-        // icon, then the stock gear. The direct imageres table
-        // is the last system resort for both.
+                 _tcsicmp(name, TEXT("settings")) == 0 ||
+                 _tcsicmp(name, TEXT("thispc")) == 0)) {
+        // Route order: explorer takes the genuine explorer.exe
+        // app icon first (the imageres -109 artwork is This PC,
+        // not File Explorer), then the direct table. Settings
+        // identity first (v0.7.10): the imageres gear by direct
+        // read, then the genuine SystemSettings.exe app icon,
+        // then the stock gear; the Settings CLSID {60632754}
+        // registry route is gone (it extracted a two-person
+        // artwork on the runner — usable but wrong). This PC
+        // takes the direct imageres -109 artwork (then -15);
+        // when the direct read fails the caller falls back to
+        // the built-in computer icon (resource 302).
         if (_tcsicmp(name, TEXT("explorer")) == 0) {
             if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
                                          NULL, 0, NULL, detail, 256)) {
@@ -1333,27 +1261,21 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                                             NULL, 0, NULL, detail, 256)) {
                 source = TEXT("system");
             }
-        } else if (MicpeKnownFromRegistry(name, exePath, size, TRUE, &icon,
-                                          NULL, 0, NULL, detail, 256)) {
-            source = TEXT("registry");
-        } else {
-            icon = MicpeKnownFromShell(
-                TEXT("{60632754-C523-4B62-B45C-4172DA012619}"),
-                size, detail, 256);
-            if (icon) {
+        } else if (_tcsicmp(name, TEXT("thispc")) == 0) {
+            if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                     NULL, 0, NULL, detail, 256)) {
                 source = TEXT("system");
-            } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
-                                                NULL, 0, NULL, detail, 256)) {
-                source = TEXT("system");
-            } else {
-                icon = MicpeKnownFromStock(name, size, detail, 256);
-                if (icon) {
-                    source = TEXT("system");
-                } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
-                                                NULL, 0, NULL, detail, 256)) {
-                    source = TEXT("system");
-                }
             }
+        } else if (MicpeKnownFromDirect(name, size, TRUE, &icon,
+                                        NULL, 0, NULL, detail, 256)) {
+            source = TEXT("system");
+        } else if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
+                                            NULL, 0, NULL, detail, 256)) {
+            source = TEXT("system");
+        } else {
+            icon = MicpeKnownFromStock(name, size, detail, 256);
+            if (icon)
+                source = TEXT("system");
         }
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
@@ -1605,36 +1527,29 @@ static void MicpeSeedArchiveVerbs()
 // (system-kept / seeded-builtin + reason) for CI assertions.
 // Per-file icons from real applications (exe resources) are
 // untouched.
-static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
-                                       LPCTSTR exePath, int resId)
+// Write a literal DefaultIcon value string (v0.7.10: the This PC
+// direct position "%SystemRoot%\System32\imageres.dll,-109")
+// under Software\Classes\<classesKey>\DefaultIcon, HKCU primary
+// + HKLM best-effort, same discipline as the built-in writer
+// below (which delegates here).
+static void MicpeWriteDefaultIconRawValue(LPCTSTR classesKey, LPCTSTR valueName,
+                                          LPCTSTR value)
 {
     TCHAR keyPath[MAX_PATH];
     StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), classesKey);
-    TCHAR value[MAX_PATH + 16];
-    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
-    // HKCU is the primary seed target. HKLM is written best-effort as
-    // well: namespace CLSID icons (Recycle Bin, This PC) are resolved
-    // by shell32 in ways that do not always honor the HKCU side of
-    // the merged HKCR view (observed on the CI runner: file-class
-    // icons took the HKCU override, desktop namespace icons did
-    // not). In PE the shell runs as SYSTEM and HKLM is writable; on
-    // a full Windows the HKLM write simply fails and HKCU stands.
     HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
     for (int i = 0; i < 2; ++i) {
         HKEY key = NULL;
         LONG rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, 0, KEY_WRITE,
                                  NULL, &key, NULL);
         if (rc != ERROR_SUCCESS && i == 1) {
-            // HKLM CLSID keys may deny administrators via DACL; the
-            // backup/restore open bypasses the DACL (PE runs as
-            // SYSTEM and holds the privileges).
             MicpeEnableBackupRestorePrivileges();
             rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
                                 KEY_WRITE, NULL, &key, NULL);
         }
-        TCHAR msg[384];
-        StringCchPrintf(msg, 384, TEXT("seed DefaultIcon %s %s -> -%d rc=%ld"),
-                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), classesKey, resId, rc);
+        TCHAR msg[512];
+        StringCchPrintf(msg, 512, TEXT("seed DefaultIcon %s %s -> %s rc=%ld"),
+                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), classesKey, value, rc);
         MicpeSeedLog(msg);
         if (rc != ERROR_SUCCESS)
             continue;
@@ -1644,20 +1559,26 @@ static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
     }
 }
 
+static void MicpeWriteDefaultIconValue(LPCTSTR classesKey, LPCTSTR valueName,
+                                       LPCTSTR exePath, int resId)
+{
+    TCHAR value[MAX_PATH + 16];
+    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
+    MicpeWriteDefaultIconRawValue(classesKey, valueName, value);
+}
+
 // Desktop namespace icons (Recycle Bin, This PC) are resolved by
 // shell32 from Explorer\CLSID\<clsid>\DefaultIcon, not from the
 // Classes\CLSID key (CI run 167: Classes HKCU+HKLM both seeded,
 // SHGetFileInfo still returned imageres.dll,-55). Seed that key
 // too, HKCU primary + HKLM best-effort with the same DACL bypass.
-static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
-                                        LPCTSTR exePath, int resId)
+static void MicpeWriteExplorerClsidRawValue(LPCTSTR clsid, LPCTSTR valueName,
+                                            LPCTSTR value)
 {
     TCHAR keyPath[MAX_PATH];
     StringCchPrintf(keyPath, MAX_PATH,
                     TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon"),
                     clsid);
-    TCHAR value[MAX_PATH + 16];
-    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
     HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
     for (int i = 0; i < 2; ++i) {
         HKEY key = NULL;
@@ -1668,9 +1589,9 @@ static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
             rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
                                 KEY_WRITE, NULL, &key, NULL);
         }
-        TCHAR msg[384];
-        StringCchPrintf(msg, 384, TEXT("seed ExplorerCLSID %s %s -> -%d rc=%ld"),
-                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), clsid, resId, rc);
+        TCHAR msg[512];
+        StringCchPrintf(msg, 512, TEXT("seed ExplorerCLSID %s %s -> %s rc=%ld"),
+                        i == 0 ? TEXT("HKCU") : TEXT("HKLM"), clsid, value, rc);
         MicpeSeedLog(msg);
         if (rc != ERROR_SUCCESS)
             continue;
@@ -1678,6 +1599,14 @@ static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
                       (DWORD)((lstrlen(value) + 1) * sizeof(TCHAR)));
         RegCloseKey(key);
     }
+}
+
+static void MicpeWriteExplorerClsidIcon(LPCTSTR clsid, LPCTSTR valueName,
+                                        LPCTSTR exePath, int resId)
+{
+    TCHAR value[MAX_PATH + 16];
+    StringCchPrintf(value, MAX_PATH + 16, TEXT("%s,-%d"), exePath, resId);
+    MicpeWriteExplorerClsidRawValue(clsid, valueName, value);
 }
 
 // Shortcut arrow overlay: DefView and every IShellView draw the
@@ -1814,6 +1743,97 @@ static BOOL MicpeSystemIconUsable(LPCTSTR classesKey, LPCTSTR valueName,
     return FALSE;
 }
 
+// The (path, index) of the system DefaultIcon registered at
+// keyPath (HKCU first, then HKLM, skipping our own seeded
+// built-in values so the system registration beneath is judged).
+// FALSE when no system value is registered.
+static BOOL MicpeSystemIconLocation(LPCTSTR keyPath, LPCTSTR valueName,
+                                    LPCTSTR exePath, LPTSTR pathOut,
+                                    DWORD pathChars, int *indexOut)
+{
+    HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+    for (int i = 0; i < 2; ++i) {
+        TCHAR value[MAX_PATH + 64];
+        if (!MicpeReadRegString(roots[i], keyPath, valueName, value, MAX_PATH + 64))
+            continue;
+        TCHAR path[MAX_PATH];
+        int index = 0;
+        if (MicpeParseDefaultIconValue(value, path, MAX_PATH, &index) != 1)
+            continue;
+        if (MicpeIsOurIconPath(path, exePath))
+            continue; // our seeded built-in: judge the system value beneath
+        if (FAILED(StringCchCopy(pathOut, pathChars, path)))
+            continue;
+        *indexOut = index;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+// v0.7.10 This PC identity seed: usability is not identity. The
+// registered system icon is extracted and pixel-compared with
+// the imageres -109 artwork at 32px (zero tolerance — same
+// resource, same rendering). A match keeps the system value
+// (stale built-in overrides of ours are removed); a mismatch —
+// or no system value at all — rewrites the key to the direct
+// position "%SystemRoot%\System32\imageres.dll,-109"; only when
+// the -109 direct read itself fails does the built-in computer
+// icon (302) fill in. The verdict carries identity=match /
+// rewritten-direct / builtin for CI.
+static void MicpeSeedThisPcIdentity(LPCTSTR keyPath, LPCTSTR valueName,
+                                    LPCTSTR exePath, BOOL explorerClsid,
+                                    LPCTSTR label)
+{
+    TCHAR imageres[MAX_PATH];
+    BOOL haveImageres = MicpeSystemToolPath(TEXT("System32\\imageres.dll"), imageres, MAX_PATH);
+    HICON refIcon = haveImageres ? MicpeDirectResourceIcon(imageres, -109, 32) : NULL;
+    TCHAR reason[128] = TEXT("no-system-value");
+    BOOL identityMatch = FALSE;
+    if (refIcon) {
+        TCHAR sysPath[MAX_PATH];
+        int sysIndex = 0;
+        if (MicpeSystemIconLocation(keyPath, valueName, exePath, sysPath, MAX_PATH, &sysIndex)) {
+            HICON sysIcon = MicpeExtractIconAtSize(sysPath, sysIndex, 32);
+            if (sysIcon) {
+                identityMatch = MicpeIconsIdentical32(sysIcon, refIcon);
+                StringCchCopy(reason, 128,
+                              identityMatch ? TEXT("pixel-identical") : TEXT("pixel-differs"));
+                DestroyIcon(sysIcon);
+            } else {
+                StringCchCopy(reason, 128, TEXT("system-extract-failed"));
+            }
+        }
+    }
+    TCHAR msg[512];
+    if (identityMatch) {
+        MicpeRemoveOurIconValue(HKEY_CURRENT_USER, keyPath, valueName, exePath);
+        MicpeRemoveOurIconValue(HKEY_LOCAL_MACHINE, keyPath, valueName, exePath);
+        StringCchPrintf(msg, 512, TEXT("icon-seed %s%s system-kept identity=match reason=%s"),
+                        label, valueName ? TEXT(" (named)") : TEXT(""), reason);
+        MicpeSeedLog(msg);
+    } else if (refIcon) {
+        StringCchPrintf(msg, 512, TEXT("icon-seed %s%s rewritten-direct identity=rewritten-direct reason=%s"),
+                        label, valueName ? TEXT(" (named)") : TEXT(""), reason);
+        MicpeSeedLog(msg);
+        if (explorerClsid)
+            MicpeWriteExplorerClsidRawValue(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), valueName,
+                                            TEXT("%SystemRoot%\\System32\\imageres.dll,-109"));
+        else
+            MicpeWriteDefaultIconRawValue(TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), valueName,
+                                          TEXT("%SystemRoot%\\System32\\imageres.dll,-109"));
+    } else {
+        StringCchPrintf(msg, 512, TEXT("icon-seed %s%s seeded-builtin res=-302 identity=builtin reason=direct-109-unavailable"),
+                        label, valueName ? TEXT(" (named)") : TEXT(""));
+        MicpeSeedLog(msg);
+        if (explorerClsid)
+            MicpeWriteExplorerClsidIcon(TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), valueName, exePath, 302);
+        else
+            MicpeWriteDefaultIconValue(TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), valueName, exePath, 302);
+    }
+    if (refIcon)
+        DestroyIcon(refIcon);
+}
+
 // Smart DefaultIcon seed for one Classes key: keep a usable system
 // icon, write the built-in override only into a gap. The verdict
 // (system-kept / seeded-builtin + reason) goes to the seed log.
@@ -1821,6 +1841,13 @@ static void MicpeSeedDefaultIconSmart(LPCTSTR classesKey, LPCTSTR valueName,
                                       LPCTSTR exePath, int resId,
                                       int probeKind, LPCTSTR probeArg)
 {
+    // v0.7.10: This PC is identity-seeded, not usability-seeded.
+    if (_tcsicmp(classesKey, TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}")) == 0) {
+        TCHAR keyPath[MAX_PATH];
+        StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), classesKey);
+        MicpeSeedThisPcIdentity(keyPath, valueName, exePath, FALSE, classesKey);
+        return;
+    }
     TCHAR reason[128];
     BOOL systemUsable = MicpeSystemIconUsable(classesKey, valueName, exePath,
                                               probeKind, probeArg, reason, 128);
@@ -1848,6 +1875,13 @@ static void MicpeSeedExplorerClsidSmart(LPCTSTR clsid, LPCTSTR valueName,
     StringCchPrintf(keyPath, MAX_PATH,
                     TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon"),
                     clsid);
+    // v0.7.10: This PC is identity-seeded, not usability-seeded.
+    if (_tcsicmp(clsid, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}")) == 0) {
+        TCHAR label[MAX_PATH];
+        StringCchPrintf(label, MAX_PATH, TEXT("ExplorerCLSID %s"), clsid);
+        MicpeSeedThisPcIdentity(keyPath, valueName, exePath, TRUE, label);
+        return;
+    }
     HKEY roots[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
     BOOL oursFound[2] = { FALSE, FALSE };
     BOOL systemUsable = FALSE;
@@ -1990,27 +2024,51 @@ void MicpeSeedBuiltinIconsFast()
     // named by Shell Icons 29 at first use).
     MicpeSeedNoShortcutArrow(exePath);
     MicpeSeedHideRecycleDesktop();
+    // v0.7.10: This PC gap-fill writes the imageres -109 direct
+    // position (file-existence check only, still extraction-free)
+    // so the first frame already carries the right artwork; the
+    // probe stage verifies identity and falls back to the
+    // built-in 302 when the -109 direct read itself fails.
+    TCHAR imageresPath[MAX_PATH];
+    BOOL haveImageres = MicpeSystemToolPath(TEXT("System32\\imageres.dll"), imageresPath, MAX_PATH);
     for (size_t i = 0; i < sizeof(kMicpeIconSeeds) / sizeof(kMicpeIconSeeds[0]); ++i) {
         const MicpeIconSeedEntry &e = kMicpeIconSeeds[i];
+        BOOL isThisPc = e.explorerClsid
+            ? _tcsicmp(e.explorerClsid, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}")) == 0
+            : _tcsicmp(e.key, TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}")) == 0;
         TCHAR keyPath[MAX_PATH];
         if (e.explorerClsid) {
             StringCchPrintf(keyPath, MAX_PATH,
                             TEXT("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\CLSID\\%s\\DefaultIcon"),
                             e.explorerClsid);
             if (!MicpeDefaultIconRegistered(keyPath, e.valueName)) {
-                MicpeWriteExplorerClsidIcon(e.explorerClsid, e.valueName, exePath, e.resId);
                 TCHAR msg[384];
-                StringCchPrintf(msg, 384, TEXT("icon-seed-fast ExplorerCLSID %s%s seeded-builtin res=-%d (no registered value)"),
-                                e.explorerClsid, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                if (isThisPc && haveImageres) {
+                    MicpeWriteExplorerClsidRawValue(e.explorerClsid, e.valueName,
+                                                    TEXT("%SystemRoot%\\System32\\imageres.dll,-109"));
+                    StringCchPrintf(msg, 384, TEXT("icon-seed-fast ExplorerCLSID %s%s rewritten-direct identity=rewritten-direct (no registered value)"),
+                                    e.explorerClsid, e.valueName ? TEXT(" (named)") : TEXT(""));
+                } else {
+                    MicpeWriteExplorerClsidIcon(e.explorerClsid, e.valueName, exePath, e.resId);
+                    StringCchPrintf(msg, 384, TEXT("icon-seed-fast ExplorerCLSID %s%s seeded-builtin res=-%d (no registered value)"),
+                                    e.explorerClsid, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                }
                 MicpeSeedLog(msg);
             }
         } else {
             StringCchPrintf(keyPath, MAX_PATH, TEXT("Software\\Classes\\%s\\DefaultIcon"), e.key);
             if (!MicpeDefaultIconRegistered(keyPath, e.valueName)) {
-                MicpeWriteDefaultIconValue(e.key, e.valueName, exePath, e.resId);
                 TCHAR msg[384];
-                StringCchPrintf(msg, 384, TEXT("icon-seed-fast %s%s seeded-builtin res=-%d (no registered value)"),
-                                e.key, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                if (isThisPc && haveImageres) {
+                    MicpeWriteDefaultIconRawValue(e.key, e.valueName,
+                                                  TEXT("%SystemRoot%\\System32\\imageres.dll,-109"));
+                    StringCchPrintf(msg, 384, TEXT("icon-seed-fast %s%s rewritten-direct identity=rewritten-direct (no registered value)"),
+                                    e.key, e.valueName ? TEXT(" (named)") : TEXT(""));
+                } else {
+                    MicpeWriteDefaultIconValue(e.key, e.valueName, exePath, e.resId);
+                    StringCchPrintf(msg, 384, TEXT("icon-seed-fast %s%s seeded-builtin res=-%d (no registered value)"),
+                                    e.key, e.valueName ? TEXT(" (named)") : TEXT(""), e.resId);
+                }
                 MicpeSeedLog(msg);
             }
         }

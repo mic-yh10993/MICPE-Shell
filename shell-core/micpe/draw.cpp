@@ -343,6 +343,93 @@ void MicpeDrawLineAA(HDC dc, float x1, float y1, float x2, float y2, float width
     DeleteObject(bmp);
 }
 
+void MicpeFillPolygonAA(HDC dc, const POINT *points, int count, COLORREF color)
+{
+    if (!dc || !points || count < 3)
+        return;
+    int l = points[0].x, t = points[0].y, r = l, b = t;
+    for (int i = 1; i < count; ++i) {
+        if (points[i].x < l) l = points[i].x;
+        if (points[i].x > r) r = points[i].x;
+        if (points[i].y < t) t = points[i].y;
+        if (points[i].y > b) b = points[i].y;
+    }
+    int w = r - l;
+    int h = b - t;
+    // GDI fallback, used whenever the supersampled path cannot
+    // run (oversize bounds, allocation failure).
+    HBRUSH brush = CreateSolidBrush(color);
+    if (w <= 0 || h <= 0 || w > 512 || h > 512 || count > 64) {
+        if (brush) {
+            HGDIOBJ ob = SelectObject(dc, brush);
+            HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+            Polygon(dc, points, count);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(brush);
+        }
+        return;
+    }
+    const int SS = 4;
+    DWORD *ssPx = NULL;
+    HBITMAP ssBmp = CreateArgbDib(w * SS, h * SS, &ssPx);
+    DWORD *outPx = NULL;
+    HBITMAP outBmp = ssBmp ? CreateArgbDib(w, h, &outPx) : NULL;
+    HDC mem = (ssBmp && outBmp) ? CreateCompatibleDC(dc) : NULL;
+    if (!mem) {
+        if (ssBmp)
+            DeleteObject(ssBmp);
+        if (outBmp)
+            DeleteObject(outBmp);
+        if (brush) {
+            HGDIOBJ ob = SelectObject(dc, brush);
+            HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+            Polygon(dc, points, count);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(brush);
+        }
+        return;
+    }
+    if (brush)
+        DeleteObject(brush);
+    for (int i = 0; i < w * SS * h * SS; ++i)
+        ssPx[i] = 0;
+    POINT scaled[64];
+    for (int i = 0; i < count; ++i) {
+        scaled[i].x = (points[i].x - l) * SS;
+        scaled[i].y = (points[i].y - t) * SS;
+    }
+    HGDIOBJ old = SelectObject(mem, ssBmp);
+    HBRUSH white = CreateSolidBrush(RGB(255, 255, 255));
+    HGDIOBJ ob = SelectObject(mem, white);
+    HGDIOBJ op = SelectObject(mem, GetStockObject(NULL_PEN));
+    Polygon(mem, scaled, count);
+    SelectObject(mem, op);
+    SelectObject(mem, ob);
+    if (white)
+        DeleteObject(white);
+    // Downsample: coverage = share of filled subpixels (white
+    // fill leaves 0x00FFFFFF; untouched subpixels stay 0).
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int hit = 0;
+            for (int sy = 0; sy < SS; ++sy)
+                for (int sx = 0; sx < SS; ++sx)
+                    if (ssPx[(y * SS + sy) * (w * SS) + x * SS + sx] != 0)
+                        ++hit;
+            outPx[y * w + x] = Premultiplied(color, hit * 255 / (SS * SS));
+        }
+    }
+    SelectObject(mem, outBmp);
+    BLENDFUNCTION bf = PerPixelAlpha();
+    AlphaBlend(dc, l, t, w, h, mem, 0, 0, w, h, bf);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(ssBmp);
+    DeleteObject(outBmp);
+}
+
 void MicpeDrawAvatarAA(HDC dc, const RECT &rc, COLORREF disc, COLORREF glyph)
 {
     int w = rc.right - rc.left;

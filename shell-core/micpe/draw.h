@@ -32,6 +32,14 @@ void MicpeStrokeRoundRectAA(HDC dc, const RECT &rc, int radius, COLORREF color, 
 // temporary bitmap of the segment's bounding box.
 void MicpeDrawLineAA(HDC dc, float x1, float y1, float x2, float y2, float width, COLORREF color);
 
+// Anti-aliased filled polygon (v0.7.10): the polygon is filled
+// white into a 4x supersampled off-screen DIB, downsampled to
+// per-pixel coverage, and premultiplied-blended into dc in
+// `color`. Points are device pixels in dc coordinates. Falls
+// back to a plain GDI Polygon when the off-screen path cannot
+// run, so the figure is never left undrawn.
+void MicpeFillPolygonAA(HDC dc, const POINT *points, int count, COLORREF color);
+
 // Round "person" avatar glyph (head and shoulders in glyph colour on a
 // disc) scaled to the square rc, rendered with per-pixel coverage so the
 // disc edge and the head/shoulder silhouette are smooth.

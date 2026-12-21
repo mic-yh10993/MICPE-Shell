@@ -878,11 +878,15 @@ void NotifyArea::UpdateIcons()
 // for the opposite taskbar shade (white glyphs on the light bar,
 // black glyphs on the dark bar) are invisible; recolor their
 // near-white / near-black pixels to the taskbar text colour,
-// preserving alpha. Colourful icons keep their artwork untouched:
-// recoloring applies only when at least 85% of the opaque pixels
-// are near-white (light bar) or near-black (dark bar). Returns a
-// new HICON the caller destroys, or NULL when no recolor is
-// needed (draw the original).
+// preserving alpha. Colourful icons keep their artwork untouched.
+// v0.7.10: the verdict judges the achromatic share — recoloring
+// applies when at least 80% of the achromatic (low-saturation)
+// opaque pixels are near-white (light bar) or near-black (dark
+// bar), and only those achromatic pixels are repainted, so a
+// coloured badge on a white glyph no longer vetoes the recolor
+// and keeps its own colour. Returns a new HICON the caller
+// destroys, or NULL when no recolor is needed (draw the
+// original).
 static HICON MicpeTrayContrastIcon(HICON src, int size)
 {
     if (!src || size <= 0)
@@ -938,7 +942,7 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
     ReleaseDC(NULL, screenDc);
 
     DWORD *px = (DWORD *)bits;
-    int opaque = 0, nearWhite = 0, nearBlack = 0;
+    int opaque = 0, achromatic = 0, nearWhite = 0, nearBlack = 0;
     bool anyAlpha = false;
     for (int i = 0; i < total; ++i) {
         if ((BYTE)(px[i] >> 24) > 0)
@@ -979,25 +983,34 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
                 continue;
             ++opaque;
             BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
-            if (r >= 235 && g >= 235 && b >= 235)
-                ++nearWhite;
-            if (r <= 20 && g <= 20 && b <= 20)
-                ++nearBlack;
+            // v0.7.10: judge by the achromatic share, not by all
+            // opaque pixels — a white speaker with a red mute
+            // badge is still a white glyph on the light bar, and
+            // the badge must not veto the recolor.
+            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            if (mx - mn <= 24) {
+                ++achromatic;
+                if (mn >= 232)
+                    ++nearWhite;
+                if (mx <= 24)
+                    ++nearBlack;
+            }
         }
     }
     free(maskBits);
 
-    bool recolor = opaque > 0 &&
-                   ((lightBar && nearWhite * 100 >= opaque * 85) ||
-                    (!lightBar && nearBlack * 100 >= opaque * 85));
+    bool recolor = achromatic > 0 &&
+                   ((lightBar && nearWhite * 100 >= achromatic * 80) ||
+                    (!lightBar && nearBlack * 100 >= achromatic * 80));
     {
         static HICON loggedFor = NULL;
         static int loggedLight = -1;
         if (loggedFor != src || loggedLight != (int)lightBar) {
             loggedFor = src;
             loggedLight = (int)lightBar;
-            MicpeTaskbarLog(TEXT("tray contrast check lightBar=%d opaque=%d nearWhite=%d nearBlack=%d recolor=%d"),
-                            (int)lightBar, opaque, nearWhite, nearBlack, (int)recolor);
+            MicpeTaskbarLog(TEXT("tray contrast check lightBar=%d opaque=%d achromatic=%d nearWhite=%d nearBlack=%d recolor=%d"),
+                            (int)lightBar, opaque, achromatic, nearWhite, nearBlack, (int)recolor);
         }
     }
     if (!recolor) {
@@ -1013,8 +1026,11 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
         if (a < 200)
             continue;
         BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
-        bool hit = lightBar ? (r >= 235 && g >= 235 && b >= 235)
-                            : (r <= 20 && g <= 20 && b <= 20);
+        // Only achromatic near-white / near-black pixels take
+        // the text colour; saturated badge pixels keep theirs.
+        int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        bool hit = (mx - mn <= 24) && (lightBar ? mn >= 232 : mx <= 24);
         if (hit)
             px[i] = ((DWORD)a << 24) | ((DWORD)fr << 16) | ((DWORD)fgc << 8) | fb;
     }
@@ -1035,8 +1051,8 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
         static HICON loggedFor = NULL;
         if (loggedFor != src) {
             loggedFor = src;
-            MicpeTaskbarLog(TEXT("tray contrast recolor lightBar=%d opaque=%d nearWhite=%d nearBlack=%d"),
-                            (int)lightBar, opaque, nearWhite, nearBlack);
+            MicpeTaskbarLog(TEXT("tray contrast recolor lightBar=%d opaque=%d achromatic=%d nearWhite=%d nearBlack=%d"),
+                            (int)lightBar, opaque, achromatic, nearWhite, nearBlack);
         }
     }
     return out;

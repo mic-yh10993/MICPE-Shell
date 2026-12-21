@@ -403,6 +403,25 @@ function Save-Crop($bmp, $rect, $name) {
   $crop.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
   $crop.Dispose()
 }
+# v0.7.10: the taskbar's right-end 260x48 zone at 3x (nearest
+# neighbour, so anti-aliasing stays honestly visible) for the
+# tray/status-cluster rendering evidence.
+function Save-ZoomCrop($path, $name) {
+  $src = [System.Drawing.Bitmap]::FromFile($path)
+  $w = [int](260 * $scale); $h = $src.Height
+  $x = $src.Width - $w
+  if ($x -lt 0) { $x = 0; $w = $src.Width }
+  $crop = $src.Clone((New-Object System.Drawing.Rectangle $x,0,$w,$h), $src.PixelFormat)
+  $zoom = New-Object System.Drawing.Bitmap ($w * 3), ($h * 3)
+  $g = [System.Drawing.Graphics]::FromImage($zoom)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::NearestNeighbor
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::Half
+  $g.DrawImage($crop, 0, 0, $w * 3, $h * 3)
+  $g.Dispose()
+  $zoom.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
+  $zoom.Dispose(); $crop.Dispose(); $src.Dispose()
+  Log "saved zoom crop $name (${w}x$h at 3x)"
+}
 
 # ---- stage install dir (same layout as the PE image) ----
 $install = Join-Path $env:SystemRoot 'System32\MICPE\MICPE-Shell'
@@ -530,6 +549,48 @@ public static class MicpeIcon {
     DestroyIcon(icons[0]);
     return s;
   }
+  // BGRA pixels of the icon (file, index) rendered at size x
+  // size, or null. RGB is premultiplied (the form GDI icon
+  // bitmaps carry); A comes from the colour bitmap when it has
+  // alpha, else from the 1bpp mask (255 opaque / 0 clear).
+  // v0.7.10 icon-identity gates compare screenshot regions
+  // against this reference rendering.
+  public static byte[] ExtractPixels(string file, int index, int size) {
+    var icons = new IntPtr[1]; var ids = new uint[1];
+    uint n = PrivateExtractIconsW(file, index, size, size, icons, ids, 1, 0);
+    if (n == 0 || icons[0] == IntPtr.Zero) return null;
+    try {
+      ICONINFO ii;
+      if (!GetIconInfo(icons[0], out ii)) return null;
+      try {
+        if (ii.hbmColor == IntPtr.Zero) return null;
+        IntPtr hdc = CreateCompatibleDC(IntPtr.Zero);
+        if (hdc == IntPtr.Zero) return null;
+        try {
+          int w, h;
+          byte[] color = Dib32(hdc, ii.hbmColor, out w, out h);
+          if (color == null || w != size || h != size) return null;
+          bool anyAlpha = false;
+          for (int i = 3; i < color.Length; i += 4) if (color[i] > 16) { anyAlpha = true; break; }
+          if (!anyAlpha && ii.hbmMask != IntPtr.Zero) {
+            int mw, mh;
+            byte[] mask = Dib32(hdc, ii.hbmMask, out mw, out mh);
+            if (mask != null && mw == w && mh == h) {
+              for (int i = 0; i < w * h; i++) {
+                int o = i * 4;
+                bool op = mask[o] == 0 && mask[o + 1] == 0 && mask[o + 2] == 0;
+                color[o + 3] = op ? (byte)255 : (byte)0;
+              }
+            }
+          }
+          return color;
+        } finally { DeleteDC(hdc); }
+      } finally {
+        if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+      }
+    } finally { DestroyIcon(icons[0]); }
+  }
   public static int[] GenericAppStats() {
     var info = new SHFILEINFO();
     // SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES, FILE_ATTRIBUTE_NORMAL
@@ -547,6 +608,64 @@ Log "v079 taskmgr icon opaque=$($tmIconStats[0]) colors=$($tmIconStats[1]) hash=
 Assert ($tmIconStats[0] -gt 100) 'v079: taskmgr exe icon extracts with real pixels'
 Assert ($tmIconStats[1] -gt 8) 'v079: taskmgr exe icon is not a flat/blank placeholder'
 Assert ($tmIconStats[2] -ne $genericStats[2]) 'v079: taskmgr exe icon is not the generic app icon'
+# ---- v0.7.10: icon identity gates ----
+# A usable icon is not necessarily the right icon (v0.7.9 shipped
+# a drive glyph for This PC and a two-person artwork for
+# Settings, both pixel-usable). Identity gates compare the
+# screenshot region against a reference rendering of the exact
+# imageres resource: pixels the reference draws opaque
+# (alpha >= 240) must match within +/-8 per channel after
+# blending over the region's local background (the modal colour
+# of the ring around the region), for at least 90% of compared
+# pixels. A +/-2 px placement search absorbs frame offsets; a
+# wrong artwork matches at no offset.
+$imageresPath = Join-Path $env:SystemRoot 'System32\imageres.dll'
+function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
+  $ref = [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $size)
+  if ($null -eq $ref) { return @{ ratio = 0; compared = 0 } }
+  $counts = @{}
+  $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
+  $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
+  for ($j = $by0; $j -le $by1; $j++) { for ($i = $bx0; $i -le $bx1; $i++) {
+    if ($i -ge $x -and $i -lt ($x + $size) -and $j -ge $y -and $j -lt ($y + $size)) { continue }
+    $c = $bmp.GetPixel($i, $j)
+    $k = ($c.R -shl 16) -bor ($c.G -shl 8) -bor $c.B
+    if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
+  } }
+  $bgKey = 0; $bgBest = -1
+  foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
+  $bgR = ($bgKey -shr 16) -band 255; $bgG = ($bgKey -shr 8) -band 255; $bgB = $bgKey -band 255
+  $best = 0; $bestCompared = 0
+  foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
+    $offParts = $offStr.Split(',')
+    $offX = [int]$offParts[0]; $offY = [int]$offParts[1]
+    $compared = 0; $matched = 0
+    for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+      $o = ($j * $size + $i) * 4
+      $a = [int]$ref[$o + 3]
+      if ($a -lt 240) { continue }
+      $px = $x + $offX + $i; $py = $y + $offY + $j
+      if ($px -lt 0 -or $py -lt 0 -or $px -ge $bmp.Width -or $py -ge $bmp.Height) { continue }
+      $c = $bmp.GetPixel($px, $py)
+      $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
+      $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
+      $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
+      if ([Math]::Abs($c.R - $er) -le 8 -and [Math]::Abs($c.G - $eg) -le 8 -and [Math]::Abs($c.B - $eb) -le 8) { $matched++ }
+      $compared++
+    } }
+    if ($compared -gt 0) {
+      $ratio = $matched / $compared
+      if ($ratio -gt $best) { $best = $ratio; $bestCompared = $compared }
+      if ($best -ge 0.95) { break }
+    }
+  }
+  return @{ ratio = $best; compared = $bestCompared }
+}
+function Assert-IconIdentity($bmp, $x, $y, $size, $refIndex, $label) {
+  $r = Compare-IconIdentity $bmp $x $y $size $refIndex
+  Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size vs imageres $refIndex"
+  Assert ($r.compared -ge 60 -and $r.ratio -ge 0.9) "v0710: $label icon is the imageres $refIndex artwork (pixel identity)"
+}
 # v0.5.1: force the self-painted Win11 caption in the Rust components so
 # the captures prove the no-DWM caption (the runner has DWM, the PE does
 # not). The core ignores this variable.
@@ -617,7 +736,7 @@ try {
   # (existence-checked targets) in both start-menu layers plus
   # the desktop This PC shortcut, before the core starts.
   $fxWsh = New-Object -ComObject WScript.Shell
-  function New-FixtureShortcut($lnkPath, $target) {
+  function New-FixtureShortcut($lnkPath, $target, $iconLocation) {
     if (-not (Test-Path $target)) { Log "fixture: target missing, skip $lnkPath -> $target"; return }
     New-Item -ItemType Directory -Force (Split-Path $lnkPath) | Out-Null
     # WScript.Shell mangles non-ANSI shortcut names (run 264: Save
@@ -627,9 +746,10 @@ try {
     $fxSc = $fxWsh.CreateShortcut($tmpLnk)
     $fxSc.TargetPath = $target
     $fxSc.WorkingDirectory = Split-Path $target
+    if ($iconLocation) { $fxSc.IconLocation = $iconLocation }
     $fxSc.Save()
     Move-Item $tmpLnk $lnkPath -Force
-    Log "fixture shortcut: $lnkPath -> $target"
+    Log "fixture shortcut: $lnkPath -> $target icon=$iconLocation"
   }
   $fxStart = [Environment]::GetFolderPath('StartMenu')
   $fxPrograms = [Environment]::GetFolderPath('Programs')
@@ -647,7 +767,10 @@ try {
     New-FixtureShortcut (Join-Path $fxStart $fxApp[0]) $fxApp[1]
     New-FixtureShortcut (Join-Path $fxPrograms $fxApp[0]) $fxApp[1]
   }
-  New-FixtureShortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) '此电脑.lnk') $core
+  # v0.7.10: the This PC desktop shortcut carries the imageres
+  # -109 icon location (PECMD does the same in PE); without it
+  # the link fell back to the core exe's own folder artwork.
+  New-FixtureShortcut (Join-Path ([Environment]::GetFolderPath('Desktop')) '此电脑.lnk') $core "$env:SystemRoot\System32\imageres.dll,-109"
   $coreProc = Start-Process $core -ArgumentList '-desktop' -PassThru
   $corePid = [uint32]$coreProc.Id
   Log "core pid=$corePid"
@@ -875,6 +998,12 @@ public static class IconLoc {
   Log "This PC overlay zone: white=$($pcStats.white)"
   Assert ($pcStats.white -lt 40) 'desktop This PC icon has no arrow overlay (no white arrow badge)'
   Save-Crop $abmp $pcRect 'desktop-arrow-thispc-crop.png'
+  # v0.7.10: the desktop This PC icon must BE the imageres -109
+  # artwork (the .lnk icon location), not merely non-blank.
+  $pcSide = [Math]::Min($pcRect[2] - $pcRect[0], $pcRect[3] - $pcRect[1])
+  $pcX = $pcRect[0] + [int](($pcRect[2] - $pcRect[0] - $pcSide) / 2)
+  $pcY = $pcRect[1] + [int](($pcRect[3] - $pcRect[1] - $pcSide) / 2)
+  Assert-IconIdentity $abmp $pcX $pcY $pcSide -109 'desktop This PC'
   $abmp.Dispose()
   Remove-Item $arrowLnk -Force
   Start-Sleep -Seconds 1
@@ -1135,6 +1264,15 @@ public static class IconLoc {
   $navIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 14 150 40 420
   Log "nav icon column non-bg pixels: $navIconPx"
   Assert ($navIconPx -gt 250) 'nav icons render (non-blank icon column)'
+  # v0.7.10: the nav This PC row (index 7: body_y 120 + 4 +
+  # 7*36 = 376, icon at x 20..40, y 384..404 at 96 dpi) must
+  # carry the imageres -109 artwork via known("thispc"), not
+  # the fixed-drive glyph it borrowed before.
+  $navBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer.png'))
+  Assert-IconIdentity $navBmp 20 384 20 -109 'explorer nav This PC'
+  Save-Crop $navBmp @(20, 384, 40, 404) 'explorer-nav-thispc-crop.png'
+  $navBmp.Dispose()
+  Assert (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct imageres -109' 6) 'v0710: nav This PC resolves via direct imageres -109 (Rust log)'
   $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 84 560 112
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
@@ -1828,10 +1966,15 @@ public static class U32C {
   # v0.7.4: the Settings window icon (taskbar button, Alt-Tab,
   # self-drawn caption via WM_GETICON) is the system Settings icon.
   $logNow = Get-Content $openLog -Raw
-  Assert ($logNow -match 'icon known:settings:\d+ source=(registry|system)') 'settings window icon resolves from system chain (log)'
+  Assert ($logNow -match 'icon known:settings:\d+ source=system') 'settings window icon resolves from system chain (log)'
   # v0.7.5: the Settings icon is the Settings app icon, never the
   # classic Control Panel icon route.
-  Assert ($logNow -match 'icon known:settings:\d+ source=(registry|system) detail=(.*60632754.*|app:SystemSettings\.exe,0|stock:SIID_SETTINGS)') 'settings icon is the Settings app icon (log)'
+  # v0.7.10: Settings identity first — the gear routes only.
+  # The {60632754} CLSID DefaultIcon route extracted a
+  # two-person artwork on the runner and is removed on both
+  # the C++ and Rust sides; it must never appear again.
+  Assert ($logNow -match 'icon known:settings:\d+ source=system detail=(direct imageres -67/-68/-69 gear|direct:imageres\.dll,-6[789]|app:SystemSettings\.exe,0|stock:SIID_SETTINGS)') 'v0710: settings icon is the gear identity (log)'
+  Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*60632754') 'v0710: settings icon never uses the 60632754 CLSID route (log)'
   Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*(21EC2020|26EE0668|control\.exe)') 'settings icon does not use the Control Panel route (log)'
   # v0.5.1: hover the close button — the capture must show the painted
   # Win11 red hover, not a classic themed button drawn over it
@@ -1958,6 +2101,22 @@ public static class U32D {
   $clockPx = NonBgPixels $tbPath ($scrW - [int](86 * $scale)) 6 ($scrW - [int](12 * $scale)) 42
   Log "win11 taskbar clock non-bg pixels=$clockPx"
   Assert ($clockPx -gt 40) 'win11 taskbar clock painted'
+  # v0.7.10: the pinned Settings taskbar button (group slot 1:
+  # @explorer, MICPE-Settings.exe, MICPE-TaskMgr.exe; button
+  # 40 + gap 4, icon 24 centred) must carry the imageres gear
+  # artwork, not the two-person CLSID extraction.
+  $tbBmp = [System.Drawing.Bitmap]::FromFile($tbPath)
+  $tfc = GetTaskFirstCentre
+  $tbIconSize = [int](24 * $scale)
+  for ($slot = 0; $slot -lt 4; $slot++) {
+    $slotX = ($tfc.left - $trayRect.Left) + [int](($slot * 44 + 8) * $scale)
+    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize -67
+    Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
+  }
+  $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
+  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -67 'taskbar Settings button'
+  Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
+  $tbBmp.Dispose()
   # start menu: open, search Notepad by name, launch it from results
   $sc = GetStartCentre
   [U32]::ClickAt($sc.x, $sc.y)
@@ -2013,6 +2172,36 @@ public static class U32D {
   [U32]::PostMessage($sm, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($editId -band 0xFFFF)), $smEdit) | Out-Null
   Start-Sleep -Seconds 1
   CaptureScreen 'startmenu-search.png'
+  # v0.7.10: search the Settings app by pinyin initials ("sz")
+  # and prove its result row carries the gear artwork. The
+  # settings-page rows share the name 设置 but keep the
+  # built-in Fluent gear by design, so the gate requires the
+  # app row (one of the first rows) to match the imageres -67
+  # reference and logs every row's ratio.
+  $szPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('sz')
+  [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $szPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($szPtr)
+  [U32]::PostMessage($sm, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($editId -band 0xFFFF)), $smEdit) | Out-Null
+  Start-Sleep -Seconds 1
+  CaptureScreen 'startmenu-search-settings.png'
+  $srBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'startmenu-search-settings.png'))
+  $srIconSize = [int](24 * $scale)
+  $srBest = 0
+  for ($row = 0; $row -lt 4; $row++) {
+    $rowY = $smRect.Top + [int]((72 + $row * 40 + 8) * $scale)
+    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize -67
+    Log "v0710 search-settings row $row gear ratio=$([Math]::Round($rowR.ratio, 3)) compared=$($rowR.compared)"
+    if ($rowR.ratio -gt $srBest) { $srBest = $rowR.ratio }
+  }
+  Assert ($srBest -ge 0.9) 'v0710: search Settings app row carries the gear artwork (pixel identity)'
+  Save-Crop $srBmp @(($smRect.Left + [int](32 * $scale)), ($smRect.Top + [int](80 * $scale)), ($smRect.Left + [int](32 * $scale) + $srIconSize), ($smRect.Top + [int](80 * $scale) + $srIconSize)) 'startmenu-search-settings-crop.png'
+  $srBmp.Dispose()
+  # restore the Power search the launch gate below clicks
+  $pwPtr = [Runtime.InteropServices.Marshal]::StringToHGlobalAnsi('Power')
+  [U32]::SendMessage($smEdit, 0x000C, [IntPtr]::Zero, $pwPtr) | Out-Null
+  [Runtime.InteropServices.Marshal]::FreeHGlobal($pwPtr)
+  [U32]::PostMessage($sm, 0x0111, [IntPtr]((0x0300 -shl 16) -bor ($editId -band 0xFFFF)), $smEdit) | Out-Null
+  Start-Sleep -Seconds 1
   [U32]::ClickAt([int](($smRect.Left + $smRect.Right) / 2), $smRect.Top + [int](92 * $scale))
   Start-Sleep -Seconds 2
   $np = WaitWindow 'powershell from start search' 12 { [U32]::FindTitleContains('PowerShell', 0) }
@@ -2077,6 +2266,31 @@ public static class U32D {
   # resolve through the system known-icon chain, logged per entry).
   Assert (WaitLogMatch 'icon startmenu:settings source=system' 6) 'start menu Settings icon is system icon (log)'
   Assert (WaitLogMatch 'icon startmenu:文件资源管理器 source=system-known' 6) 'start menu Explorer icon is system icon (log)'
+  # v0.7.10: This PC identity on the start-menu surface — the
+  # PIDL entry resolves through the C++ direct -109 read, the
+  # seed verdict carries the identity field, and both pinned
+  # cells pixel-match their imageres references.
+  Assert (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct:imageres\.dll,-109' 6) 'v0710: This PC resolves via direct imageres -109 (C++ log)'
+  Assert (WaitLogMatch 'icon-seed .*identity=(match|rewritten-direct)' 6) 'v0710: This PC seed identity verdict logged (match or rewritten-direct)'
+  $smThemes = ReadThemes
+  $smApps = RenderedApps $smThemes 0
+  $smBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'startmenu-sections.png'))
+  $smIconSize = [int](32 * $scale)
+  $pcPos = [Array]::IndexOf($smApps, '此电脑')
+  Log "v0710 start menu This PC pinned position=$pcPos of $($smApps.Count)"
+  Assert ($pcPos -ge 0) 'v0710: This PC present in pinned section'
+  $pcCellX = $smRect.Left + [int]((24 + ($pcPos % 6) * 98 + 33) * $scale)
+  $pcCellY = $smRect.Top + [int]((132 + [Math]::Floor($pcPos / 6) * 88 + 8) * $scale)
+  Assert-IconIdentity $smBmp $pcCellX $pcCellY $smIconSize -109 'start menu This PC'
+  Save-Crop $smBmp @($pcCellX, $pcCellY, ($pcCellX + $smIconSize), ($pcCellY + $smIconSize)) 'startmenu-thispc-crop.png'
+  $setPos = [Array]::IndexOf($smApps, '设置')
+  Log "v0710 start menu Settings pinned position=$setPos"
+  Assert ($setPos -ge 0) 'v0710: Settings present in pinned section'
+  $setCellX = $smRect.Left + [int]((24 + ($setPos % 6) * 98 + 33) * $scale)
+  $setCellY = $smRect.Top + [int]((132 + [Math]::Floor($setPos / 6) * 88 + 8) * $scale)
+  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize -67 'start menu Settings'
+  Save-Crop $smBmp @($setCellX, $setCellY, ($setCellX + $smIconSize), ($setCellY + $smIconSize)) 'startmenu-settings-crop.png'
+  $smBmp.Dispose()
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
   Log "section0 title pixels=$titlePx"
   Assert ($titlePx -gt 30) 'section title row renders'
@@ -2590,8 +2804,73 @@ public static class U32D {
   Log "white tray icon dark pixels on light bar=$darkPx"
   Assert ($darkPx -gt 40) 'white tray icon recolored visible on light taskbar'
   Assert (WaitLogMatch 'tray contrast recolor lightBar=1' 6) 'tray contrast recolor logged (log)'
+  # v0.7.10: tray zoom evidence + status-cluster ink. The
+  # cluster window (MicpeTaskbarStatus) holds the network and
+  # volume glyphs; its volume zone must carry taskbar-text ink
+  # and must not be all white on the light bar.
+  Save-ZoomCrop (Join-Path $shots 'taskbar-tray-white.png') 'taskbar-tray-zoom.png'
+  $statusHwnd = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
+  Assert ($statusHwnd -ne [IntPtr]::Zero) 'v0710: status cluster window exists'
+  $stRect = New-Object U32+RECT
+  [U32]::GetWindowRect($statusHwnd, [ref]$stRect) | Out-Null
+  $stX = $stRect.Left - $trayRect.Left
+  $clusterPx = NonBgPixels (Join-Path $shots 'taskbar-tray-white.png') $stX 8 ($stRect.Right - $trayRect.Left) 40
+  Log "v0710 status cluster non-bg pixels=$clusterPx rect=$($stRect.Left),$($stRect.Top)-$($stRect.Right),$($stRect.Bottom)"
+  Assert ($clusterPx -gt 60) 'v0710: status cluster glyphs render (ink pixels present)'
+  $volBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'taskbar-tray-white.png'))
+  $volInk = 0; $volWhite = 0; $volTotal = 0
+  for ($y = [int](10 * $scale); $y -lt [int](38 * $scale); $y++) {
+    for ($x = $stX + [int](22 * $scale); $x -lt $stX + [int](48 * $scale); $x++) {
+      $c = $volBmp.GetPixel($x, $y); $volTotal++
+      $lum = 0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B
+      if ($lum -lt 90) { $volInk++ }
+      if ($lum -gt 245) { $volWhite++ }
+    }
+  }
+  $volBmp.Dispose()
+  Log "v0710 volume zone ink=$volInk white=$volWhite total=$volTotal"
+  Assert ($volInk -ge 15) 'v0710: volume glyph carries text-colour ink on light bar'
+  Assert ($volTotal -gt 0 -and ($volWhite / $volTotal) -lt 0.98) 'v0710: volume zone is not all white'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
   $whiteIco.Dispose(); $whiteBmp.Dispose()
+  # v0.7.10: a white glyph with a red badge (the muted-speaker
+  # shape) must recolor its achromatic pixels on the light bar
+  # while the badge keeps its colour. The old all-opaque 85%
+  # rule let the badge veto the recolor.
+  $badgeBmp = New-Object System.Drawing.Bitmap(32, 32)
+  $bg2 = [System.Drawing.Graphics]::FromImage($badgeBmp)
+  $bg2.Clear([System.Drawing.Color]::White)
+  $bg2.FillRectangle([System.Drawing.Brushes]::Red, 20, 20, 12, 12)
+  $bg2.Dispose()
+  $badgeIco = [System.Drawing.Icon]::FromHandle($badgeBmp.GetHicon())
+  $nid.hIcon = $badgeIco.Handle
+  $nid.uID = 45
+  $nid.szTip = 'MICPE badge tray probe'
+  $addedB = [U32D]::Shell_NotifyIcon(0, [ref]$nid)
+  Assert ($addedB) 'badge tray icon registration accepted'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-badge.png'
+  $identB = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identB.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identB)
+  $identB.hWnd = $probeForm.Handle; $identB.uID = 45; $identB.guidItem = [Guid]::Empty
+  $grB = New-Object U32D+RECT
+  $grcB = [U32D]::Shell_NotifyIconGetRect([ref]$identB, [ref]$grB)
+  Assert ($grcB -eq 0) 'badge tray icon GetRect ok'
+  $bbmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'taskbar-tray-badge.png'))
+  $bDark = 0; $bRed = 0
+  for ($y = [Math]::Max(0, $grB.Top - $trayRect.Top + 2); $y -lt [Math]::Min($bbmp.Height, $grB.Bottom - $trayRect.Top - 2); $y++) {
+    for ($x = [Math]::Max(0, $grB.Left - $trayRect.Left + 2); $x -lt [Math]::Min($bbmp.Width, $grB.Right - $trayRect.Left - 2); $x++) {
+      $c = $bbmp.GetPixel($x, $y)
+      if ($c.R -lt 80 -and $c.G -lt 80 -and $c.B -lt 80) { $bDark++ }
+      if ($c.R -gt 150 -and $c.G -lt 90 -and $c.B -lt 90) { $bRed++ }
+    }
+  }
+  $bbmp.Dispose()
+  Log "badge tray icon dark=$bDark red=$bRed on light bar"
+  Assert ($bDark -gt 40) 'v0710: badged white tray icon recolored visible on light taskbar'
+  Assert ($bRed -ge 8) 'v0710: tray badge keeps its red colour after recolor'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
+  $badgeIco.Dispose(); $badgeBmp.Dispose()
   $probeForm.Close(); $probeForm.Dispose(); $probeIco.Dispose()
   # clock click opens quick settings
   [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
@@ -2659,6 +2938,27 @@ public static class U32D {
   $wbmp2.Dispose()
   Log "white tray icon light pixels on dark bar=$lightPx"
   Assert ($lightPx -gt 40) 'white tray icon stays visible on dark taskbar'
+  # v0.7.10: dark-side zoom + cluster ink (light ink on dark).
+  Save-ZoomCrop (Join-Path $shots 'taskbar-tray-white-dark.png') 'taskbar-tray-zoom-dark.png'
+  $statusHwndD = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
+  Assert ($statusHwndD -ne [IntPtr]::Zero) 'v0710: status cluster window exists (dark)'
+  $stRectD = New-Object U32+RECT
+  [U32]::GetWindowRect($statusHwndD, [ref]$stRectD) | Out-Null
+  $stXD = $stRectD.Left - $trayRect.Left
+  $clusterPxD = NonBgPixels (Join-Path $shots 'taskbar-tray-white-dark.png') $stXD 8 ($stRectD.Right - $trayRect.Left) 40
+  Log "v0710 status cluster non-bg pixels (dark)=$clusterPxD"
+  Assert ($clusterPxD -gt 60) 'v0710: status cluster glyphs render on dark bar'
+  $volBmpD = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'taskbar-tray-white-dark.png'))
+  $volInkD = 0
+  for ($y = [int](10 * $scale); $y -lt [int](38 * $scale); $y++) {
+    for ($x = $stXD + [int](22 * $scale); $x -lt $stXD + [int](48 * $scale); $x++) {
+      $c = $volBmpD.GetPixel($x, $y)
+      if ((0.299 * $c.R + 0.587 * $c.G + 0.114 * $c.B) -gt 190) { $volInkD++ }
+    }
+  }
+  $volBmpD.Dispose()
+  Log "v0710 volume zone light ink (dark)=$volInkD"
+  Assert ($volInkD -ge 15) 'v0710: volume glyph carries light ink on dark bar'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
   $whiteIco2.Dispose(); $whiteBmp2.Dispose()
   $probeForm2.Close(); $probeForm2.Dispose()

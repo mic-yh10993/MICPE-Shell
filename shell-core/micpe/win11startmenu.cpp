@@ -602,13 +602,19 @@ HICON BuiltinIconForEntry(const SmEntry &entry, int size)
 // entries. Returns TEXT("settings") / TEXT("explorer") or NULL.
 LPCTSTR KnownIconNameForEntry(const SmEntry &entry)
 {
+    // v0.7.10: the This PC entry is a PIDL (CSIDL_DRIVES) whose
+    // SHGetPathFromIDList comes back empty, so identity comes
+    // from the PIDL itself; a link literally named 此电脑 is
+    // the same place. Both take the imageres -109 artwork
+    // through MicpeSystemKnownIcon("thispc") instead of the
+    // built-in computer icon.
+    if (entry.pidl)
+        return TEXT("thispc");
+    if (_tcscmp(entry.name.c_str(), TEXT("此电脑")) == 0)
+        return TEXT("thispc");
     String target;
     if (!entry.linkPath.empty()) {
         target = ResolveLinkTargetPath(entry.linkPath.c_str());
-    } else if (entry.pidl) {
-        TCHAR buf[MAX_PATH] = TEXT("");
-        if (SHGetPathFromIDList(entry.pidl, buf) && buf[0])
-            target = buf;
     }
     if (target.empty())
         return NULL;
@@ -671,6 +677,17 @@ HICON LoadEntryIcon(const SmEntry &entry, int size, bool /*large*/)
         return LoadSettingsPrototypeIcon(size);
     }
     if (!IconForceFallback()) {
+        // v0.7.10: This PC takes the imageres -109 artwork
+        // (direct read inside MicpeSystemKnownIcon); the
+        // built-in computer icon below is only the fallback
+        // when the direct read fails.
+        if (knownName && _tcscmp(knownName, TEXT("thispc")) == 0) {
+            HICON known = MicpeSystemKnownIcon(knownName, size);
+            if (known) {
+                SmLog(TEXT("icon startmenu:%s source=system-known"), entry.name.c_str());
+                return known;
+            }
+        }
         // File Explorer keeps the shared system-known icon (a
         // registry/imageres direct read inside
         // MicpeSystemKnownIcon); MICPE-Explorer.exe carries no

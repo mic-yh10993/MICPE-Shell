@@ -749,7 +749,7 @@ pub fn invalidate_nav_drives(s: &mut State) {
 }
 
 pub fn rebuild_nav(s: &mut State) {
-    let pc_expanded = s.nav.iter().any(|it| it.icon == chrome::G_DRIVE && !it.is_drive && it.expanded);
+    let pc_expanded = s.nav.iter().any(|it| it.icon == chrome::G_THISPC && !it.is_drive && it.expanded);
     s.nav.clear();
     let mut add = |s: &mut State, name: &str, icon: i32, pidl: Option<Pidl>, expandable: bool, is_drive: bool| {
         // v0.7.8: enabled = a PIDL exists. Binding every nav
@@ -774,7 +774,7 @@ pub fn rebuild_nav(s: &mut State) {
     add(s, "音乐", chrome::G_MUSIC, known_folder(&windows::Win32::UI::Shell::FOLDERID_Music, CSIDL_MYMUSIC as i32), false, false);
     add(s, "视频", chrome::G_VIDEO, known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, CSIDL_MYVIDEO as i32), false, false);
     let pc = crate::pidl_from_parsing("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
-    add(s, "此电脑", chrome::G_DRIVE, pc.as_ref().and_then(|p| p.clone_pidl()), true, false);
+    add(s, "此电脑", chrome::G_THISPC, pc.as_ref().and_then(|p| p.clone_pidl()), true, false);
     if let Some(last) = s.nav.last_mut() {
         last.expanded = pc_expanded;
     }

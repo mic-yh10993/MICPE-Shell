@@ -105,6 +105,7 @@ pub const G_GROUP: i32 = 41;
 pub const G_SETTINGS: i32 = 42;
 pub const G_DISPLAY: i32 = 43;
 pub const G_FOLDER_ADD: i32 = 44;
+pub const G_THISPC: i32 = 45;
 
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -623,6 +624,7 @@ fn glyph_fluent(glyph: i32) -> Option<u16> {
         G_SETTINGS => ICON_SETTINGS,
         G_DISPLAY => ICON_DISPLAY,
         G_FOLDER_ADD => ICON_FOLDER_ADD,
+        G_THISPC => ICON_THISPC,
         _ => return None,
     })
 }
@@ -636,6 +638,10 @@ fn place_known(glyph: i32) -> Option<&'static str> {
     Some(match glyph {
         G_FOLDER => "folder",
         G_DRIVE => "drive",
+        // v0.7.10: This PC takes its own system icon (imageres
+        // -109 via known("thispc")), not the fixed-drive glyph
+        // the nav row borrowed before.
+        G_THISPC => "thispc",
         G_RECYCLE => "recycle",
         G_HOME => "home",
         G_DESKTOP => "desktop",
@@ -749,6 +755,7 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
             G_PROPS => { rect_o(3.5, 3.5, 16.5, 16.5); line(3.5, 8.0, 16.5, 8.0); rect_f(6.0, 11.0, 9.0, 14.0); }
             G_FOLDER => { poly(&[(2.5, 6.0), (7.5, 6.0), (9.5, 8.5), (17.5, 8.5), (17.5, 16.0), (2.5, 16.0)]); }
             G_DRIVE => { rect_o(2.5, 7.0, 17.5, 15.0); line(2.5, 12.0, 17.5, 12.0); ell_f(14.5, 13.2, 16.3, 14.8); }
+            G_THISPC => { rect_o(2.5, 4.0, 17.5, 14.0); line(7.0, 17.0, 13.0, 17.0); line(10.0, 14.0, 10.0, 17.0); }
             G_RECYCLE => { line(4.0, 5.5, 16.0, 5.5); line(5.5, 5.5, 6.5, 16.5); line(14.5, 5.5, 13.5, 16.5); line(6.5, 16.5, 13.5, 16.5); poly(&[(10.0, 8.5), (12.0, 11.0), (8.0, 11.0)]); }
             G_HOME => { poly(&[(3.0, 10.0), (10.0, 3.5), (17.0, 10.0)]); rect_o(5.5, 9.0, 14.5, 16.5); }
             G_DESKTOP => { rect_o(2.5, 4.0, 17.5, 14.0); line(7.0, 17.0, 13.0, 17.0); line(10.0, 14.0, 10.0, 17.0); }
@@ -942,7 +949,7 @@ pub fn paint(s: &State, hdc: HDC) {
                     let sep = rect(s.rc_nav.left + sc(12), row.bottom + sc(2), sc(NAV_W) - sc(24), 1);
                     fill_rect(hdc, &sep, s.theme.border);
                 }
-                if it.icon == G_DRIVE && !it.is_drive && i > 0 {
+                if it.icon == G_THISPC && !it.is_drive && i > 0 {
                     let sep = rect(s.rc_nav.left + sc(12), row.top - sc(2), sc(NAV_W) - sc(24), 1);
                     fill_rect(hdc, &sep, s.theme.border);
                 }
