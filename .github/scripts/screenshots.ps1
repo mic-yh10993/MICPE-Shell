@@ -476,6 +476,12 @@ public static class MicpeIcon {
   }
   [DllImport("shell32.dll")]
   static extern int SHGetStockIconInfo(int siid, uint flags, ref SHSTOCKICONINFO info);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+  [DllImport("user32.dll")]
+  static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr icon, int cx, int cy, uint step, IntPtr brush, uint flags);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
   struct SHFILEINFO {
     public IntPtr hIcon; public int iIcon; public uint dwAttributes;
@@ -591,7 +597,7 @@ public static class MicpeIcon {
     try {
       IntPtr copy = CopyImage(info.hIcon, 1, size, size, 0); // IMAGE_ICON
       if (copy == IntPtr.Zero) return null;
-      try { return RenderPixels(copy, size); }
+      try { return RenderDrawPixels(copy, size); }
       finally { DestroyIcon(copy); }
     } finally { DestroyIcon(info.hIcon); }
   }
@@ -627,6 +633,59 @@ public static class MicpeIcon {
         if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
       }
     }
+  }
+  // BGRA pixels of an HICON rendered with DrawIconEx over
+  // black and over white: the black render is the
+  // premultiplied colour, the white-minus-black difference
+  // gives (255 - alpha). Robust for stock icons whose colour
+  // bitmap carries no usable alpha channel (the GetIconInfo
+  // route rendered them blank).
+  static byte[] RenderDrawPixels(IntPtr hIcon, int size) {
+    IntPtr hdc = CreateCompatibleDC(IntPtr.Zero);
+    if (hdc == IntPtr.Zero) return null;
+    try {
+      var bmi = new BITMAPINFO();
+      bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(bmi.bmiHeader);
+      bmi.bmiHeader.biWidth = size;
+      bmi.bmiHeader.biHeight = -size;
+      bmi.bmiHeader.biPlanes = 1;
+      bmi.bmiHeader.biBitCount = 32;
+      bmi.bmiHeader.biCompression = 0;
+      bmi.bmiColors = new uint[1];
+      IntPtr bits;
+      IntPtr dib = CreateDIBSection(hdc, ref bmi, 0, out bits, IntPtr.Zero, 0);
+      if (dib == IntPtr.Zero || bits == IntPtr.Zero) return null;
+      try {
+        IntPtr old = SelectObject(hdc, dib);
+        int total = size * size * 4;
+        var black = new byte[total];
+        var white = new byte[total];
+        var fill = new byte[total];
+        Marshal.Copy(fill, 0, bits, total);
+        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 3)) return null;
+        Marshal.Copy(bits, black, 0, total);
+        for (int i = 0; i < total; i++) fill[i] = 255;
+        Marshal.Copy(fill, 0, bits, total);
+        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 3)) return null;
+        Marshal.Copy(bits, white, 0, total);
+        SelectObject(hdc, old);
+        var outPx = new byte[total];
+        for (int i = 0; i < size * size; i++) {
+          int o = i * 4;
+          int inv = 0;
+          for (int c = 0; c < 3; c++) {
+            int d = white[o + c] - black[o + c];
+            if (d < 0) d = 0; if (d > 255) d = 255;
+            inv += d;
+            outPx[o + c] = black[o + c];
+          }
+          int a = 255 - inv / 3;
+          if (a < 0) a = 0; if (a > 255) a = 255;
+          outPx[o + 3] = (byte)a;
+        }
+        return outPx;
+      } finally { DeleteObject(dib); }
+    } finally { DeleteDC(hdc); }
   }
   public static int[] GenericAppStats() {
     var info = new SHFILEINFO();
