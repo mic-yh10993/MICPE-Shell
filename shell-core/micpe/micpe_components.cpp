@@ -1311,13 +1311,13 @@ static HICON MicpeStockGearViaImageList(int size)
     HBRUSH blackBrush = CreateSolidBrush(RGB(0, 0, 0));
     FillRect(dc, &full, blackBrush);
     DeleteObject(blackBrush);
-    ImageList_Draw(himl, sii.iIcon, dc, 0, 0, ILD_TRANSPARENT);
+    ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
     std::vector<DWORD> black((size_t)count, 0);
     GetDIBits(dc, ddb, 0, size, &black[0], &bmi, DIB_RGB_COLORS);
     HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
     FillRect(dc, &full, whiteBrush);
     DeleteObject(whiteBrush);
-    ImageList_Draw(himl, sii.iIcon, dc, 0, 0, ILD_TRANSPARENT);
+    ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
     std::vector<DWORD> white((size_t)count, 0);
     GetDIBits(dc, ddb, 0, size, &white[0], &bmi, DIB_RGB_COLORS);
     SelectObject(dc, old);
@@ -1348,7 +1348,7 @@ static HICON MicpeStockGearViaImageList(int size)
     {
         TCHAR gmsg[160];
         StringCchPrintf(gmsg, 160, TEXT("icon stock-gear size=%d sysidx=%d blackInk=%d whiteInk=%d ink=%d"),
-                        size, sii.iIcon, blackInk, whiteInk, ink);
+                        size, sii.iSysImageIndex, blackInk, whiteInk, ink);
         MicpeSeedLog(gmsg);
     }
     if (ink < 3) {
