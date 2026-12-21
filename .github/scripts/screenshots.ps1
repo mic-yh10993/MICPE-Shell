@@ -645,6 +645,17 @@ public static class MicpeIcon {
   }
   [DllImport("shell32.dll")]
   static extern int SHGetImageList(int iImageList, ref Guid riid, out IImageList ppv);
+  // The stock icon's resource location (szPath + iIcon) as
+  // reported by SHGetStockIconInfo, or "" on failure.
+  // Diagnostic: identifies the exact resource the shell maps
+  // SIID_SETTINGS to on this build.
+  public static string StockIconLocation(int siid) {
+    var info = new SHSTOCKICONINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    int hr = SHGetStockIconInfo(siid, 0x4000u, ref info); // SYSICONINDEX
+    if (hr < 0) return "hr=" + hr;
+    return "sysidx=" + info.iSysImageIndex + " iIcon=" + info.iIcon + " path=" + info.szPath;
+  }
   // Stock icon via the system image list (SHGSI_SYSICONINDEX
   // + IImageList::GetIcon), CopyImage-scaled to size and
   // DrawIconEx-rendered. Diagnostic counterpart to the
@@ -2436,6 +2447,7 @@ public static class U32D {
     $initBm.Dispose(); $initIc.Dispose()
     [MicpeIcon]::DestroyIconPub($initH)
   }
+  Log "v0710 diag stock location: $([MicpeIcon]::StockIconLocation(106))"
   # diagnostic: stock gear via system image list
   $ilPx = [MicpeIcon]::StockPixelsViaImageList(106, 32)
   if ($null -eq $ilPx) { Log 'v0710 diag StockPixelsViaImageList null' } else {
