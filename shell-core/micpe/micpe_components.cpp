@@ -1290,14 +1290,6 @@ static HICON MicpeStockGearViaImageList(int size)
     }
     HDC screenDc = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screenDc);
-    HBITMAP ddb = dc ? CreateCompatibleBitmap(screenDc, size, size) : NULL;
-    if (!dc || !ddb) {
-        if (ddb) DeleteObject(ddb);
-        if (dc) DeleteDC(dc);
-        ReleaseDC(NULL, screenDc);
-        return NULL;
-    }
-    HGDIOBJ old = SelectObject(dc, ddb);
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1306,11 +1298,21 @@ static HICON MicpeStockGearViaImageList(int size)
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
+    // DIBSection destination: ImageList_Draw's AlphaBlend
+    // lands in DIBSections (the taskbar canvas path) but not
+    // in DDBs (v0.7.10 CI: drew=1 yet DDB content unchanged).
+    void *surfBits = NULL;
+    HBITMAP surf = dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &surfBits, NULL, 0) : NULL;
+    if (!dc || !surf || !surfBits) {
+        if (surf) DeleteObject(surf);
+        if (dc) DeleteDC(dc);
+        ReleaseDC(NULL, screenDc);
+        return NULL;
+    }
+    HGDIOBJ old = SelectObject(dc, surf);
+    DWORD *surfPx = (DWORD *)surfBits;
     int count = size * size;
-    RECT full = { 0, 0, size, size };
-    HBRUSH blackBrush = CreateSolidBrush(RGB(0, 0, 0));
-    FillRect(dc, &full, blackBrush);
-    DeleteObject(blackBrush);
+    for (int i = 0; i < count; ++i) surfPx[i] = 0xFF000000;
     BOOL drewIl = ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
     DWORD ilErr = GetLastError();
     int ilCx = 0, ilCy = 0;
@@ -1322,16 +1324,12 @@ static HICON MicpeStockGearViaImageList(int size)
                         size, drewIl ? 1 : 0, (unsigned long)ilErr, ilCx, ilCy, ilCount);
         MicpeSeedLog(imsg);
     }
-    std::vector<DWORD> black((size_t)count, 0);
-    GetDIBits(dc, ddb, 0, size, &black[0], &bmi, DIB_RGB_COLORS);
-    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
-    FillRect(dc, &full, whiteBrush);
-    DeleteObject(whiteBrush);
+    std::vector<DWORD> black(surfPx, surfPx + count);
+    for (int i = 0; i < count; ++i) surfPx[i] = 0xFFFFFFFF;
     ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
-    std::vector<DWORD> white((size_t)count, 0);
-    GetDIBits(dc, ddb, 0, size, &white[0], &bmi, DIB_RGB_COLORS);
+    std::vector<DWORD> white(surfPx, surfPx + count);
     SelectObject(dc, old);
-    DeleteObject(ddb);
+    DeleteObject(surf);
     DeleteDC(dc);
     void *bits = NULL;
     HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
