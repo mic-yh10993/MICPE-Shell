@@ -716,6 +716,9 @@ public static class MicpeIcon {
     int clrUsed = BitConverter.ToInt32(bits, 32);
     if (w <= 0 || h <= 0 || w > 512 || h > 512) return null;
     lastResourceDiag += " decode=" + w + "x" + h + "bpp" + bpp;
+    var hex = new System.Text.StringBuilder();
+    for (int i = 0; i < Math.Min(bits.Length, 296); i++) hex.Append(bits[i].ToString("x2"));
+    lastResourceDiag += " bits=" + hex.ToString();
     int paletteCount = bpp <= 8 ? (clrUsed > 0 ? clrUsed : (1 << bpp)) : 0;
     int xorOff = 40 + paletteCount * 4;
     int xorStride = ((w * bpp + 31) / 32) * 4;
