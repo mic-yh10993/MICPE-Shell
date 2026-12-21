@@ -601,6 +601,20 @@ public static class MicpeIcon {
       finally { DestroyIcon(copy); }
     } finally { DestroyIcon(info.hIcon); }
   }
+  // An owned HICON copy of a stock icon at size x size (the
+  // caller destroys it), for System.Drawing rendering on the
+  // PowerShell side: GDI+ Icon.ToBitmap handles stock-icon
+  // alpha/mask forms that the raw GetIconInfo and DrawIconEx
+  // routes rendered blank on the runner.
+  public static IntPtr StockIconCopy(int siid, int size) {
+    var info = new SHSTOCKICONINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    uint flags = 0x100u | (size > 16 ? 0u : 1u);
+    if (SHGetStockIconInfo(siid, flags, ref info) < 0 || info.hIcon == IntPtr.Zero) return IntPtr.Zero;
+    try { return CopyImage(info.hIcon, 1, size, size, 0); }
+    finally { DestroyIcon(info.hIcon); }
+  }
+  public static void DestroyIconPub(IntPtr icon) { if (icon != IntPtr.Zero) DestroyIcon(icon); }
   static byte[] RenderPixels(IntPtr hIcon, int size) {
     {
       ICONINFO ii;
@@ -716,6 +730,32 @@ Assert ($tmIconStats[2] -ne $genericStats[2]) 'v079: taskmgr exe icon is not the
 # pixels. A +/-2 px placement search absorbs frame offsets; a
 # wrong artwork matches at no offset.
 $imageresPath = Join-Path $env:SystemRoot 'System32\imageres.dll'
+# Reference pixels (premultiplied BGRA) for an identity gate:
+# imageres resources via PrivateExtractIcons, stock icons via
+# System.Drawing (GDI+ renders the stock gear's alpha/mask
+# correctly where the raw GDI routes produced blank pixels).
+function Get-RefPixels($refKind, $refIndex, $size) {
+  if ($refKind -ne 'stock') { return [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $size) }
+  $h = [MicpeIcon]::StockIconCopy($refIndex, $size)
+  if ($h -eq [IntPtr]::Zero) { return $null }
+  try {
+    $ic = [System.Drawing.Icon]::FromHandle($h)
+    $bm = $ic.ToBitmap()
+    try {
+      if ($bm.Width -ne $size -or $bm.Height -ne $size) { return $null }
+      $bytes = New-Object byte[] ($size * $size * 4)
+      for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+        $c = $bm.GetPixel($i, $j)
+        $o = ($j * $size + $i) * 4
+        $bytes[$o] = [byte][int]($c.B * $c.A / 255)
+        $bytes[$o + 1] = [byte][int]($c.G * $c.A / 255)
+        $bytes[$o + 2] = [byte][int]($c.R * $c.A / 255)
+        $bytes[$o + 3] = [byte]$c.A
+      } }
+      return $bytes
+    } finally { $bm.Dispose(); $ic.Dispose() }
+  } finally { [MicpeIcon]::DestroyIconPub($h) }
+}
 function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind = 'imageres') {
   $counts = @{}
   $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
@@ -735,7 +775,7 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind
   # around a 48px icon). A wrong artwork matches at no size.
   foreach ($candSize in @($size, ($size - 2), ($size - 4), ($size - 6), ($size - 8))) {
     if ($candSize -lt 16) { continue }
-    $ref = if ($refKind -eq 'stock') { [MicpeIcon]::ExtractStockPixels($refIndex, $candSize) } else { [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $candSize) }
+    $ref = Get-RefPixels $refKind $refIndex $candSize
     if ($null -eq $ref) { continue }
     $baseOff = [int](($size - $candSize) / 2)
     foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
@@ -2237,7 +2277,7 @@ public static class U32D {
   # Server 2022 runner -67 is a page-with-gears document
   # artwork, proven by the reference PNGs saved below), while
   # the stock id maps to the gear on every build.
-  Save-RefPng ([MicpeIcon]::ExtractStockPixels(106, 32)) 32 'ref-stock-settings-32.png'
+  Save-RefPng (Get-RefPixels 'stock' 106 32) 32 'ref-stock-settings-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
