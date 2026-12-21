@@ -758,6 +758,27 @@ public static class MicpeIcon {
     return outPx;
   }
   public static byte[] ExtractResourcePixels(string file, int index, int size) {
+    // Mirror the core's candidate order (micpe_components.cpp):
+    // the dll itself, then its .mun sibling, then the Win11
+    // SystemResources location. imageres.dll's own group 121
+    // is a blank placeholder frame (XOR zero, mask all-ones,
+    // run 50833514038); the stock gear lives in the .mun.
+    var candidates = new System.Collections.Generic.List<string>();
+    candidates.Add(file);
+    candidates.Add(file + ".mun");
+    string sysRes = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(file), "SystemResources", System.IO.Path.GetFileName(file) + ".mun");
+    candidates.Add(sysRes);
+    foreach (string cand in candidates) {
+      byte[] px = ExtractResourcePixelsFrom(cand, index, size);
+      if (px == null) continue;
+      bool any = false;
+      for (int i = 3; i < px.Length; i += 4) if (px[i] > 0) { any = true; break; }
+      lastResourceDiag += " cand=" + cand + " anyAlpha=" + any;
+      if (any) return px;
+    }
+    return null;
+  }
+  static byte[] ExtractResourcePixelsFrom(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
     if (mod == IntPtr.Zero) return null;
     try {
