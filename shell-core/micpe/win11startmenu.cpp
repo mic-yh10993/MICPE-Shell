@@ -315,6 +315,51 @@ bool LinkTargetAlive(LPCTSTR linkPath)
     return alive;
 }
 
+// Draw an entry icon onto the layered start-menu canvas.
+// DrawIconEx DI_NORMAL mask-blits DDB icons, which destroys
+// the alpha channel on the layered DC (the converted stock
+// gear rendered as a black square, v0.7.10 CI). Rendering
+// the icon into a zeroed DIBSection first and AlphaBlending
+// composites every icon kind correctly.
+void DrawEntryIcon(HDC dc, int x, int y, HICON icon, int size)
+{
+    if (!icon || size <= 0)
+        return;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) {
+        DrawIconEx(dc, x, y, icon, size, size, 0, NULL, DI_NORMAL);
+        return;
+    }
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        DeleteDC(mem);
+        DrawIconEx(dc, x, y, icon, size, size, 0, NULL, DI_NORMAL);
+        return;
+    }
+    HGDIOBJ old = SelectObject(mem, dib);
+    memset(bits, 0, (size_t)size * size * 4);
+    DrawIconEx(mem, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    BLENDFUNCTION blend;
+    blend.BlendOp = AC_SRC_OVER;
+    blend.BlendFlags = 0;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+    AlphaBlend(dc, x, y, size, size, mem, 0, 0, size, size, blend);
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+}
+
 // An icon counts as usable only when it carries visible pixels; the PE
 // system icon chain can hand back fully transparent or blank-white
 // icons, which must not reach the screen.
@@ -2219,7 +2264,7 @@ void DrawHome(HDC dc, SmState *s)
             int ix = cell.left + (cellW - iconSize) / 2;
             int iy = cell.top + SY(8);
             if (e.icon32)
-                DrawIconEx(dc, ix, iy, e.icon32, iconSize, iconSize, 0, NULL, DI_NORMAL);
+                DrawEntryIcon(dc, ix, iy, e.icon32, iconSize);
             RECT nameRect = {cell.left + SX(4), iy + iconSize + SY(4),
                              cell.right - SX(4), cell.bottom - SY(2)};
             SelectObject(dc, s->fontSmall);
@@ -2262,7 +2307,7 @@ void DrawHome(HDC dc, SmState *s)
         int ix = ghost.left + (cellW - iconSize) / 2;
         int iy = ghost.top + SY(8);
         if (e.icon32)
-            DrawIconEx(dc, ix, iy, e.icon32, iconSize, iconSize, 0, NULL, DI_NORMAL);
+            DrawEntryIcon(dc, ix, iy, e.icon32, iconSize);
         RECT nameRect = {ghost.left + SX(4), iy + iconSize + SY(4),
                          ghost.right - SX(4), ghost.bottom - SY(2)};
         SelectObject(dc, s->fontSmall);
@@ -2311,7 +2356,7 @@ void DrawAllApps(HDC dc, SmState *s)
             int iconSize = SX(SM_ALL_ICON);
             int iy = r.top + (h - iconSize) / 2;
             if (e.icon24)
-                DrawIconEx(dc, r.left + SX(8), iy, e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+                DrawEntryIcon(dc, r.left + SX(8), iy, e.icon24, iconSize);
             RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top,
                              r.right - SX(8), r.bottom};
             SelectObject(dc, s->fontBody);
@@ -2358,7 +2403,7 @@ void DrawSearch(HDC dc, SmState *s)
             int hit = s->searchHits[i];
             const SmEntry &e = hit >= 0 ? s->entries[hit] : s->settings[-1 - hit];
             if (e.icon24)
-                DrawIconEx(dc, r.left + SX(8), iy, e.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+                DrawEntryIcon(dc, r.left + SX(8), iy, e.icon24, iconSize);
             RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top,
                              r.right - SX(64), r.bottom};
             SelectObject(dc, s->fontBody);
@@ -2372,7 +2417,7 @@ void DrawSearch(HDC dc, SmState *s)
         } else {
             const SmFileHit &fh = s->fileHits[i - (int)s->searchHits.size()];
             if (fh.icon24)
-                DrawIconEx(dc, r.left + SX(8), iy, fh.icon24, iconSize, iconSize, 0, NULL, DI_NORMAL);
+                DrawEntryIcon(dc, r.left + SX(8), iy, fh.icon24, iconSize);
             // File rows carry the name over the parent path, so
             // same-named files stay distinguishable.
             RECT nameRect = {r.left + SX(8) + iconSize + SX(12), r.top + SY(2),
@@ -2483,8 +2528,8 @@ void PaintWindow(HDC dc, SmState *s)
         StrokeRoundRect(dc, ghost, SX(8), t.accent);
         int iconSize = SX(SM_ALL_ICON);
         if (ghostIcon)
-            DrawIconEx(dc, ghost.left + SX(8), ghost.top + (SY(36) - iconSize) / 2,
-                       ghostIcon, iconSize, iconSize, 0, NULL, DI_NORMAL);
+            DrawEntryIcon(dc, ghost.left + SX(8), ghost.top + (SY(36) - iconSize) / 2,
+                          ghostIcon, iconSize);
         SelectObject(dc, s->fontBody);
         SetTextColor(dc, t.text);
         RECT nameRect = {ghost.left + SX(40), ghost.top, ghost.right - SX(6), ghost.bottom};
