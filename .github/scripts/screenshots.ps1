@@ -621,8 +621,6 @@ Assert ($tmIconStats[2] -ne $genericStats[2]) 'v079: taskmgr exe icon is not the
 # wrong artwork matches at no offset.
 $imageresPath = Join-Path $env:SystemRoot 'System32\imageres.dll'
 function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
-  $ref = [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $size)
-  if ($null -eq $ref) { return @{ ratio = 0; compared = 0 } }
   $counts = @{}
   $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
   $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
@@ -635,35 +633,45 @@ function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex) {
   $bgKey = 0; $bgBest = -1
   foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
   $bgR = ($bgKey -shr 16) -band 255; $bgG = ($bgKey -shr 8) -band 255; $bgB = $bgKey -band 255
-  $best = 0; $bestCompared = 0
-  foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
-    $offParts = $offStr.Split(',')
-    $offX = [int]$offParts[0]; $offY = [int]$offParts[1]
-    $compared = 0; $matched = 0
-    for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
-      $o = ($j * $size + $i) * 4
-      $a = [int]$ref[$o + 3]
-      if ($a -lt 240) { continue }
-      $px = $x + $offX + $i; $py = $y + $offY + $j
-      if ($px -lt 0 -or $py -lt 0 -or $px -ge $bmp.Width -or $py -ge $bmp.Height) { continue }
-      $c = $bmp.GetPixel($px, $py)
-      $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
-      $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
-      $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
-      if ([Math]::Abs($c.R - $er) -le 8 -and [Math]::Abs($c.G - $eg) -le 8 -and [Math]::Abs($c.B - $eb) -le 8) { $matched++ }
-      $compared++
-    } }
-    if ($compared -gt 0) {
-      $ratio = $matched / $compared
-      if ($ratio -gt $best) { $best = $ratio; $bestCompared = $compared }
-      if ($best -ge 0.95) { break }
+  $best = 0; $bestCompared = 0; $bestSize = $size
+  # Candidate sizes: the region side first, then smaller sizes
+  # centred in the region (the desktop LVIR_ICON rect is 52px
+  # around a 48px icon). A wrong artwork matches at no size.
+  foreach ($candSize in @($size, ($size - 2), ($size - 4), ($size - 6), ($size - 8))) {
+    if ($candSize -lt 16) { continue }
+    $ref = [MicpeIcon]::ExtractPixels($imageresPath, $refIndex, $candSize)
+    if ($null -eq $ref) { continue }
+    $baseOff = [int](($size - $candSize) / 2)
+    foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
+      $offParts = $offStr.Split(',')
+      $offX = $baseOff + [int]$offParts[0]; $offY = $baseOff + [int]$offParts[1]
+      $compared = 0; $matched = 0
+      for ($j = 0; $j -lt $candSize; $j++) { for ($i = 0; $i -lt $candSize; $i++) {
+        $o = ($j * $candSize + $i) * 4
+        $a = [int]$ref[$o + 3]
+        if ($a -lt 240) { continue }
+        $px = $x + $offX + $i; $py = $y + $offY + $j
+        if ($px -lt 0 -or $py -lt 0 -or $px -ge $bmp.Width -or $py -ge $bmp.Height) { continue }
+        $c = $bmp.GetPixel($px, $py)
+        $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
+        $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
+        $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
+        if ([Math]::Abs($c.R - $er) -le 8 -and [Math]::Abs($c.G - $eg) -le 8 -and [Math]::Abs($c.B - $eb) -le 8) { $matched++ }
+        $compared++
+      } }
+      if ($compared -gt 0) {
+        $ratio = $matched / $compared
+        if ($ratio -gt $best) { $best = $ratio; $bestCompared = $compared; $bestSize = $candSize }
+        if ($best -ge 0.95) { break }
+      }
     }
+    if ($best -ge 0.95) { break }
   }
-  return @{ ratio = $best; compared = $bestCompared }
+  return @{ ratio = $best; compared = $bestCompared; size = $bestSize }
 }
 function Assert-IconIdentity($bmp, $x, $y, $size, $refIndex, $label) {
   $r = Compare-IconIdentity $bmp $x $y $size $refIndex
-  Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size vs imageres $refIndex"
+  Log "v0710 icon identity $label ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared) at $x,$y size $size (matched size $($r.size)) vs imageres $refIndex"
   Assert ($r.compared -ge 60 -and $r.ratio -ge 0.9) "v0710: $label icon is the imageres $refIndex artwork (pixel identity)"
 }
 # v0.5.1: force the self-painted Win11 caption in the Rust components so
