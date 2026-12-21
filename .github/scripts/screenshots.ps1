@@ -717,7 +717,12 @@ public static class MicpeIcon {
       if (dirPtr == IntPtr.Zero || dirSize == 0) return null;
       var dir = new byte[dirSize];
       Marshal.Copy(dirPtr, dir, 0, (int)dirSize);
-      int iconId = LookupIconIdFromDirectoryEx(dir, true, size, size, 0);
+      // Pick the largest frame (256 request): the shell image
+      // list renders the stock gear from the group's large
+      // PNG frame, while a size-exact lookup picks group
+      // 121's 16px low-bpp frame (296 bytes, renders black).
+      int iconId = LookupIconIdFromDirectoryEx(dir, true, 256, 256, 0);
+      if (iconId <= 0) iconId = LookupIconIdFromDirectoryEx(dir, true, size, size, 0);
       if (iconId <= 0) return null;
       hrsrc = FindResourceW(mod, new IntPtr(iconId), new IntPtr(3)); // RT_ICON
       if (hrsrc == IntPtr.Zero) return null;
