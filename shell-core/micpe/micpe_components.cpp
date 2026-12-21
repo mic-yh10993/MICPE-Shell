@@ -1274,9 +1274,11 @@ static HICON MicpeStockGearViaImageList(int size)
     sii.cbSize = sizeof(sii);
     if (FAILED(SHGetStockIconInfo(SIID_SETTINGS, SHGSI_SYSICONINDEX, &sii)))
         return NULL;
-    IImageList *iml = NULL;
-    int shil = size > 16 ? SHIL_LARGE : SHIL_SMALL;
-    if (FAILED(SHGetImageList(shil, IID_IImageList, (void **)&iml)) || !iml)
+    SHFILEINFO sfi;
+    ZeroMemory(&sfi, sizeof(sfi));
+    UINT shgfi = SHGFI_SYSICONINDEX | (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    HIMAGELIST himl = (HIMAGELIST)SHGetFileInfo(NULL, 0, &sfi, sizeof(sfi), shgfi);
+    if (!himl)
         return NULL;
     HDC screenDc = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screenDc);
@@ -1285,7 +1287,6 @@ static HICON MicpeStockGearViaImageList(int size)
         if (ddb) DeleteObject(ddb);
         if (dc) DeleteDC(dc);
         ReleaseDC(NULL, screenDc);
-        iml->Release();
         return NULL;
     }
     HGDIOBJ old = SelectObject(dc, ddb);
