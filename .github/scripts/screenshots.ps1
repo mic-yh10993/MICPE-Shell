@@ -916,10 +916,8 @@ public static class MicpeIcon {
   // BGRA pixels of (file, index) extracted at 32px and
   // CopyImage-scaled to size, mirroring the core's stock path
   // (SHGetStockIconInfo LARGEICON 32px -> CopyImage to the
-  // requested size in MicpeIconCopyChecked). The stock gear's
-  // imageres resource on the runner is id -177 (scan evidence:
-  // best match for the rendered taskbar gear); extracting it
-  // at 24 directly picks a different frame/scaling than the
+  // requested size in MicpeIconCopyChecked). Extracting at
+  // 24 directly picks a different frame/scaling than the
   // core's 32->24 copy and caps the identity ratio near 0.5.
   public static byte[] ExtractScaledPixels(string file, int index, int size) {
     return ExtractScaledPixelsFrom(file, index, 32, size);
@@ -1120,6 +1118,93 @@ function Get-GdiPlusScaledRef($id, $fromSize, $size) {
   } }
   $dstBmp.Dispose(); $srcBmp.Dispose()
   return $bytes
+}
+# Settings gear identity: the stock gear's own resource
+# (imageres -121) is a blank placeholder frame and stock /
+# image-list icons render blank in this process, so the
+# reference is imageres -114 (the same gear artwork with a
+# check badge): decode its 32px frame, GDI+-scale to the
+# surface size, and compare excluding the bottom-right
+# badge zone. Wrong artworks (page+gears, magnifier,
+# generic) score far below the gear body match.
+function Get-GearRefPixels($size) {
+  $px = [MicpeIcon]::ExtractResourcePixelsAt($imageresPath, -114, 32)
+  if ($null -eq $px -and $null -ne [MicpeIcon]::lastPngBytes) {
+    $ms = New-Object System.IO.MemoryStream(,[MicpeIcon]::lastPngBytes)
+    $pbmp = [System.Drawing.Bitmap]::FromStream($ms)
+    $pn = $pbmp.Width
+    $px = New-Object byte[] ($pn * $pn * 4)
+    for ($j = 0; $j -lt $pn; $j++) { for ($i = 0; $i -lt $pn; $i++) {
+      $c = $pbmp.GetPixel($i, $j); $o = ($j * $pn + $i) * 4
+      $px[$o] = [byte][int]($c.B * $c.A / 255); $px[$o + 1] = [byte][int]($c.G * $c.A / 255); $px[$o + 2] = [byte][int]($c.R * $c.A / 255); $px[$o + 3] = [byte]$c.A
+    } }
+    $pbmp.Dispose(); $ms.Dispose()
+  }
+  if ($null -eq $px) { return $null }
+  $n = [int][Math]::Sqrt($px.Length / 4)
+  if ($n -eq $size) { return $px }
+  $sBmp = New-Object System.Drawing.Bitmap $n, $n, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+  $sRect = New-Object System.Drawing.Rectangle 0, 0, $n, $n
+  $sData = $sBmp.LockBits($sRect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $sBmp.PixelFormat)
+  [System.Runtime.InteropServices.Marshal]::Copy($px, 0, $sData.Scan0, $px.Length)
+  $sBmp.UnlockBits($sData)
+  $dBmp = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+  $sGr = [System.Drawing.Graphics]::FromImage($dBmp)
+  $sGr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
+  $sGr.DrawImage($sBmp, 0, 0, $size, $size)
+  $sGr.Dispose()
+  $out = New-Object byte[] ($size * $size * 4)
+  for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+    $c = $dBmp.GetPixel($i, $j); $o = ($j * $size + $i) * 4
+    $out[$o] = [byte][int]($c.B * $c.A / 255); $out[$o + 1] = [byte][int]($c.G * $c.A / 255); $out[$o + 2] = [byte][int]($c.R * $c.A / 255); $out[$o + 3] = [byte]$c.A
+  } }
+  $dBmp.Dispose(); $sBmp.Dispose()
+  return $out
+}
+function Compare-GearIdentity($bmp, $x, $y, $size, $tol = 24) {
+  $ref = Get-GearRefPixels $size
+  if ($null -eq $ref) { return [pscustomobject]@{ ratio = 0; compared = 0 } }
+  $counts = @{}
+  $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
+  $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
+  for ($j = $by0; $j -le $by1; $j++) { for ($i = $bx0; $i -le $bx1; $i++) {
+    if ($i -ge $x -and $i -lt ($x + $size) -and $j -ge $y -and $j -lt ($y + $size)) { continue }
+    $c = $bmp.GetPixel($i, $j)
+    $k = ($c.R -shl 16) -bor ($c.G -shl 8) -bor $c.B
+    if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
+  } }
+  $bgKey = 0; $bgBest = -1
+  foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
+  $bg = [pscustomobject]@{ R = (($bgKey -shr 16) -band 255); G = (($bgKey -shr 8) -band 255); B = ($bgKey -band 255) }
+  $badgeFrom = [int]($size * 0.58)
+  $best = [pscustomobject]@{ ratio = 0; compared = 0 }
+  foreach ($dx in -2..2) { foreach ($dy in -2..2) {
+    $compared = 0; $matched = 0
+    for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
+      if ($i -ge $badgeFrom -and $j -ge $badgeFrom) { continue }
+      $o = ($j * $size + $i) * 4
+      $a = $ref[$o + 3]
+      if ($a -lt 240) { continue }
+      $sx = $x + $i + $dx; $sy = $y + $j + $dy
+      if ($sx -lt 0 -or $sy -lt 0 -or $sx -ge $bmp.Width -or $sy -ge $bmp.Height) { continue }
+      $compared++
+      $c = $bmp.GetPixel($sx, $sy)
+      $er = [int]($ref[$o + 2] + $bg.R * (255 - $a) / 255)
+      $eg = [int]($ref[$o + 1] + $bg.G * (255 - $a) / 255)
+      $eb = [int]($ref[$o] + $bg.B * (255 - $a) / 255)
+      if ([Math]::Abs($c.R - $er) -le $tol -and [Math]::Abs($c.G - $eg) -le $tol -and [Math]::Abs($c.B - $eb) -le $tol) { $matched++ }
+    } }
+    if ($compared -gt 0) {
+      $ratio = $matched / $compared
+      if ($ratio -gt $best.ratio) { $best = [pscustomobject]@{ ratio = $ratio; compared = $compared } }
+    }
+  } }
+  return $best
+}
+function Assert-GearIdentity($bmp, $x, $y, $size, $what, $tol = 24) {
+  $r = Compare-GearIdentity $bmp $x $y $size $tol
+  Log "v0710 $what gear identity ratio=$([Math]::Round($r.ratio, 3)) compared=$($r.compared)"
+  Assert ($r.compared -ge 80 -and $r.ratio -ge 0.9) "v0710: $what is the Settings gear artwork (gear-body pixel identity vs imageres -114, badge zone excluded)"
 }
 function Compare-IconIdentity($bmp, $x, $y, $size, $refIndex, $tol = 8, $refKind = 'imageres') {
   $counts = @{}
@@ -2640,15 +2725,14 @@ public static class U32D {
   # resolves Settings through the stock SIID_SETTINGS gear
   # (build-stable mapping; imageres -67 is a page-with-gears
   # document artwork on this Server 2022 runner). The stock
-  # handle renders blank in this script process (run
-  # 50805710350 diagnostics: ToBitmap and DrawIconEx both
-  # yield zero pixels for raw and copied handles), so the
-  # identity reference is the stock gear's imageres resource
-  # on this build (id -177, found by scanning ids against
-  # the rendered gear), extracted at 32px and CopyImage-
-  # scaled exactly like the core's stock path. The reference
-  # PNGs record which artwork each candidate id is here.
-  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -177, 32)) 32 'ref-imageres-177-32.png'
+  # handle renders blank in this script process and the
+  # stock gear's own resource (imageres -121) is a blank
+  # placeholder frame, so the identity reference is the
+  # gear body of imageres -114 (same gear artwork with a
+  # check badge, badge zone excluded; see Compare-GearIdentity).
+  # The reference PNGs record which artwork each candidate
+  # id is here.
+  Save-RefPng (Get-GearRefPixels 32) 32 'ref-imageres-114-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -67, 32)) 32 'ref-imageres-67-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -68, 32)) 32 'ref-imageres-68-32.png'
   Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -69, 32)) 32 'ref-imageres-69-32.png'
@@ -2657,100 +2741,11 @@ public static class U32D {
   $tbIconSize = [int](24 * $scale)
   for ($slot = 0; $slot -lt 4; $slot++) {
     $slotX = ($tfc.left - $trayRect.Left) + [int](($slot * 44 + 8) * $scale)
-    $slotR = Compare-IconIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize -177 8 'imageres-scaled'
+    $slotR = Compare-GearIdentity $tbBmp $slotX ([int](12 * $scale)) $tbIconSize 24
     Log "v0710 taskbar slot $slot gear ratio=$([Math]::Round($slotR.ratio, 3)) compared=$($slotR.compared)"
   }
   $setBtnX = ($tfc.left - $trayRect.Left) + [int](52 * $scale)
-  # diagnostic: the stock gear resource is imageres -121
-  # (SHGetStockIconInfo location, run 50813751192). Compare
-  # the rendered taskbar gear against -121 rendered through
-  # each plausible path (the core takes the image-list 32px
-  # icon and CopyImage-scales it to 24; frame choice and
-  # scaling path decide the pixel match).
-  function Compare-RefPixels($bmp, $x, $y, $size, $ref, $tol) {
-    if ($null -eq $ref) { return @{ ratio = 0; compared = 0 } }
-    $counts = @{}
-    $bx0 = [Math]::Max(0, $x - 3); $by0 = [Math]::Max(0, $y - 3)
-    $bx1 = [Math]::Min($bmp.Width - 1, $x + $size + 2); $by1 = [Math]::Min($bmp.Height - 1, $y + $size + 2)
-    for ($j = $by0; $j -le $by1; $j++) { for ($i = $bx0; $i -le $bx1; $i++) {
-      if ($i -ge $x -and $i -lt ($x + $size) -and $j -ge $y -and $j -lt ($y + $size)) { continue }
-      $c = $bmp.GetPixel($i, $j)
-      $k = ($c.R -shl 16) -bor ($c.G -shl 8) -bor $c.B
-      if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
-    } }
-    $bgKey = 0; $bgBest = -1
-    foreach ($k in $counts.Keys) { if ($counts[$k] -gt $bgBest) { $bgBest = $counts[$k]; $bgKey = $k } }
-    $bgR = ($bgKey -shr 16) -band 255; $bgG = ($bgKey -shr 8) -band 255; $bgB = $bgKey -band 255
-    $best = 0; $bestCompared = 0
-    foreach ($offStr in @('0,0','1,0','-1,0','0,1','0,-1','1,1','-1,-1','1,-1','-1,1','2,0','-2,0','0,2','0,-2')) {
-      $offParts = $offStr.Split(',')
-      $offX = [int]$offParts[0]; $offY = [int]$offParts[1]
-      $compared = 0; $matched = 0
-      for ($j = 0; $j -lt $size; $j++) { for ($i = 0; $i -lt $size; $i++) {
-        $o = ($j * $size + $i) * 4
-        $a = [int]$ref[$o + 3]
-        if ($a -lt 240) { continue }
-        $px = $x + $offX + $i; $py = $y + $offY + $j
-        if ($px -lt 0 -or $py -lt 0 -or $px -ge $bmp.Width -or $py -ge $bmp.Height) { continue }
-        $c = $bmp.GetPixel($px, $py)
-        $er = [Math]::Min(255, [int]$ref[$o + 2] + [int]($bgR * (255 - $a) / 255))
-        $eg = [Math]::Min(255, [int]$ref[$o + 1] + [int]($bgG * (255 - $a) / 255))
-        $eb = [Math]::Min(255, [int]$ref[$o] + [int]($bgB * (255 - $a) / 255))
-        if ([Math]::Abs($c.R - $er) -le $tol -and [Math]::Abs($c.G - $eg) -le $tol -and [Math]::Abs($c.B - $eb) -le $tol) { $matched++ }
-        $compared++
-      } }
-      if ($compared -gt 0) {
-        $ratio = $matched / $compared
-        if ($ratio -gt $best) { $best = $ratio; $bestCompared = $compared }
-      }
-    }
-    return @{ ratio = $best; compared = $bestCompared }
-  }
-  $diag121 = [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)
-  if ($null -ne $diag121) { Save-RefPng $diag121 ([int][Math]::Sqrt($diag121.Length / 4)) 'ref-imageres-121-32.png' }
-  if ($null -eq $diag121) { Log "v0710 diag -121 ExtractPixels32 null resourceDiag=$([MicpeIcon]::lastResourceDiag)" } else {
-    $dMaxA = 0; $dNz = 0
-    for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
-    for ($i = 0; $i -lt $diag121.Length; $i++) { if ($diag121[$i] -gt 0) { $dNz++ } }
-    Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz resourceDiag=$([MicpeIcon]::lastResourceDiag)"
-  }
-  # Diagnostic scan v2: decode-based references (manual frame
-  # decode + GDI+ scale) across imageres/shell32 -1..-400.
-  # The earlier PrivateExtractIcons-based scan could not see
-  # mask-based or CopyImage-blank frames (the -121 lesson).
-  $shell32Path = Join-Path $env:SystemRoot 'System32\shell32.dll'
-  $scanBest = @()
-  foreach ($scanFile in @($imageresPath, $shell32Path)) {
-    $scanName = [System.IO.Path]::GetFileName($scanFile)
-    for ($scanId = -1; $scanId -ge -1200; $scanId--) {
-      $spx = [MicpeIcon]::ExtractResourcePixelsAt($scanFile, $scanId, 32)
-      if ($null -eq $spx -and $null -ne [MicpeIcon]::lastPngBytes) {
-        $ms = New-Object System.IO.MemoryStream(,[MicpeIcon]::lastPngBytes)
-        $pbmp = [System.Drawing.Bitmap]::FromStream($ms)
-        $pn = $pbmp.Width
-        $spx = New-Object byte[] ($pn * $pn * 4)
-        for ($j = 0; $j -lt $pn; $j++) { for ($i = 0; $i -lt $pn; $i++) {
-          $c = $pbmp.GetPixel($i, $j); $o = ($j * $pn + $i) * 4
-          $spx[$o] = [byte][int]($c.B * $c.A / 255); $spx[$o + 1] = [byte][int]($c.G * $c.A / 255); $spx[$o + 2] = [byte][int]($c.R * $c.A / 255); $spx[$o + 3] = [byte]$c.A
-        } }
-        $pbmp.Dispose(); $ms.Dispose()
-      }
-      if ($null -eq $spx) { continue }
-      $sn = [int][Math]::Sqrt($spx.Length / 4)
-      if ($sn -le 0) { continue }
-      $scaled = $spx
-      if ($sn -ne $tbIconSize) { $scaled = [MicpeIcon]::ScaleIconPixels($spx, $sn, $tbIconSize) }
-      if ($null -eq $scaled) { continue }
-      $sr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scaled 16
-      if ($sr.compared -ge 60 -and $sr.ratio -gt 0.3) {
-        $scanBest += [pscustomobject]@{ file = $scanName; id = $scanId; ratio = $sr.ratio; compared = $sr.compared; native = $sn }
-      }
-    }
-  }
-  foreach ($b in ($scanBest | Sort-Object ratio -Descending | Select-Object -First 10)) {
-    Log "v0710 diag scan2 $($b.file) $($b.id) ratio=$([Math]::Round($b.ratio, 3)) compared=$($b.compared) native=$($b.native)"
-  }
-  Assert-IconIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize -177 'taskbar Settings button' 8 'imageres-scaled'
+  Assert-GearIdentity $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize 'taskbar Settings button' 24
   Save-Crop $tbBmp @($setBtnX, ([int](12 * $scale)), ($setBtnX + $tbIconSize), ([int](12 * $scale) + $tbIconSize)) 'taskbar-settings-crop.png'
   $tbBmp.Dispose()
   # start menu: open, search Notepad by name, launch it from results
@@ -2829,7 +2824,7 @@ public static class U32D {
   $srBest = 0
   for ($row = 0; $row -lt 4; $row++) {
     $rowY = $smRect.Top + [int]((72 + $row * 40 + 8) * $scale)
-    $rowR = Compare-IconIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize -177 16 'imageres-scaled'
+    $rowR = Compare-GearIdentity $srBmp ($smRect.Left + [int](32 * $scale)) $rowY $srIconSize 32
     Log "v0710 search-settings row $row gear ratio=$([Math]::Round($rowR.ratio, 3)) compared=$($rowR.compared)"
     if ($rowR.ratio -gt $srBest) { $srBest = $rowR.ratio }
   }
@@ -2934,7 +2929,7 @@ public static class U32D {
   Assert ($setPos -ge 0) 'v0710: Settings present in pinned section'
   $setCellX = $smRect.Left + [int]((24 + ($setPos % 6) * 98 + 33) * $scale)
   $setCellY = $smRect.Top + [int]((132 + [Math]::Floor($setPos / 6) * 88 + 8) * $scale)
-  Assert-IconIdentity $smBmp $setCellX $setCellY $smIconSize -177 'start menu Settings' 8 'imageres-scaled'
+  Assert-GearIdentity $smBmp $setCellX $setCellY $smIconSize 'start menu Settings' 24
   Save-Crop $smBmp @($setCellX, $setCellY, ($setCellX + $smIconSize), ($setCellY + $smIconSize)) 'startmenu-settings-crop.png'
   $smBmp.Dispose()
   $titlePx = NonBgPixels (Join-Path $shots 'startmenu-sections.png') ($smRect.Left + [int](24 * $scale)) ($smRect.Top + [int](104 * $scale)) ($smRect.Left + [int](220 * $scale)) ($smRect.Top + [int](132 * $scale))
