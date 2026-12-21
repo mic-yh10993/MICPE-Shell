@@ -721,6 +721,21 @@ public static class MicpeIcon {
       // list renders the stock gear from the group's large
       // PNG frame, while a size-exact lookup picks group
       // 121's 16px low-bpp frame (296 bytes, renders black).
+      if (dirSize >= 6) {
+        int count = dir[4] | (dir[5] << 8);
+        var sb = new System.Text.StringBuilder();
+        sb.Append("frames=").Append(count);
+        for (int i = 0; i < count && 6 + i * 14 + 14 <= dirSize; i++) {
+          int o = 6 + i * 14;
+          int w = dir[o] == 0 ? 256 : dir[o];
+          int h = dir[o + 1] == 0 ? 256 : dir[o + 1];
+          int bpp = dir[o + 6] | (dir[o + 7] << 8);
+          int bytes = dir[o + 8] | (dir[o + 9] << 8) | (dir[o + 10] << 16) | (dir[o + 11] << 24);
+          int nid = dir[o + 12] | (dir[o + 13] << 8);
+          sb.Append(" [").Append(w).Append("x").Append(h).Append(" bpp").Append(bpp).Append(" bytes").Append(bytes).Append(" id").Append(nid).Append("]");
+        }
+        lastResourceDiag = sb.ToString();
+      }
       int iconId = LookupIconIdFromDirectoryEx(dir, true, 256, 256, 0);
       if (iconId <= 0) iconId = LookupIconIdFromDirectoryEx(dir, true, size, size, 0);
       if (iconId <= 0) return null;
