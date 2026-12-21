@@ -239,75 +239,94 @@ static BOOL MicpeIconUsable(HICON icon, int px)
         return FALSE;
     ICONINFO ii;
     ZeroMemory(&ii, sizeof(ii));
-    if (!GetIconInfo(icon, &ii))
+    if (!GetIconInfo(icon, &ii) || !ii.hbmColor) {
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
         return FALSE;
-    BOOL dimsOk = FALSE;
-    HBITMAP bmps[2] = { ii.hbmColor, ii.hbmMask };
-    for (int i = 0; i < 2; ++i) {
-        if (bmps[i]) {
-            BITMAP bm;
-            if (GetObject(bmps[i], sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0)
-                dimsOk = TRUE;
-        }
     }
-    if (ii.hbmMask)
-        DeleteObject(ii.hbmMask);
-    if (ii.hbmColor)
+    BITMAP cbm;
+    if (!GetObject(ii.hbmColor, sizeof(cbm), &cbm) || cbm.bmWidth <= 0 || cbm.bmHeight <= 0) {
         DeleteObject(ii.hbmColor);
-    if (!dimsOk)
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
         return FALSE;
-    if (px < 8)
-        px = 8;
-    if (px > 64)
-        px = 64;
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc)
-        return TRUE; // cannot test: keep the icon rather than rejecting all
+    }
+    int w = cbm.bmWidth, h = cbm.bmHeight;
+    // Judge from the icon's own colour bitmap (GetDIBits +
+    // mask), not a DrawIconEx render: image-list (stock)
+    // icons do not render into memory DCs at all (v0.7.10
+    // CI: only the alpha byte changes), so a render-based
+    // check either passes them vacuously (alpha-only change
+    // counted as ink) or rejects the genuine stock gear.
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = px;
-    bmi.bmiHeader.biHeight = -px;
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
+    HDC screenDc = GetDC(NULL);
     void *bits = NULL;
-    HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!bmp || !bits) {
-        if (bmp)
-            DeleteObject(bmp);
-        DeleteDC(dc);
-        return TRUE;
+    HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        ReleaseDC(NULL, screenDc);
+        DeleteObject(ii.hbmColor);
+        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+        return TRUE; // cannot test: keep the icon rather than rejecting all
     }
-    HGDIOBJ old = SelectObject(dc, bmp);
+    GetDIBits(screenDc, ii.hbmColor, 0, h, bits, &bmi, DIB_RGB_COLORS);
+    ReleaseDC(NULL, screenDc);
     DWORD *pixels = (DWORD *)bits;
-    for (int i = 0; i < px * px; ++i)
-        pixels[i] = 0xFFFF00FF;
-    DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
-    int changed = 0;
+    int total = w * h;
+    bool anyAlpha = false;
+    for (int i = 0; i < total; ++i) {
+        if ((BYTE)(pixels[i] >> 24) > 0) { anyAlpha = true; break; }
+    }
+    std::vector<BYTE> maskBits;
+    int maskRow = 0, maskW = 0, maskH = 0;
+    if (!anyAlpha && ii.hbmMask) {
+        BITMAP mbm;
+        if (GetObject(ii.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0 && mbm.bmHeight > 0) {
+            maskW = mbm.bmWidth; maskH = mbm.bmHeight;
+            maskRow = ((maskW + 15) / 16) * 2;
+            maskBits.assign((size_t)maskRow * maskH, 0);
+            if (!GetBitmapBits(ii.hbmMask, (LONG)maskBits.size(), &maskBits[0]))
+                maskBits.clear();
+        }
+    }
+    int opaque = 0;
     int ink = 0;
-    for (int i = 0; i < px * px; ++i) {
-        // RGB only: image-list icons can change just the alpha
-        // byte under DrawIconEx (v0.7.10 CI), which must not
-        // count as drawn ink (magenta's G=0 would otherwise
-        // pass the ink test on an untouched pixel).
-        if ((pixels[i] & 0x00FFFFFF) != 0x00FF00FF) {
-            ++changed;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            int i = y * w + x;
+            bool op;
+            if (anyAlpha) {
+                op = (BYTE)(pixels[i] >> 24) >= 200;
+            } else if (!maskBits.empty() && x < maskW && y < maskH) {
+                BYTE mb = maskBits[y * maskRow + x / 8];
+                op = !(mb & (0x80 >> (x % 8)));
+            } else {
+                op = true;
+            }
+            if (!op)
+                continue;
+            ++opaque;
             // v0.7.6: a near-white glyph on the light start-menu
-            // surface is invisible even though it differs from
-            // magenta; require some non-white ink as well.
+            // surface is invisible; require some non-white ink.
             BYTE r = (BYTE)(pixels[i] >> 16), g = (BYTE)(pixels[i] >> 8), b = (BYTE)pixels[i];
             if (r < 242 || g < 242 || b < 242)
                 ++ink;
         }
     }
-    SelectObject(dc, old);
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    int need = px * px / 200;
+    DeleteObject(dib);
+    DeleteObject(ii.hbmColor);
+    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    int need = total / 200;
     if (need < 3)
         need = 3;
-    return changed >= need && ink >= 3;
+    (void)px;
+    return opaque >= need && ink >= 3;
 }
 
 // Render `icon` into a 32x32 top-down BGRA buffer over magenta
