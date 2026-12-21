@@ -1276,10 +1276,18 @@ static HICON MicpeStockGearViaImageList(int size)
         return NULL;
     SHFILEINFO sfi;
     ZeroMemory(&sfi, sizeof(sfi));
-    UINT shgfi = SHGFI_SYSICONINDEX | (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-    HIMAGELIST himl = (HIMAGELIST)SHGetFileInfo(NULL, 0, &sfi, sizeof(sfi), shgfi);
-    if (!himl)
+    UINT shgfi = SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES |
+                 (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    HIMAGELIST himl = (HIMAGELIST)SHGetFileInfo(TEXT("C:\\Windows"),
+                                                FILE_ATTRIBUTE_DIRECTORY,
+                                                &sfi, sizeof(sfi), shgfi);
+    if (!himl) {
+        TCHAR hmsg[96];
+        StringCchPrintf(hmsg, 96, TEXT("icon stock-gear himl null err=%lu"),
+                        (unsigned long)GetLastError());
+        MicpeSeedLog(hmsg);
         return NULL;
+    }
     HDC screenDc = GetDC(NULL);
     HDC dc = CreateCompatibleDC(screenDc);
     HBITMAP ddb = dc ? CreateCompatibleBitmap(screenDc, size, size) : NULL;
