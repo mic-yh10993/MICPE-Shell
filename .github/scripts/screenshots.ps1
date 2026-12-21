@@ -744,6 +744,9 @@ public static class MicpeIcon {
           int bi = xorOff + srcRow * xorStride + x;
           int po = 40 + bits[bi] * 4;
           b = bits[po]; g = bits[po + 1]; r = bits[po + 2];
+        } else if (bpp == 24) {
+          int bi = xorOff + srcRow * xorStride + x * 3;
+          b = bits[bi]; g = bits[bi + 1]; r = bits[bi + 2];
         } else if (bpp == 32) {
           int bi = xorOff + srcRow * xorStride + x * 4;
           b = bits[bi]; g = bits[bi + 1]; r = bits[bi + 2]; a = bits[bi + 3];
@@ -781,6 +784,46 @@ public static class MicpeIcon {
       if (any) return px;
     }
     return null;
+  }
+  [DllImport("user32.dll")]
+  static extern IntPtr GetDC(IntPtr hwnd);
+  [DllImport("user32.dll")]
+  static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr CreateBitmap(int w, int h, uint planes, uint bpp, IntPtr bits);
+  [DllImport("user32.dll")]
+  static extern IntPtr CreateIconIndirect(ref ICONINFO info);
+  [DllImport("gdi32.dll")]
+  static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO bmi, uint usage, out IntPtr bits, IntPtr section, uint offset);
+  [DllImport("user32.dll")]
+  static extern IntPtr CopyImage(IntPtr h, uint type, int cx, int cy, uint flags);
+  // Scale premultiplied BGRA pixels from fromSize to size the
+  // way the core scales icons: CreateIconIndirect from the
+  // pixels, CopyImage to the target size, DrawIconEx render.
+  // Replicates the core's CopyImage scaling in this process
+  // (GDI+ bilinear scaling capped identity ratios at ~0.74).
+  public static byte[] ScaleIconPixels(byte[] px, int fromSize, int size) {
+    var bmi = new BITMAPINFO();
+    bmi.bmiHeader.biSize = 40; bmi.bmiHeader.biWidth = fromSize; bmi.bmiHeader.biHeight = -fromSize;
+    bmi.bmiHeader.biPlanes = 1; bmi.bmiHeader.biBitCount = 32; bmi.bmiHeader.biCompression = 0;
+    bmi.bmiColors = new uint[1];
+    IntPtr hdc = GetDC(IntPtr.Zero);
+    IntPtr bits;
+    IntPtr dib = CreateDIBSection(hdc, ref bmi, 0, out bits, IntPtr.Zero, 0);
+    ReleaseDC(IntPtr.Zero, hdc);
+    if (dib == IntPtr.Zero) return null;
+    Marshal.Copy(px, 0, bits, px.Length);
+    IntPtr mask = CreateBitmap(fromSize, fromSize, 1, 1, IntPtr.Zero);
+    var ii = new ICONINFO();
+    ii.fIcon = true; ii.hbmColor = dib; ii.hbmMask = mask;
+    IntPtr icon = CreateIconIndirect(ref ii);
+    DeleteObject(dib); DeleteObject(mask);
+    if (icon == IntPtr.Zero) return null;
+    IntPtr scaled = CopyImage(icon, 1, size, size, 0);
+    DestroyIcon(icon);
+    if (scaled == IntPtr.Zero) return null;
+    try { return RenderDrawPixels(scaled, size); }
+    finally { DestroyIcon(scaled); }
   }
   // Decoded native pixels of the frame LookupIconIdFromDirectoryEx
   // picks for lookupSize (the shell image list's frame choice).
@@ -2683,7 +2726,7 @@ public static class U32D {
   $scanBest = @()
   foreach ($scanFile in @($imageresPath, $shell32Path)) {
     $scanName = [System.IO.Path]::GetFileName($scanFile)
-    for ($scanId = -1; $scanId -ge -400; $scanId--) {
+    for ($scanId = -1; $scanId -ge -1200; $scanId--) {
       $spx = [MicpeIcon]::ExtractResourcePixelsAt($scanFile, $scanId, 32)
       if ($null -eq $spx -and $null -ne [MicpeIcon]::lastPngBytes) {
         $ms = New-Object System.IO.MemoryStream(,[MicpeIcon]::lastPngBytes)
@@ -2700,25 +2743,9 @@ public static class U32D {
       $sn = [int][Math]::Sqrt($spx.Length / 4)
       if ($sn -le 0) { continue }
       $scaled = $spx
-      if ($sn -ne $tbIconSize) {
-        $sBmp = New-Object System.Drawing.Bitmap $sn, $sn, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
-        $sRect = New-Object System.Drawing.Rectangle 0, 0, $sn, $sn
-        $sData = $sBmp.LockBits($sRect, [System.Drawing.Imaging.ImageLockMode]::WriteOnly, $sBmp.PixelFormat)
-        [System.Runtime.InteropServices.Marshal]::Copy($spx, 0, $sData.Scan0, $spx.Length)
-        $sBmp.UnlockBits($sData)
-        $dBmp = New-Object System.Drawing.Bitmap $tbIconSize, $tbIconSize, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
-        $sGr = [System.Drawing.Graphics]::FromImage($dBmp)
-        $sGr.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
-        $sGr.DrawImage($sBmp, 0, 0, $tbIconSize, $tbIconSize)
-        $sGr.Dispose()
-        $scaled = New-Object byte[] ($tbIconSize * $tbIconSize * 4)
-        for ($j = 0; $j -lt $tbIconSize; $j++) { for ($i = 0; $i -lt $tbIconSize; $i++) {
-          $c = $dBmp.GetPixel($i, $j); $o = ($j * $tbIconSize + $i) * 4
-          $scaled[$o] = [byte][int]($c.B * $c.A / 255); $scaled[$o + 1] = [byte][int]($c.G * $c.A / 255); $scaled[$o + 2] = [byte][int]($c.R * $c.A / 255); $scaled[$o + 3] = [byte]$c.A
-        } }
-        $dBmp.Dispose(); $sBmp.Dispose()
-      }
-      $sr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scaled 24
+      if ($sn -ne $tbIconSize) { $scaled = [MicpeIcon]::ScaleIconPixels($spx, $sn, $tbIconSize) }
+      if ($null -eq $scaled) { continue }
+      $sr = Compare-RefPixels $tbBmp $setBtnX ([int](12 * $scale)) $tbIconSize $scaled 16
       if ($sr.compared -ge 60 -and $sr.ratio -gt 0.3) {
         $scanBest += [pscustomobject]@{ file = $scanName; id = $scanId; ratio = $sr.ratio; compared = $sr.compared; native = $sn }
       }
