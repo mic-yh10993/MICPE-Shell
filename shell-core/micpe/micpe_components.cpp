@@ -1517,6 +1517,8 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
     std::wstring key = MicpeIconKey(TEXT("known"), name ? name : TEXT(""), size);
     HICON shared = NULL;
     if (MicpeIconCacheLookup(key, shared)) {
+        if (!shared)
+            return NULL; // cached negative verdict
         HICON copy = MicpeIconCopyChecked(shared, size);
         if (copy)
             return copy;
@@ -1609,6 +1611,8 @@ HICON MicpeAppIcon(LPCTSTR exePath, int size)
     std::wstring key = MicpeIconKey(TEXT("app"), exePath, size);
     HICON shared = NULL;
     if (MicpeIconCacheLookup(key, shared)) {
+        if (!shared)
+            return NULL; // cached negative verdict
         HICON copy = MicpeIconCopyChecked(shared, size);
         if (copy)
             return copy;
