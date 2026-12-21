@@ -399,6 +399,9 @@ function WhiteBadgeStats($bmp, $rect) {
 function Save-Crop($bmp, $rect, $name) {
   $l=[Math]::Max(0,$rect[0]-6); $t=[Math]::Max(0,$rect[1]-6)
   $w=($rect[2]-$rect[0])+12; $h=($rect[3]-$rect[1])+24
+  # clamp to the bitmap (taskbar frames are only 48px tall)
+  if ($l + $w -gt $bmp.Width) { $w = $bmp.Width - $l }
+  if ($t + $h -gt $bmp.Height) { $h = $bmp.Height - $t }
   $crop = $bmp.Clone((New-Object System.Drawing.Rectangle $l,$t,$w,$h), $bmp.PixelFormat)
   $crop.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
   $crop.Dispose()
