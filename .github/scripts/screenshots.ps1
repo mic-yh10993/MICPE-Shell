@@ -677,6 +677,63 @@ public static class MicpeIcon {
       finally { DestroyIcon(copy); }
     } finally { DestroyIcon(hIcon); }
   }
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+  static extern IntPtr LoadLibraryExW(string file, IntPtr hFile, uint flags);
+  [DllImport("kernel32.dll")]
+  static extern bool FreeLibrary(IntPtr h);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+  static extern IntPtr FindResourceW(IntPtr hModule, IntPtr name, IntPtr type);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr LoadResource(IntPtr hModule, IntPtr hResInfo);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr LockResource(IntPtr hResData);
+  [DllImport("kernel32.dll")]
+  static extern uint SizeofResource(IntPtr hModule, IntPtr hResInfo);
+  [DllImport("user32.dll")]
+  static extern int LookupIconIdFromDirectoryEx(byte[] dir, bool icon, int cx, int cy, uint flags);
+  [DllImport("user32.dll")]
+  static extern IntPtr CreateIconFromResourceEx(byte[] bits, uint size, bool icon, uint version, int cx, int cy, uint flags);
+  // BGRA pixels of (file, index) read straight from the PE
+  // resource directory (the core's MicpeDirectResourceFromModule
+  // route): LoadLibraryEx as datafile/image-resource (the
+  // loader redirects imageres.dll to its .mun), group lookup,
+  // CreateIconFromResourceEx, DrawIconEx rendering. Needed
+  // for imageres -121 (the stock gear): PrivateExtractIcons
+  // returns an all-zero bitmap for its PNG-frame group in
+  // this process (run 50817590989: maxA=0 nonzeroBytes=0).
+  public static byte[] ExtractResourcePixels(string file, int index, int size) {
+    IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
+    if (mod == IntPtr.Zero) return null;
+    try {
+      IntPtr groupName = index < 0 ? new IntPtr(-index) : IntPtr.Zero;
+      if (index >= 0) return null;
+      IntPtr hrsrc = FindResourceW(mod, groupName, new IntPtr(14)); // RT_GROUP_ICON
+      if (hrsrc == IntPtr.Zero) return null;
+      IntPtr hglob = LoadResource(mod, hrsrc);
+      if (hglob == IntPtr.Zero) return null;
+      IntPtr dirPtr = LockResource(hglob);
+      uint dirSize = SizeofResource(mod, hrsrc);
+      if (dirPtr == IntPtr.Zero || dirSize == 0) return null;
+      var dir = new byte[dirSize];
+      Marshal.Copy(dirPtr, dir, 0, (int)dirSize);
+      int iconId = LookupIconIdFromDirectoryEx(dir, true, size, size, 0);
+      if (iconId <= 0) return null;
+      hrsrc = FindResourceW(mod, new IntPtr(iconId), new IntPtr(3)); // RT_ICON
+      if (hrsrc == IntPtr.Zero) return null;
+      uint resSize = SizeofResource(mod, hrsrc);
+      hglob = LoadResource(mod, hrsrc);
+      if (hglob == IntPtr.Zero || resSize == 0) return null;
+      IntPtr bitsPtr = LockResource(hglob);
+      if (bitsPtr == IntPtr.Zero) return null;
+      var bits = new byte[resSize];
+      Marshal.Copy(bitsPtr, bits, 0, (int)resSize);
+      IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, size, size, 0);
+      if (icon == IntPtr.Zero) icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
+      if (icon == IntPtr.Zero) return null;
+      try { return RenderDrawPixels(icon, size); }
+      finally { DestroyIcon(icon); }
+    } finally { FreeLibrary(mod); }
+  }
   // BGRA pixels of (file, index) extracted at 32px and
   // CopyImage-scaled to size, mirroring the core's stock path
   // (SHGetStockIconInfo LARGEICON 32px -> CopyImage to the
@@ -855,7 +912,7 @@ function Get-RefPixels($refKind, $refIndex, $size) {
 # pixels tracks the core's CopyImage scaling closely enough
 # for the identity compare at tolerance 24.
 function Get-GdiPlusScaledRef($id, $fromSize, $size) {
-  $src = [MicpeIcon]::ExtractPixels($imageresPath, $id, $fromSize)
+  $src = [MicpeIcon]::ExtractResourcePixels($imageresPath, $id, $fromSize)
   if ($null -eq $src) { return $null }
   $srcBmp = New-Object System.Drawing.Bitmap $fromSize, $fromSize, ([System.Drawing.Imaging.PixelFormat]::Format32bppPArgb)
   $rect = New-Object System.Drawing.Rectangle 0, 0, $fromSize, $fromSize
@@ -2464,8 +2521,8 @@ public static class U32D {
     }
     return @{ ratio = $best; compared = $bestCompared }
   }
-  Save-RefPng ([MicpeIcon]::ExtractPixels($imageresPath, -121, 32)) 32 'ref-imageres-121-32.png'
-  $diag121 = [MicpeIcon]::ExtractPixels($imageresPath, -121, 32)
+  Save-RefPng ([MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)) 32 'ref-imageres-121-32.png'
+  $diag121 = [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 32)
   if ($null -eq $diag121) { Log 'v0710 diag -121 ExtractPixels32 null' } else {
     $dMaxA = 0; $dNz = 0
     for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
@@ -2473,8 +2530,7 @@ public static class U32D {
     Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz"
   }
   $diagVariants = @(
-    @('direct24', [MicpeIcon]::ExtractPixels($imageresPath, -121, 24)),
-    @('scaled32', [MicpeIcon]::ExtractScaledPixelsFrom($imageresPath, -121, 32, 24)),
+    @('resource24', [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 24)),
     @('gdiplus32', (Get-GdiPlusScaledRef -121 32 24)),
     @('gdiplus48', (Get-GdiPlusScaledRef -121 48 24))
   )
