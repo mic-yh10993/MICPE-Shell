@@ -443,11 +443,25 @@ static HICON MicpeIconCopyChecked(HICON shared, int size)
 {
     if (!shared)
         return NULL;
-    HICON copy = (HICON)CopyImage(shared, IMAGE_ICON, size, size, 0);
-    if (copy && MicpeIconUsable(copy, size))
-        return copy;
-    if (copy)
-        DestroyIcon(copy);
+    // CopyImage can fail transiently while a bulk icon load
+    // (start-menu entry scan) churns GDI/USER allocations; a
+    // one-shot failure here used to demote a good cached icon
+    // to the built-in fallback for the whole menu session
+    // (v0.7.10 CI: Settings fell back to the document-gear
+    // prototype on the second menu open). Retry briefly.
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        HICON copy = (HICON)CopyImage(shared, IMAGE_ICON, size, size, 0);
+        if (copy && MicpeIconUsable(copy, size))
+            return copy;
+        if (copy)
+            DestroyIcon(copy);
+        if (attempt < 3)
+            Sleep(10);
+    }
+    TCHAR msg[128];
+    StringCchPrintf(msg, 128, TEXT("icon copy failed size=%d err=%lu"),
+                    size, (unsigned long)GetLastError());
+    MicpeSeedLog(msg);
     return NULL;
 }
 

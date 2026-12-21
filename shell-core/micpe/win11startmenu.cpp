@@ -646,12 +646,21 @@ LPCTSTR KnownIconNameForEntry(const SmEntry &entry)
 HICON LoadSettingsPrototypeIcon(int size)
 {
     SmLog(TEXT("icon startmenu:settings source=builtin"));
-    HICON icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
-                                  IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
-    if (icon && IconHasVisiblePixels(icon))
-        return icon;
-    if (icon)
-        DestroyIcon(icon);
+    // Retry once: LoadImage can fail transiently during the
+    // bulk entry-icon load, and falling through to IDI_CONFIG
+    // shows a document icon for Settings (v0.7.10 CI).
+    HICON icon = NULL;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                                IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
+        if (icon && IconHasVisiblePixels(icon))
+            return icon;
+        if (icon)
+            DestroyIcon(icon);
+        icon = NULL;
+        if (attempt == 0)
+            Sleep(10);
+    }
     icon = (HICON)LoadImage(GetModuleHandle(NULL), MAKEINTRESOURCE(IDI_CONFIG),
                             IMAGE_ICON, size, size, LR_DEFAULTCOLOR);
     return icon ? icon : BuiltinAppIcon(size);
