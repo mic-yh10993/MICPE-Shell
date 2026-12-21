@@ -1290,7 +1290,22 @@ static HICON MicpeStockGearFromStrip(int size)
     }
     HGDIOBJ oldSrc = SelectObject(srcDc, info.hbmImage);
     HGDIOBJ oldDst = SelectObject(dstDc, cellDib);
-    BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
+    BOOL bltOk = BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
+    {
+        // Diagnostic: blit cell 0 too and compare ink, to tell
+        // a blank gear cell from a broken strip readback.
+        BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, 0, 0, SRCCOPY);
+        DWORD *cp = (DWORD *)cellBits;
+        int cell0Ink = 0;
+        for (int i = 0; i < cellW * cellH; ++i) if ((cp[i] & 0x00FFFFFF) != 0) ++cell0Ink;
+        TCHAR bmsg[192];
+        StringCchPrintf(bmsg, 192, TEXT("icon stock-strip blit ok=%d err=%lu strip=%dx%d rc=%ld,%ld cell0Ink=%d count=%d"),
+                        bltOk ? 1 : 0, (unsigned long)GetLastError(), sw, sh,
+                        (long)info.rcImage.left, (long)info.rcImage.top, cell0Ink,
+                        ImageList_GetImageCount(himl));
+        MicpeSeedLog(bmsg);
+        BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
+    }
     SelectObject(srcDc, oldSrc);
     SelectObject(dstDc, oldDst);
     DeleteDC(srcDc);
