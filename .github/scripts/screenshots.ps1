@@ -761,7 +761,11 @@ public static class MicpeIcon {
         if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
         if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
       }
-      try { return RenderDrawPixels(icon, size); }
+      // Render via GetIconInfo + mask (RenderPixels), not
+      // DrawIconEx: group 121 is a single 16x16 4bpp
+      // mask-based frame; DI_IMAGE paints its palette-0
+      // background opaque black, DI_NORMAL draws nothing.
+      try { return RenderPixels(icon, size); }
       finally { DestroyIcon(icon); }
     } finally { FreeLibrary(mod); }
   }
