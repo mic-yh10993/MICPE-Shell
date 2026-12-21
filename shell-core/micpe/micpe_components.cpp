@@ -1333,13 +1333,22 @@ static HICON MicpeStockGearViaImageList(int size)
         MicpeSeedLog(imsg);
     }
     SelectObject(dc, old);
-    std::vector<DWORD> black((size_t)count, 0);
-    GetDIBits(screenDc, surf, 0, size, &black[0], &bmi, DIB_RGB_COLORS);
+    std::vector<DWORD> black((size_t)count, 0xDEADBEEF);
+    int gotB = GetDIBits(screenDc, surf, 0, size, &black[0], &bmi, DIB_RGB_COLORS);
+    {
+        TCHAR gmsg2[192];
+        StringCchPrintf(gmsg2, 192, TEXT("icon stock-gear getdibits size=%d got=%d warm=%p px0=%08lx pxMid=%08lx"),
+                        size, gotB, (void *)warm,
+                        (unsigned long)black[0], (unsigned long)black[count / 2]);
+        MicpeSeedLog(gmsg2);
+    }
     SelectObject(dc, surf);
     HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
     FillRect(dc, &full, whiteBrush);
     DeleteObject(whiteBrush);
     ImageList_DrawEx(himl, sii.iSysImageIndex, dc, 0, 0, size, size, RGB(255, 255, 255), CLR_DEFAULT, ILD_NORMAL);
+    if (warm)
+        DrawIconEx(dc, 0, 0, warm, size, size, 0, NULL, DI_NORMAL);
     SelectObject(dc, old);
     std::vector<DWORD> white((size_t)count, 0);
     GetDIBits(screenDc, surf, 0, size, &white[0], &bmi, DIB_RGB_COLORS);
