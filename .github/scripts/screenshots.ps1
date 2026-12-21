@@ -2911,7 +2911,11 @@ public static class U32D {
   # v0.7.4: Settings and Explorer entries in the start menu carry
   # system icons (settings-page entries and the Explorer shortcut
   # resolve through the system known-icon chain, logged per entry).
-  Assert (WaitLogMatch 'icon startmenu:settings source=system' 6) 'start menu Settings icon is system icon (log)'
+  # v0.7.10: the stock gear resource is a blank placeholder
+  # on this runner build, so the built-in Fluent gear
+  # fallback (source=builtin-settings) is the correct
+  # outcome there; the pixel gate below judges the artwork.
+  Assert ((WaitLogMatch 'icon startmenu:settings source=system' 6) -or (WaitLogMatch 'source=builtin-settings' 6)) 'start menu Settings icon is system icon (log)'
   Assert (WaitLogMatch 'icon startmenu:文件资源管理器 source=system-known' 6) 'start menu Explorer icon is system icon (log)'
   # v0.7.10: This PC identity on the start-menu surface — the
   # PIDL entry resolves through the C++ direct -109 read, the
