@@ -1322,6 +1322,16 @@ static HICON MicpeStockGearViaImageList(int size)
     BOOL drewIl = ImageList_DrawEx(himl, sii.iSysImageIndex, dc, 0, 0, size, size, RGB(0, 0, 0), CLR_DEFAULT, ILD_NORMAL);
     if (warm)
         DrawIconEx(dc, 0, 0, warm, size, size, 0, NULL, DI_NORMAL);
+    {
+        SHSTOCKICONINFO sii2;
+        ZeroMemory(&sii2, sizeof(sii2));
+        sii2.cbSize = sizeof(sii2);
+        UINT f2 = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, f2, &sii2)) && sii2.hIcon) {
+            DrawIconEx(dc, 0, 0, sii2.hIcon, size, size, 0, NULL, DI_NORMAL);
+            DestroyIcon(sii2.hIcon);
+        }
+    }
     DWORD ilErr = GetLastError();
     int ilCx = 0, ilCy = 0;
     ImageList_GetIconSize(himl, &ilCx, &ilCy);
