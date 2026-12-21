@@ -317,13 +317,6 @@ static BOOL MicpeIconUsable(HICON icon, int px)
     if (need < 3)
         need = 3;
     (void)px;
-    {
-        TCHAR umsg[160];
-        StringCchPrintf(umsg, 160, TEXT("icon usable w=%d h=%d changed=%d ink=%d verdict=%d"),
-                        w, h, changed, ink,
-                        (changed >= need && ink >= 3) ? 1 : 0);
-        MicpeSeedLog(umsg);
-    }
     return changed >= need && ink >= 3;
 }
 
@@ -1285,22 +1278,7 @@ static HICON MicpeStockGearFromStrip(int size)
     }
     HGDIOBJ oldSrc = SelectObject(srcDc, info.hbmImage);
     HGDIOBJ oldDst = SelectObject(dstDc, cellDib);
-    BOOL bltOk = BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
-    {
-        // Diagnostic: blit cell 0 too and compare ink, to tell
-        // a blank gear cell from a broken strip readback.
-        BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, 0, 0, SRCCOPY);
-        DWORD *cp = (DWORD *)cellBits;
-        int cell0Ink = 0;
-        for (int i = 0; i < cellW * cellH; ++i) if ((cp[i] & 0x00FFFFFF) != 0) ++cell0Ink;
-        TCHAR bmsg[192];
-        StringCchPrintf(bmsg, 192, TEXT("icon stock-strip blit ok=%d err=%lu strip=%dx%d rc=%ld,%ld cell0Ink=%d count=%d"),
-                        bltOk ? 1 : 0, (unsigned long)GetLastError(), sw, sh,
-                        (long)info.rcImage.left, (long)info.rcImage.top, cell0Ink,
-                        ImageList_GetImageCount(himl));
-        MicpeSeedLog(bmsg);
-        BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
-    }
+    BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
     SelectObject(srcDc, oldSrc);
     SelectObject(dstDc, oldDst);
     DeleteDC(srcDc);
@@ -1340,12 +1318,6 @@ static HICON MicpeStockGearFromStrip(int size)
         if ((cell[i] & 0x00FFFFFF) != 0) ++ink;
         cell[i] = ((DWORD)a << 24) | ((DWORD)(r * a / 255) << 16) |
                   ((DWORD)(g * a / 255) << 8) | (DWORD)(b * a / 255);
-    }
-    {
-        TCHAR amsg[160];
-        StringCchPrintf(amsg, 160, TEXT("icon stock-strip size=%d sysidx=%d cell=%dx%d ink=%d opaque=%d anyAlpha=%d"),
-                        size, sii.iSysImageIndex, cellW, cellH, ink, opaque, anyAlpha ? 1 : 0);
-        MicpeSeedLog(amsg);
     }
     if (ink < 3)
         return NULL;
