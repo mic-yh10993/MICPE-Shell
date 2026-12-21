@@ -1190,33 +1190,13 @@ static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
 // Stock-icon route (icon only, no file location): the Settings
 // gear from SHGetStockIconInfo, the last system resort before the
 // built-in fallback.
-// Convert an icon to an alpha-DIB icon. Image-list (stock)
-// icons render only onto window/paint DCs in this process:
-// every memory-DC render (DIBSection, DDB, DrawIconEx,
-// ImageList_Draw, GetDIBits — v0.7.10 CI) comes back blank,
-// while paint DCs draw them correctly. So the icon is
-// rendered onto a hidden window's DC over black and white,
-// read back with BitBlt, alpha-solved, and rebuilt via
-// CreateIconIndirect. DI_NORMAL mask-blitting the original
-// DDB icon destroys the alpha channel on the start menu's
-// layered paint DC (pinned Settings blank, then black
-// square); alpha-DIB icons composite correctly everywhere.
-static HICON MicpeIconToAlphaDib(HICON icon, int size)
+// Build an alpha-DIB icon from premultiplied BGRA pixels
+// (size x size) via CreateIconIndirect.
+static HICON MicpeIconFromPremulPixels(const DWORD *srcPx, int size)
 {
-    if (!icon || size <= 0)
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc)
         return NULL;
-    HICON copy = (HICON)CopyImage(icon, IMAGE_ICON, size, size, 0);
-    if (!copy)
-        return NULL;
-    HWND hidden = CreateWindowEx(0, TEXT("STATIC"), NULL, WS_POPUP,
-                                 -100, -100, size, size, NULL, NULL,
-                                 GetModuleHandle(NULL), NULL);
-    if (!hidden) {
-        DestroyIcon(copy);
-        return NULL;
-    }
-    HDC wdc = GetDC(hidden);
-    HDC dc = CreateCompatibleDC(wdc);
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -1226,57 +1206,189 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     void *bits = NULL;
-    HBITMAP dib = dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
-    if (!wdc || !dc || !dib || !bits) {
+    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    DeleteDC(dc);
+    if (!dib || !bits) {
         if (dib) DeleteObject(dib);
-        if (dc) DeleteDC(dc);
-        if (wdc) ReleaseDC(hidden, wdc);
-        DestroyWindow(hidden);
+        return NULL;
+    }
+    memcpy(bits, srcPx, (size_t)size * size * 4);
+    std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = dib;
+    ii.hbmMask = mask;
+    HICON out = CreateIconIndirect(&ii);
+    DeleteObject(dib);
+    if (mask) DeleteObject(mask);
+    return out;
+}
+
+// Stock Settings gear pixels straight from the system image
+// list's strip bitmaps (ImageList_GetImageInfo + GetDIBits).
+// Every icon-render path for the stock handle comes back
+// blank or black in this process (memory DCs, window DCs,
+// CopyImage, GetIconInfo — v0.7.10 CI), but the image list
+// strip is a plain DIBSection whose bits read directly.
+static HICON MicpeStockGearFromStrip(int size)
+{
+    SHSTOCKICONINFO sii;
+    ZeroMemory(&sii, sizeof(sii));
+    sii.cbSize = sizeof(sii);
+    if (FAILED(SHGetStockIconInfo(SIID_SETTINGS, SHGSI_SYSICONINDEX, &sii)))
+        return NULL;
+    SHFILEINFO sfi;
+    ZeroMemory(&sfi, sizeof(sfi));
+    UINT shgfi = SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES |
+                 (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+    HIMAGELIST himl = (HIMAGELIST)SHGetFileInfo(TEXT("C:\\Windows"),
+                                                FILE_ATTRIBUTE_DIRECTORY,
+                                                &sfi, sizeof(sfi), shgfi);
+    if (!himl)
+        return NULL;
+    // Materialise the entry (lazy list tail).
+    HICON warm = ImageList_GetIcon(himl, sii.iSysImageIndex, ILD_TRANSPARENT);
+    if (warm)
+        DestroyIcon(warm);
+    IMAGEINFO info;
+    ZeroMemory(&info, sizeof(info));
+    if (!ImageList_GetImageInfo(himl, sii.iSysImageIndex, &info) || !info.hbmImage)
+        return NULL;
+    BITMAP bm;
+    if (!GetObject(info.hbmImage, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0)
+        return NULL;
+    int sw = bm.bmWidth, sh = bm.bmHeight;
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = sw;
+    bmi.bmiHeader.biHeight = -sh;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    std::vector<DWORD> strip((size_t)sw * sh, 0);
+    HDC screenDc = GetDC(NULL);
+    int got = GetDIBits(screenDc, info.hbmImage, 0, sh, &strip[0], &bmi, DIB_RGB_COLORS);
+    ReleaseDC(NULL, screenDc);
+    if (!got)
+        return NULL;
+    int cellW = info.rcImage.right - info.rcImage.left;
+    int cellH = info.rcImage.bottom - info.rcImage.top;
+    if (cellW <= 0 || cellH <= 0)
+        return NULL;
+    // Crop the cell, premultiplying when the strip carries
+    // straight alpha; stamp alpha from the mask strip when
+    // the colour strip has none.
+    std::vector<DWORD> cell((size_t)cellW * cellH, 0);
+    bool anyAlpha = false;
+    for (int y = 0; y < cellH; ++y) {
+        for (int x = 0; x < cellW; ++x) {
+            DWORD v = strip[(info.rcImage.top + y) * sw + info.rcImage.left + x];
+            cell[y * cellW + x] = v;
+            if ((BYTE)(v >> 24) > 0) anyAlpha = true;
+        }
+    }
+    if (!anyAlpha && info.hbmMask) {
+        BITMAP mbm;
+        if (GetObject(info.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0 && mbm.bmHeight > 0) {
+            int maskRow = ((mbm.bmWidth + 15) / 16) * 2;
+            std::vector<BYTE> maskBits((size_t)maskRow * mbm.bmHeight, 0);
+            if (GetBitmapBits(info.hbmMask, (LONG)maskBits.size(), &maskBits[0])) {
+                for (int y = 0; y < cellH; ++y) {
+                    for (int x = 0; x < cellW; ++x) {
+                        int mx = info.rcImage.left + x, my = info.rcImage.top + y;
+                        if (mx < mbm.bmWidth && my < mbm.bmHeight) {
+                            BYTE mb = maskBits[my * maskRow + mx / 8];
+                            if (!(mb & (0x80 >> (mx % 8))))
+                                cell[y * cellW + x] |= 0xFF000000;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    int ink = 0, opaque = 0;
+    for (size_t i = 0; i < cell.size(); ++i) {
+        BYTE a = (BYTE)(cell[i] >> 24);
+        BYTE r = (BYTE)(cell[i] >> 16), g = (BYTE)(cell[i] >> 8), b = (BYTE)cell[i];
+        if (a >= 200) ++opaque;
+        if ((cell[i] & 0x00FFFFFF) != 0) ++ink;
+        cell[i] = ((DWORD)a << 24) | ((DWORD)(r * a / 255) << 16) |
+                  ((DWORD)(g * a / 255) << 8) | (DWORD)(b * a / 255);
+    }
+    {
+        TCHAR amsg[160];
+        StringCchPrintf(amsg, 160, TEXT("icon stock-strip size=%d sysidx=%d cell=%dx%d ink=%d opaque=%d anyAlpha=%d"),
+                        size, sii.iSysImageIndex, cellW, cellH, ink, opaque, anyAlpha ? 1 : 0);
+        MicpeSeedLog(amsg);
+    }
+    if (ink < 3)
+        return NULL;
+    if (cellW == size && cellH == size)
+        return MicpeIconFromPremulPixels(&cell[0], size);
+    // Scale the cell to the requested size via an icon copy.
+    HICON native = MicpeIconFromPremulPixels(&cell[0], cellW);
+    if (!native)
+        return NULL;
+    HICON scaled = (HICON)CopyImage(native, IMAGE_ICON, size, size, 0);
+    DestroyIcon(native);
+    return scaled;
+}
+
+// Convert an icon to an alpha-DIB icon by rendering its
+// CopyImage copy into a zeroed DIBSection (the taskbar's
+// MicpeMakeTaskIcon validation render). Used for non-stock
+// icons; the stock gear takes MicpeStockGearFromStrip
+// because stock handles render blank through every GDI
+// path in this process (v0.7.10 CI).
+static HICON MicpeIconToAlphaDib(HICON icon, int size)
+{
+    if (!icon || size <= 0)
+        return NULL;
+    HICON copy = (HICON)CopyImage(icon, IMAGE_ICON, size, size, 0);
+    if (!copy)
+        return NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) {
+        DestroyIcon(copy);
+        return NULL;
+    }
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        DeleteDC(dc);
         DestroyIcon(copy);
         return NULL;
     }
     HGDIOBJ old = SelectObject(dc, dib);
-    DWORD *px = (DWORD *)bits;
-    int count = size * size;
-    RECT full = { 0, 0, size, size };
-    HBRUSH blackBrush = CreateSolidBrush(RGB(0, 0, 0));
-    FillRect(wdc, &full, blackBrush);
-    DeleteObject(blackBrush);
-    DrawIconEx(wdc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
-    BitBlt(dc, 0, 0, size, size, wdc, 0, 0, SRCCOPY);
-    std::vector<DWORD> black(px, px + count);
-    HBRUSH whiteBrush = CreateSolidBrush(RGB(255, 255, 255));
-    FillRect(wdc, &full, whiteBrush);
-    DeleteObject(whiteBrush);
-    DrawIconEx(wdc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
-    BitBlt(dc, 0, 0, size, size, wdc, 0, 0, SRCCOPY);
-    int ink = 0, opaque = 0;
-    for (int i = 0; i < count; ++i) {
-        DWORD bpx = black[i], wpx = px[i];
-        int bB = (int)(bpx & 0xFF), bG = (int)((bpx >> 8) & 0xFF), bR = (int)((bpx >> 16) & 0xFF);
-        int wB = (int)(wpx & 0xFF), wG = (int)((wpx >> 8) & 0xFF), wR = (int)((wpx >> 16) & 0xFF);
-        int a = 255 - ((wR - bR) + (wG - bG) + (wB - bB)) / 3;
-        if (a < 0) a = 0;
-        if (a > 255) a = 255;
-        if ((bpx & 0x00FFFFFF) != 0) ++ink;
-        if (a >= 200) ++opaque;
-        px[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
-    }
-    {
-        TCHAR amsg[128];
-        StringCchPrintf(amsg, 128, TEXT("icon alpha-dib size=%d ink=%d opaque=%d"),
-                        size, ink, opaque);
-        MicpeSeedLog(amsg);
-    }
+    memset(bits, 0, (size_t)size * size * 4);
+    DrawIconEx(dc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
     SelectObject(dc, old);
     DeleteDC(dc);
-    ReleaseDC(hidden, wdc);
-    DestroyWindow(hidden);
     DestroyIcon(copy);
-    if (ink < 3) {
-        DeleteObject(dib);
-        return NULL;
-    }
+    std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = dib;
+    ii.hbmMask = mask;
+    HICON out = CreateIconIndirect(&ii);
+    DeleteObject(dib);
+    if (mask) DeleteObject(mask);
+    return out;
+}
     std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
     HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
     ICONINFO ii;
@@ -1295,28 +1407,36 @@ static HICON MicpeKnownFromStock(LPCTSTR name, int size,
 {
     if (!name || _tcsicmp(name, TEXT("settings")) != 0)
         return NULL;
-    UINT flags = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
-    // Retry briefly: the stock copy can transiently fail
-    // the usable check during bulk icon loads (v0.7.10 CI).
+    // Strip-bitmap extraction first (the only path that
+    // yields stock pixels in this process); the SHGSI_ICON
+    // handle conversion is the fallback.
     for (int attempt = 0; attempt < 3; ++attempt) {
-        SHSTOCKICONINFO sii;
-        ZeroMemory(&sii, sizeof(sii));
-        sii.cbSize = sizeof(sii);
-        if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) && sii.hIcon) {
+        HICON gear = MicpeStockGearFromStrip(size);
+        if (gear && MicpeIconUsable(gear, size)) {
             StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
-            HICON dib = MicpeIconToAlphaDib(sii.hIcon, size);
-            if (dib && MicpeIconUsable(dib, size)) {
-                DestroyIcon(sii.hIcon);
-                return dib;
-            }
-            if (dib)
-                DestroyIcon(dib);
-            if (MicpeIconUsable(sii.hIcon, size))
-                return sii.hIcon;
-            DestroyIcon(sii.hIcon);
+            return gear;
         }
+        if (gear)
+            DestroyIcon(gear);
         if (attempt < 2)
             Sleep(10);
+    }
+    UINT flags = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
+    SHSTOCKICONINFO sii;
+    ZeroMemory(&sii, sizeof(sii));
+    sii.cbSize = sizeof(sii);
+    if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) && sii.hIcon) {
+        StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
+        HICON dib = MicpeIconToAlphaDib(sii.hIcon, size);
+        if (dib && MicpeIconUsable(dib, size)) {
+            DestroyIcon(sii.hIcon);
+            return dib;
+        }
+        if (dib)
+            DestroyIcon(dib);
+        if (MicpeIconUsable(sii.hIcon, size))
+            return sii.hIcon;
+        DestroyIcon(sii.hIcon);
     }
     return NULL;
 }
