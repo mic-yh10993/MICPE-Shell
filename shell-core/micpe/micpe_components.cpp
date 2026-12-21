@@ -1205,17 +1205,26 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     DWORD *pixels = (DWORD *)bits;
     int count = size * size;
     for (int i = 0; i < count; ++i) pixels[i] = 0xFF000000;
-    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    BOOL drewB = DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    DWORD errB = GetLastError();
     std::vector<DWORD> black(pixels, pixels + count);
     int blackInk = 0;
     for (int i = 0; i < count; ++i) if ((black[i] & 0x00FFFFFF) != 0) ++blackInk;
     for (int i = 0; i < count; ++i) pixels[i] = 0xFFFFFFFF;
-    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    BOOL drewW = DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
     int whiteInk = 0;
     for (int i = 0; i < count; ++i) if ((pixels[i] & 0x00FFFFFF) != 0x00FFFFFF) ++whiteInk;
-    TCHAR dmsg[128];
-    StringCchPrintf(dmsg, 128, TEXT("icon alpha-dib convert size=%d blackInk=%d whiteInk=%d"),
-                    size, blackInk, whiteInk);
+    for (int i = 0; i < count; ++i) pixels[i] = 0xFFFF00FF;
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    int magentaChanged = 0;
+    for (int i = 0; i < count; ++i) if (pixels[i] != 0xFFFF00FF) ++magentaChanged;
+    for (int i = 0; i < count; ++i) pixels[i] = 0xFF000000;
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_IMAGE);
+    int imageInk = 0;
+    for (int i = 0; i < count; ++i) if ((pixels[i] & 0x00FFFFFF) != 0) ++imageInk;
+    TCHAR dmsg[256];
+    StringCchPrintf(dmsg, 256, TEXT("icon alpha-dib convert size=%d blackInk=%d whiteInk=%d magentaChanged=%d imageInk=%d drewB=%d drewW=%d errB=%lu"),
+                    size, blackInk, whiteInk, magentaChanged, imageInk, drewB ? 1 : 0, drewW ? 1 : 0, (unsigned long)errB);
     MicpeSeedLog(dmsg);
     for (int i = 0; i < count; ++i) {
         DWORD bpx = black[i], wpx = pixels[i];
