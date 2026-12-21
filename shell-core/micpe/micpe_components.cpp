@@ -1313,7 +1313,10 @@ static HICON MicpeStockGearViaImageList(int size)
     DWORD *surfPx = (DWORD *)surfBits;
     int count = size * size;
     for (int i = 0; i < count; ++i) surfPx[i] = 0xFF000000;
-    BOOL drewIl = ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
+    // ImageList_DrawEx with ILD_NORMAL + bk colour: the
+    // codebase's proven sys-imagelist render (Icon::create_bitmap);
+    // ILD_TRANSPARENT draws nothing into memory DCs here.
+    BOOL drewIl = ImageList_DrawEx(himl, sii.iSysImageIndex, dc, 0, 0, size, size, RGB(0, 0, 0), CLR_DEFAULT, ILD_NORMAL);
     DWORD ilErr = GetLastError();
     int ilCx = 0, ilCy = 0;
     ImageList_GetIconSize(himl, &ilCx, &ilCy);
@@ -1324,9 +1327,11 @@ static HICON MicpeStockGearViaImageList(int size)
                         size, drewIl ? 1 : 0, (unsigned long)ilErr, ilCx, ilCy, ilCount);
         MicpeSeedLog(imsg);
     }
+    GdiFlush();
     std::vector<DWORD> black(surfPx, surfPx + count);
     for (int i = 0; i < count; ++i) surfPx[i] = 0xFFFFFFFF;
     ImageList_Draw(himl, sii.iSysImageIndex, dc, 0, 0, ILD_TRANSPARENT);
+    GdiFlush();
     std::vector<DWORD> white(surfPx, surfPx + count);
     SelectObject(dc, old);
     DeleteObject(surf);
