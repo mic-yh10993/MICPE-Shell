@@ -422,7 +422,7 @@ $core = Join-Path $install 'MICPE-Shell.exe'
 # generic icon (icon log source=none), suspected to be the
 # native-windows-gui embed-resource default colliding with
 # our own resource. This gate is the evidence either way.
-Add-Type @'
+Add-Type -ReferencedAssemblies System.Drawing.Common @'
 using System;
 using System.Collections.Generic;
 using System.Drawing;
