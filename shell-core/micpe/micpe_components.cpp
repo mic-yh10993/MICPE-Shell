@@ -1169,6 +1169,70 @@ static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
 // Stock-icon route (icon only, no file location): the Settings
 // gear from SHGetStockIconInfo, the last system resort before the
 // built-in fallback.
+// Convert an icon to an alpha-DIB icon: render it over black
+// and white with DrawIconEx, solve per-pixel alpha, and
+// rebuild via CreateIconIndirect on a 32bpp DIBSection.
+// Image-list (stock) icons carry DDB bitmaps; DrawIconEx
+// DI_NORMAL mask-blits those, which destroys the alpha
+// channel on the start menu's layered paint DC and leaves
+// the icon invisible there (v0.7.10 CI: pinned Settings
+// blank while the taskbar gear drew fine). Alpha-DIB icons
+// take DrawIconEx's AlphaBlend path and composite correctly
+// on both opaque and layered DCs.
+static HICON MicpeIconToAlphaDib(HICON icon, int size)
+{
+    if (!icon || size <= 0)
+        return NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc)
+        return NULL;
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        DeleteDC(dc);
+        return NULL;
+    }
+    HGDIOBJ old = SelectObject(dc, dib);
+    DWORD *pixels = (DWORD *)bits;
+    int count = size * size;
+    for (int i = 0; i < count; ++i) pixels[i] = 0xFF000000;
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    std::vector<DWORD> black(pixels, pixels + count);
+    for (int i = 0; i < count; ++i) pixels[i] = 0xFFFFFFFF;
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    for (int i = 0; i < count; ++i) {
+        DWORD bpx = black[i], wpx = pixels[i];
+        int bB = (int)(bpx & 0xFF), bG = (int)((bpx >> 8) & 0xFF), bR = (int)((bpx >> 16) & 0xFF);
+        int wB = (int)(wpx & 0xFF), wG = (int)((wpx >> 8) & 0xFF), wR = (int)((wpx >> 16) & 0xFF);
+        int a = 255 - ((wR - bR) + (wG - bG) + (wB - bB)) / 3;
+        if (a < 0) a = 0;
+        if (a > 255) a = 255;
+        // black render holds premultiplied colour already
+        pixels[i] = ((DWORD)a << 24) | (bpx & 0x00FFFFFF);
+    }
+    HBITMAP mask = CreateBitmap(size, size, 1, 1, NULL);
+    ICONINFO ii;
+    ZeroMemory(&ii, sizeof(ii));
+    ii.fIcon = TRUE;
+    ii.hbmColor = dib;
+    ii.hbmMask = mask;
+    HICON out = CreateIconIndirect(&ii);
+    SelectObject(dc, old);
+    DeleteObject(dib);
+    if (mask) DeleteObject(mask);
+    DeleteDC(dc);
+    return out;
+}
+
 static HICON MicpeKnownFromStock(LPCTSTR name, int size,
                                  LPTSTR detailOut, DWORD detailChars)
 {
@@ -1185,6 +1249,13 @@ static HICON MicpeKnownFromStock(LPCTSTR name, int size,
         if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) && sii.hIcon) {
             if (MicpeIconUsable(sii.hIcon, size)) {
                 StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
+                HICON dib = MicpeIconToAlphaDib(sii.hIcon, size);
+                if (dib && MicpeIconUsable(dib, size)) {
+                    DestroyIcon(sii.hIcon);
+                    return dib;
+                }
+                if (dib)
+                    DestroyIcon(dib);
                 return sii.hIcon;
             }
             DestroyIcon(sii.hIcon);
