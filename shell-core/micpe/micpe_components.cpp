@@ -1389,18 +1389,6 @@ static HICON MicpeIconToAlphaDib(HICON icon, int size)
     if (mask) DeleteObject(mask);
     return out;
 }
-    std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
-    ICONINFO ii;
-    ZeroMemory(&ii, sizeof(ii));
-    ii.fIcon = TRUE;
-    ii.hbmColor = dib;
-    ii.hbmMask = mask;
-    HICON out = CreateIconIndirect(&ii);
-    DeleteObject(dib);
-    if (mask) DeleteObject(mask);
-    return out;
-}
 
 static HICON MicpeKnownFromStock(LPCTSTR name, int size,
                                  LPTSTR detailOut, DWORD detailChars)
