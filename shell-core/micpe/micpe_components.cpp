@@ -1308,6 +1308,11 @@ static HICON MicpeStockGearViaImageList(int size)
         ReleaseDC(NULL, screenDc);
         return NULL;
     }
+    // Materialise the image-list entry first: sysidx 51 is
+    // the last slot of a lazily populated list (count=52 at
+    // first touch) and ImageList_Draw of an unmaterialised
+    // entry draws nothing (v0.7.10 CI: drew=1, ink=0).
+    HICON warm = ImageList_GetIcon(himl, sii.iSysImageIndex, ILD_TRANSPARENT);
     HGDIOBJ old = SelectObject(dc, surf);
     int count = size * size;
     RECT full = { 0, 0, size, size };
