@@ -702,6 +702,58 @@ public static class MicpeIcon {
   // returns an all-zero bitmap for its PNG-frame group in
   // this process (run 50817590989: maxA=0 nonzeroBytes=0).
   public static string lastResourceDiag = "";
+  // Decode one RT_ICON frame (BITMAPINFOHEADER + palette +
+  // XOR bits + AND mask, bottom-up) to premultiplied BGRA
+  // pixels at native size. Supports 4bpp palette frames and
+  // 32bpp frames (alpha from bits, mask fallback when the
+  // alpha channel is all zero).
+  static byte[] DecodeIconBits(byte[] bits) {
+    if (bits.Length < 40) return null;
+    int w = BitConverter.ToInt32(bits, 4);
+    int h2 = BitConverter.ToInt32(bits, 8);
+    int h = h2 / 2;
+    int bpp = BitConverter.ToUInt16(bits, 14);
+    int clrUsed = BitConverter.ToInt32(bits, 32);
+    if (w <= 0 || h <= 0 || w > 512 || h > 512) return null;
+    lastResourceDiag += " decode=" + w + "x" + h + "bpp" + bpp;
+    int paletteCount = bpp <= 8 ? (clrUsed > 0 ? clrUsed : (1 << bpp)) : 0;
+    int xorOff = 40 + paletteCount * 4;
+    int xorStride = ((w * bpp + 31) / 32) * 4;
+    int maskOff = xorOff + xorStride * h;
+    int maskStride = ((w + 31) / 32) * 4;
+    if (maskOff + maskStride * h > bits.Length) return null;
+    var outPx = new byte[w * h * 4];
+    bool anyAlpha = false;
+    if (bpp == 32) {
+      for (int i = 0; i < w * h; i++) if (bits[xorOff + i * 4 + 3] != 0) { anyAlpha = true; break; }
+    }
+    for (int y = 0; y < h; y++) {
+      int srcRow = h - 1 - y; // bottom-up
+      for (int x = 0; x < w; x++) {
+        int o = (y * w + x) * 4;
+        byte r = 0, g = 0, b = 0, a = 255;
+        if (bpp == 4) {
+          int bi = xorOff + srcRow * xorStride + x / 2;
+          int idx = (x % 2 == 0) ? (bits[bi] >> 4) : (bits[bi] & 0xF);
+          int po = 40 + idx * 4;
+          b = bits[po]; g = bits[po + 1]; r = bits[po + 2];
+        } else if (bpp == 32) {
+          int bi = xorOff + srcRow * xorStride + x * 4;
+          b = bits[bi]; g = bits[bi + 1]; r = bits[bi + 2]; a = bits[bi + 3];
+        } else return null;
+        if (bpp != 32 || !anyAlpha) {
+          int mi = maskOff + srcRow * maskStride + x / 8;
+          bool masked = ((bits[mi] >> (7 - (x % 8))) & 1) != 0;
+          a = masked ? (byte)0 : (byte)255;
+        }
+        outPx[o] = (byte)(b * a / 255);
+        outPx[o + 1] = (byte)(g * a / 255);
+        outPx[o + 2] = (byte)(r * a / 255);
+        outPx[o + 3] = a;
+      }
+    }
+    return outPx;
+  }
   public static byte[] ExtractResourcePixels(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
     if (mod == IntPtr.Zero) return null;
@@ -748,37 +800,14 @@ public static class MicpeIcon {
       if (bitsPtr == IntPtr.Zero) return null;
       var bits = new byte[resSize];
       Marshal.Copy(bitsPtr, bits, 0, (int)resSize);
-      // Create at native frame size: CreateIconFromResourceEx
-      // with a scaled size produces an all-zero colour bitmap
-      // for group 121's 16x16 4bpp frame (run 50828341039).
-      // Callers scale the native pixels themselves.
-      IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
-      if (icon == IntPtr.Zero) return null;
       lastResourceDiag += " iconId=" + iconId + " resSize=" + resSize + " png=" + (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50);
-      ICONINFO ii;
-      if (GetIconInfo(icon, out ii)) {
-        int w = 0, h = 0, mw = 0, mh = 0;
-        if (ii.hbmColor != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(ii.hbmColor, Marshal.SizeOf(bm), ref bm) != 0) { w = bm.bmWidth; h = bm.bmHeight; } }
-        if (ii.hbmMask != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(ii.hbmMask, Marshal.SizeOf(bm), ref bm) != 0) { mw = bm.bmWidth; mh = bm.bmHeight; } }
-        lastResourceDiag += " color=" + w + "x" + h + " mask=" + mw + "x" + mh;
-        if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
-        if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
-      }
-      // Render via GetIconInfo + mask (RenderPixels), not
-      // DrawIconEx: group 121 is a single 16x16 4bpp
-      // mask-based frame; DI_IMAGE paints its palette-0
-      // background opaque black, DI_NORMAL draws nothing.
-      int native = 0;
-      ICONINFO nii;
-      if (GetIconInfo(icon, out nii)) {
-        if (nii.hbmColor != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(nii.hbmColor, Marshal.SizeOf(bm), ref bm) != 0) native = bm.bmWidth; }
-        if (nii.hbmColor != IntPtr.Zero) DeleteObject(nii.hbmColor);
-        if (nii.hbmMask != IntPtr.Zero) DeleteObject(nii.hbmMask);
-      }
-      if (native <= 0) { DestroyIcon(icon); return null; }
-      lastResourceDiag += " native=" + native;
-      try { return RenderPixels(icon, native); }
-      finally { DestroyIcon(icon); }
+      // Decode the frame bits directly: every icon-API route
+      // (PrivateExtractIcons, CreateIconFromResourceEx at any
+      // size, DrawIconEx DI_NORMAL/DI_IMAGE, GetDIBits) yields
+      // blank pixels for group 121's 16x16 4bpp frame in this
+      // process (runs 50817590989-50830123359), while the
+      // shell image list renders the gear in the core process.
+      return DecodeIconBits(bits);
     } finally { FreeLibrary(mod); }
   }
   // BGRA pixels of (file, index) extracted at 32px and
