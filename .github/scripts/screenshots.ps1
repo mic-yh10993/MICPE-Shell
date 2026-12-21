@@ -701,6 +701,7 @@ public static class MicpeIcon {
   // for imageres -121 (the stock gear): PrivateExtractIcons
   // returns an all-zero bitmap for its PNG-frame group in
   // this process (run 50817590989: maxA=0 nonzeroBytes=0).
+  public static string lastResourceDiag = "";
   public static byte[] ExtractResourcePixels(string file, int index, int size) {
     IntPtr mod = LoadLibraryExW(file, IntPtr.Zero, 0x00000002u | 0x00000020u); // AS_DATAFILE | AS_IMAGE_RESOURCE
     if (mod == IntPtr.Zero) return null;
@@ -730,6 +731,16 @@ public static class MicpeIcon {
       IntPtr icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, size, size, 0);
       if (icon == IntPtr.Zero) icon = CreateIconFromResourceEx(bits, resSize, true, 0x00030000, 0, 0, 0);
       if (icon == IntPtr.Zero) return null;
+      lastResourceDiag = "iconId=" + iconId + " resSize=" + resSize + " png=" + (resSize >= 4 && bits[0] == 0x89 && bits[1] == 0x50);
+      ICONINFO ii;
+      if (GetIconInfo(icon, out ii)) {
+        int w = 0, h = 0, mw = 0, mh = 0;
+        if (ii.hbmColor != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(ii.hbmColor, Marshal.SizeOf(bm), ref bm) != 0) { w = bm.bmWidth; h = bm.bmHeight; } }
+        if (ii.hbmMask != IntPtr.Zero) { var bm = new BITMAP(); if (GetObjectW(ii.hbmMask, Marshal.SizeOf(bm), ref bm) != 0) { mw = bm.bmWidth; mh = bm.bmHeight; } }
+        lastResourceDiag += " color=" + w + "x" + h + " mask=" + mw + "x" + mh;
+        if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask != IntPtr.Zero) DeleteObject(ii.hbmMask);
+      }
       try { return RenderDrawPixels(icon, size); }
       finally { DestroyIcon(icon); }
     } finally { FreeLibrary(mod); }
@@ -822,11 +833,16 @@ public static class MicpeIcon {
         var white = new byte[total];
         var fill = new byte[total];
         Marshal.Copy(fill, 0, bits, total);
-        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 3)) return null;
+        // DI_IMAGE (2), not DI_NORMAL (3): icons built by
+        // CreateIconFromResourceEx / the image list draw blank
+        // under DI_NORMAL in this process (their mask path
+        // yields nothing), while DI_IMAGE draws the colour
+        // bitmap with its alpha.
+        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 2)) return null;
         Marshal.Copy(bits, black, 0, total);
         for (int i = 0; i < total; i++) fill[i] = 255;
         Marshal.Copy(fill, 0, bits, total);
-        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 3)) return null;
+        if (!DrawIconEx(hdc, 0, 0, hIcon, size, size, 0, IntPtr.Zero, 2)) return null;
         Marshal.Copy(bits, white, 0, total);
         SelectObject(hdc, old);
         var outPx = new byte[total];
@@ -2527,7 +2543,7 @@ public static class U32D {
     $dMaxA = 0; $dNz = 0
     for ($i = 3; $i -lt $diag121.Length; $i += 4) { if ($diag121[$i] -gt $dMaxA) { $dMaxA = $diag121[$i] } }
     for ($i = 0; $i -lt $diag121.Length; $i++) { if ($diag121[$i] -gt 0) { $dNz++ } }
-    Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz"
+    Log "v0710 diag -121 ExtractPixels32 len=$($diag121.Length) maxA=$dMaxA nonzeroBytes=$dNz resourceDiag=$([MicpeIcon]::lastResourceDiag)"
   }
   $diagVariants = @(
     @('resource24', [MicpeIcon]::ExtractResourcePixels($imageresPath, -121, 24)),
