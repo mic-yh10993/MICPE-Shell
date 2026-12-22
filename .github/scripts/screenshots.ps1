@@ -2088,10 +2088,10 @@ public static class U32C {
   Log "window at New click point: hwnd=$ptH class=$sb title=$sb2 rw=$rw"
   $fg = [U32C]::GetForegroundWindow()
   Log "foreground hwnd=$fg"
-  ClickClient $rw 58 96
+  ClickClient $rw 58 108
   CaptureScreen 'explorer-menu-screen.png'
   if (Test-Path $openLog) { Log '--- open log after New click ---'; Get-Content $openLog -Tail 25 | ForEach-Object { Log $_ } }
-  ClickClient $rw 80 136
+  ClickClient $rw 80 148
   WaitEditControl $rwLv 'new folder rename edit appears'
   Keys 'gate-folder{ENTER}'
   Start-Sleep -Seconds 1
@@ -2132,7 +2132,7 @@ public static class U32C {
   Assert ($idx -ge 0) 'pasted copy visible in view'
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
-  ClickClient $rw 304 96
+  ClickClient $rw 319 108
   ConfirmDeleteIfAsked $rwPid
   Start-Sleep -Seconds 1
   $copies = @(Get-ChildItem $testDir -Filter 'hello*')
@@ -2242,7 +2242,7 @@ public static class U32C {
   Assert ($logNow -notmatch 'crash (context menu|invoke|panic)') 'no menu crash in log after stress'
 
   # navigation pane: Desktop, then Alt+D back to the test folder
-  ClickClient $rw 120 178
+  ClickClient $rw 120 314
   $deskOk = $false
   $deadline = (Get-Date).AddSeconds(10)
   while ((Get-Date) -lt $deadline) {
@@ -2262,7 +2262,7 @@ public static class U32C {
   WaitTitle $rw 'sub' 'address edit into subfolder'
   $crumbOk = $false
   foreach ($cx in @(355, 330, 380, 305, 405)) {
-    ClickClient $rw $cx 52
+    ClickClient $rw $cx 64
     Start-Sleep -Milliseconds 600
     if ([U32]::TitleOf($rw) -eq 'micpe-gate') { $crumbOk = $true; break }
   }
@@ -2280,22 +2280,22 @@ public static class U32C {
   $status = [U32]::FindChildByClass($sw, 'Static')
   Assert ($status -ne [IntPtr]::Zero) 'status bar present'
   Assert (([U32]::TitleOf($status)).Contains('3 个项目')) 'status bar counts items'
-  ClickClient $sw 387 96
-  ClickClient $sw 400 136
-  ClickClient $sw 387 96
-  ClickClient $sw 400 296
+  ClickClient $sw 403 108
+  ClickClient $sw 400 148
+  ClickClient $sw 403 108
+  ClickClient $sw 400 308
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvText($swLv, 0)) -match '^a(\.|$)') 'sort by name ascending'
-  ClickClient $sw 387 96
-  ClickClient $sw 400 328
+  ClickClient $sw 403 108
+  ClickClient $sw 400 340
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvText($swLv, 0)) -match '^c(\.|$)') 'sort by name descending'
-  ClickClient $sw 483 96
-  ClickClient $sw 500 264
+  ClickClient $sw 501 108
+  ClickClient $sw 500 276
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvView($swLv)) -eq 3) 'view switch to List (LVM_GETVIEW)'
-  ClickClient $sw 483 96
-  ClickClient $sw 500 296
+  ClickClient $sw 501 108
+  ClickClient $sw 500 308
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvView($swLv)) -eq 1) 'view switch to Details (LVM_GETVIEW)'
   CaptureWindow $sw 'explorer-sort.png'
@@ -2304,7 +2304,7 @@ public static class U32C {
   $swR = New-Object U32+RECT
   [U32]::GetWindowRect($sw, [ref]$swR) | Out-Null
   $searchX = ($swR.Right - $swR.Left) - 140
-  ClickClient $sw $searchX 52
+  ClickClient $sw $searchX 64
   Keys 'b'
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvCount($swLv)) -eq 1) 'search filters by name'
@@ -2313,7 +2313,7 @@ public static class U32C {
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'Esc clears search filter'
   # v0.7.8: the file-window search box shares the start-menu
   # matcher - wildcard queries match by extension.
-  ClickClient $sw $searchX 52
+  ClickClient $sw $searchX 64
   Keys '*.txt'
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'wildcard search matches all txt files'
