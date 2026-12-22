@@ -757,22 +757,39 @@ pub fn rebuild_nav(s: &mut State) {
         // folder-object creation on the startup path; a click on
         // an unbindable entry now logs its navigation failure.
         let enabled = pidl.is_some();
-        s.nav.push(NavItem { name: name.to_string(), icon, pidl, expandable, expanded: false, is_drive, enabled });
+        s.nav.push(NavItem { name: name.to_string(), icon, pidl, expandable, expanded: false, is_drive, enabled, header: false, separator: false, pinned: false });
     };
-    // quick access (falls back to the profile folder when the
-    // Quick Access folder object does not bind at all)
+    // v0.7.12 nav grouping (reference/Win11 design): home group,
+    // collapsible quick-access group with pinned rows, then
+    // This PC / network. Grouping is presentation only; every
+    // row still navigates through the same PIDL chain.
+    // Home (falls back to the profile folder when the Quick
+    // Access folder object does not bind at all)
     let mut qa = crate::pidl_from_parsing("shell:Quick Access");
     let qa_binds = qa.as_ref().map(|p| bind_folder(p).is_some()).unwrap_or(false);
     if !qa_binds {
         qa = known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile, CSIDL_PROFILE as i32);
     }
-    add(s, "快速访问", chrome::G_HOME, qa, false, false);
-    add(s, "桌面", chrome::G_DESKTOP, known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop, CSIDL_DESKTOPDIRECTORY as i32), false, false);
-    add(s, "下载", chrome::G_DOWNLOAD, known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads, -1), false, false);
-    add(s, "文档", chrome::G_DOC, known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents, CSIDL_PERSONAL as i32), false, false);
-    add(s, "图片", chrome::G_PICTURE, known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, CSIDL_MYPICTURES as i32), false, false);
-    add(s, "音乐", chrome::G_MUSIC, known_folder(&windows::Win32::UI::Shell::FOLDERID_Music, CSIDL_MYMUSIC as i32), false, false);
-    add(s, "视频", chrome::G_VIDEO, known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, CSIDL_MYVIDEO as i32), false, false);
+    add(s, "主文件夹", chrome::G_HOME, qa, false, false);
+    add(s, "图库", chrome::G_GALLERY, crate::pidl_from_parsing("shell:Libraries"), false, false);
+    add(s, "回收站", chrome::G_RECYCLE, crate::pidl_from_parsing("::{645FF040-5081-101B-9F08-00AA002F954E}"), false, false);
+    s.nav.push(NavItem { name: String::new(), icon: 0, pidl: None, expandable: false, expanded: false, is_drive: false, enabled: false, header: false, separator: true, pinned: false });
+    s.nav.push(NavItem { name: "快速访问".to_string(), icon: chrome::G_HOME, pidl: None, expandable: true, expanded: s.qa_expanded, is_drive: false, enabled: true, header: true, separator: false, pinned: false });
+    if s.qa_expanded {
+        let pinned: [(&str, i32, Option<Pidl>); 6] = [
+            ("桌面", chrome::G_DESKTOP, known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop, CSIDL_DESKTOPDIRECTORY as i32)),
+            ("下载", chrome::G_DOWNLOAD, known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads, -1)),
+            ("文档", chrome::G_DOC, known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents, CSIDL_PERSONAL as i32)),
+            ("图片", chrome::G_PICTURE, known_folder(&windows::Win32::UI::Shell::FOLDERID_Pictures, CSIDL_MYPICTURES as i32)),
+            ("音乐", chrome::G_MUSIC, known_folder(&windows::Win32::UI::Shell::FOLDERID_Music, CSIDL_MYMUSIC as i32)),
+            ("视频", chrome::G_VIDEO, known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos, CSIDL_MYVIDEO as i32)),
+        ];
+        for (name, icon, pidl) in pinned {
+            let enabled = pidl.is_some();
+            s.nav.push(NavItem { name: name.to_string(), icon, pidl, expandable: false, expanded: false, is_drive: false, enabled, header: false, separator: false, pinned: true });
+        }
+    }
+    s.nav.push(NavItem { name: String::new(), icon: 0, pidl: None, expandable: false, expanded: false, is_drive: false, enabled: false, header: false, separator: true, pinned: false });
     let pc = crate::pidl_from_parsing("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
     add(s, "此电脑", chrome::G_THISPC, pc.as_ref().and_then(|p| p.clone_pidl()), true, false);
     if let Some(last) = s.nav.last_mut() {
@@ -792,7 +809,7 @@ pub fn rebuild_nav(s: &mut State) {
             spawn_nav_drives(s);
         }
     }
-    add(s, "回收站", chrome::G_RECYCLE, crate::pidl_from_parsing("::{645FF040-5081-101B-9F08-00AA002F954E}"), false, false);
+    add(s, "网络", chrome::G_NETWORK, crate::pidl_from_parsing("shell:NetworkPlacesFolder"), false, false);
     sync_nav_selection(s);
 }
 

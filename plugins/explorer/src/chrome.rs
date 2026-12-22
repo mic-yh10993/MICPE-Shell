@@ -1,8 +1,12 @@
-//! Win11 chrome: caption, address row, command bar, navigation pane,
-//! status bar, dropdown menus. All glyphs are drawn with GDI strokes
-//! (no system image list, no icon font dependency), following the
-//! Win11 23H2 metrics: caption 32, caption buttons 46x32, address row
-//! 40 with 32px fields, command bar 48, nav pane 240x36 rows.
+//! Win11 chrome: tab strip/caption, address row, command bar,
+//! navigation pane, status bar, dropdown menus. All glyphs are
+//! drawn with GDI strokes (no system image list, no icon font
+//! dependency), following the Win11 23H2 metrics: caption/tab row
+//! 44, caption buttons 46 wide, address row 40 with 32px fields,
+//! command bar 48, nav pane 240 with 38px rows. v0.7.12 absorbed
+//! the tab strip, nav grouping and surface layering from the
+//! Mingcodeingmiao/rust-explorer UI design (design reference only,
+//! no code copied; see the round NOTES).
 
 use std::ptr::null_mut;
 
@@ -18,7 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::{browser, commands, wide, CmdBtn, State};
 
 // layout (logical px at 96 dpi)
-pub const CAPTION_H: i32 = 32;
+pub const CAPTION_H: i32 = 44;
+pub const TAB_MAX_W: i32 = 230;
+pub const TAB_H: i32 = 36;
 pub const CAPBTN_W: i32 = 46;
 pub const ADDR_H: i32 = 40;
 pub const NAVBTN: i32 = 32;
@@ -26,7 +32,9 @@ pub const FIELD_H: i32 = 32;
 pub const CMDBAR_H: i32 = 48;
 pub const CMDBTN_H: i32 = 36;
 pub const NAV_W: i32 = 240;
-pub const NAV_ROW: i32 = 36;
+pub const NAV_ROW: i32 = 38;
+pub const NAV_SEP_H: i32 = 9;
+pub const NAV_HDR_H: i32 = 36;
 pub const STATUS_H: i32 = 24;
 pub const BORDER: i32 = 8;
 pub const CORNER: i32 = 8;
@@ -47,6 +55,10 @@ pub const ZONE_CRUMB_OVERFLOW: i32 = 11;
 pub const ZONE_SEARCH: i32 = 12;
 pub const ZONE_NAV: i32 = 13;
 pub const ZONE_NAV_CHEVRON: i32 = 14;
+pub const ZONE_TAB: i32 = 15;
+pub const ZONE_TAB_CLOSE: i32 = 16;
+pub const ZONE_TAB_NEW: i32 = 17;
+pub const ZONE_NAV_HEADER: i32 = 18;
 
 // command ids
 pub const FEC_NEW: i32 = 100;
@@ -106,6 +118,9 @@ pub const G_SETTINGS: i32 = 42;
 pub const G_DISPLAY: i32 = 43;
 pub const G_FOLDER_ADD: i32 = 44;
 pub const G_THISPC: i32 = 45;
+pub const G_GALLERY: i32 = 46;
+pub const G_NETWORK: i32 = 47;
+pub const G_PLUS: i32 = 48;
 
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -164,6 +179,13 @@ pub fn layout(s: &mut State) {
         s.rc_btn_close = rect(x1 - sc(CAPBTN_W), y0, sc(CAPBTN_W), sc(CAPTION_H));
         s.rc_btn_max = rect(x1 - sc(CAPBTN_W) * 2, y0, sc(CAPBTN_W), sc(CAPTION_H));
         s.rc_btn_min = rect(x1 - sc(CAPBTN_W) * 3, y0, sc(CAPBTN_W), sc(CAPTION_H));
+        // v0.7.12 tab strip: one active tab (this window) plus the
+        // new-window button; default-open stays new-window, so the
+        // strip is the Win11 presentation of the same model.
+        let tab_w = sc(TAB_MAX_W).min((s.rc_btn_min.left - x0 - sc(64)).max(sc(80)));
+        s.rc_tab = rect(x0 + sc(8), y0 + sc(CAPTION_H - TAB_H), tab_w, sc(TAB_H));
+        s.rc_tab_close = rect(s.rc_tab.right - sc(32), s.rc_tab.top + sc(4), sc(28), sc(28));
+        s.rc_tab_new = rect(s.rc_tab.right + sc(4), y0 + sc(CAPTION_H - TAB_H) + sc(2), sc(32), sc(32));
 
         let addr_y = y0 + sc(CAPTION_H);
         let btn_y = addr_y + (sc(ADDR_H) - sc(NAVBTN)) / 2;
@@ -207,7 +229,7 @@ pub fn layout(s: &mut State) {
         let mut cx = x0 + sc(12);
         let cy = cmd_y + (sc(CMDBAR_H) - sc(CMDBTN_H)) / 2;
         for (id, glyph, text, dropdown) in specs {
-            if id == FEC_SORT || id == FEC_MORE { cx += sc(13); }
+            if id == FEC_CUT || id == FEC_SORT || id == FEC_MORE { cx += sc(13); }
             let bw = if !text.is_empty() {
                 sc(12) + sc(20) + sc(8) + text_width(hdc, text) + sc(4) + sc(12) + sc(12)
             } else {
@@ -270,7 +292,7 @@ pub fn layout(s: &mut State) {
         }
         if !s.h_status.is_null() {
             MoveWindow(s.h_status, s.rc_status.left + sc(12), s.rc_status.top + sc(4),
-                       (s.rc_status.right - s.rc_status.left) - sc(24), sc(STATUS_H) - sc(6), 1);
+                       ((s.rc_status.right - s.rc_status.left) * 3 / 5).max(sc(120)), sc(STATUS_H) - sc(6), 1);
         }
         if !s.view_hwnd.is_null() {
             let vr = view_rect(s);
@@ -331,7 +353,8 @@ pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
         let cap_h = s.sc(CAPTION_H) + frame_inset(s);
         if pt.y < cap_h {
             let (zone, _) = hit_test(s, pt);
-            if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE {
+            if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE
+                || zone == ZONE_TAB_CLOSE || zone == ZONE_TAB_NEW {
                 return HTCLIENT as LRESULT;
             }
             return HTCAPTION as LRESULT;
@@ -340,7 +363,20 @@ pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
     }
 }
 
+/// Row height of one nav entry (v0.7.12 grouping: separators and
+/// group headers are shorter than place rows).
+pub fn nav_row_h(s: &State, it: &crate::NavItem) -> i32 {
+    if it.separator { s.sc(NAV_SEP_H) } else if it.header { s.sc(NAV_HDR_H) } else { s.sc(NAV_ROW) }
+}
+
+pub fn nav_total_h(s: &State) -> i32 {
+    s.nav.iter().map(|it| nav_row_h(s, it)).sum()
+}
+
 pub fn hit_test(s: &State, pt: POINT) -> (i32, i32) {
+    if pt_in(&s.rc_tab_close, pt) { return (ZONE_TAB_CLOSE, -1); }
+    if pt_in(&s.rc_tab_new, pt) { return (ZONE_TAB_NEW, -1); }
+    if pt_in(&s.rc_tab, pt) { return (ZONE_TAB, -1); }
     if pt_in(&s.rc_btn_close, pt) { return (ZONE_BTN_CLOSE, -1); }
     if pt_in(&s.rc_btn_max, pt) { return (ZONE_BTN_MAX, -1); }
     if pt_in(&s.rc_btn_min, pt) { return (ZONE_BTN_MIN, -1); }
@@ -364,13 +400,18 @@ pub fn hit_test(s: &State, pt: POINT) -> (i32, i32) {
         if pt_in(&b.rc, pt) { return (ZONE_CMD, b.id); }
     }
     if s.nav_visible && pt_in(&s.rc_nav, pt) {
-        let idx = (pt.y - s.rc_nav.top - s.sc(4) + s.nav_scroll) / s.sc(NAV_ROW);
-        if idx >= 0 && (idx as usize) < s.nav.len() {
-            let it = &s.nav[idx as usize];
-            if it.expandable && pt.x < s.rc_nav.left + s.sc(22) {
-                return (ZONE_NAV_CHEVRON, idx);
+        let mut y = s.rc_nav.top + s.sc(4) - s.nav_scroll;
+        for (idx, it) in s.nav.iter().enumerate() {
+            let h = nav_row_h(s, it);
+            if pt.y >= y && pt.y < y + h {
+                if it.separator { return (ZONE_NONE, -1); }
+                if it.header { return (ZONE_NAV_HEADER, idx as i32); }
+                if it.expandable && pt.x < s.rc_nav.left + s.sc(22) {
+                    return (ZONE_NAV_CHEVRON, idx as i32);
+                }
+                return (ZONE_NAV, idx as i32);
             }
-            return (ZONE_NAV, idx);
+            y += h;
         }
         return (ZONE_NONE, -1);
     }
@@ -383,6 +424,22 @@ pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
             ZONE_BTN_MIN => { ShowWindow(s.hwnd, SW_MINIMIZE); }
             ZONE_BTN_MAX => { ShowWindow(s.hwnd, if IsZoomed(s.hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
             ZONE_BTN_CLOSE => { PostMessageW(s.hwnd, WM_CLOSE, 0, 0); }
+            ZONE_TAB_CLOSE => { PostMessageW(s.hwnd, WM_CLOSE, 0, 0); }
+            ZONE_TAB_NEW => {
+                // Default-open is new-window (user ruling): the tab
+                // strip's + opens the current folder in a new
+                // window until real multi-tab hosting exists.
+                crate::log("tab-new fallback=new-window");
+                if let Some(p) = s.pidl.as_ref().and_then(|p| p.clone_pidl()) {
+                    browser::open_new_window(&p);
+                }
+            }
+            ZONE_NAV_HEADER => {
+                s.qa_expanded = !s.qa_expanded;
+                commands::rebuild_nav(s);
+                layout(s);
+                s.invalidate();
+            }
             ZONE_BACK => { browser::go_back(s); }
             ZONE_FORWARD => { browser::go_forward(s); }
             ZONE_UP => { browser::go_up(s); }
@@ -445,6 +502,8 @@ pub fn update_tooltip(s: &State, pt: POINT) {
         // v0.7.1: every chrome button carries a Chinese tooltip
         // (navigation keys and the icon-only command buttons).
         let tip: Option<&str> = match s.hover_zone {
+            ZONE_TAB_NEW => Some("新窗口"),
+            ZONE_TAB_CLOSE => Some("关闭"),
             ZONE_BACK => Some("后退 (Alt+←)"),
             ZONE_FORWARD => Some("前进 (Alt+→)"),
             ZONE_UP => Some("上移 (Alt+↑)"),
@@ -625,6 +684,8 @@ fn glyph_fluent(glyph: i32) -> Option<u16> {
         G_DISPLAY => ICON_DISPLAY,
         G_FOLDER_ADD => ICON_FOLDER_ADD,
         G_THISPC => ICON_THISPC,
+        G_GALLERY => ICON_PHOTO,
+        G_PLUS => ICON_ADD,
         _ => return None,
     })
 }
@@ -774,6 +835,9 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
             G_MAX => { rect_o(5.0, 5.0, 15.0, 15.0); }
             G_RESTORE => { rect_o(4.0, 7.0, 13.0, 16.0); line(7.0, 7.0, 7.0, 4.0); line(7.0, 4.0, 16.0, 4.0); line(16.0, 4.0, 16.0, 13.0); line(16.0, 13.0, 13.0, 13.0); }
             G_CLOSE => { line(5.0, 5.0, 15.0, 15.0); line(15.0, 5.0, 5.0, 15.0); }
+            G_PLUS => { line(10.0, 4.0, 10.0, 16.0); line(4.0, 10.0, 16.0, 10.0); }
+            G_GALLERY => { rect_o(3.0, 4.0, 17.0, 16.0); ell_f(6.5, 6.5, 9.0, 9.0); poly(&[(4.0, 15.0), (9.0, 9.5), (12.0, 12.5), (14.0, 10.5), (16.0, 15.0)]); }
+            G_NETWORK => { ell_o(3.0, 3.0, 17.0, 17.0); line(3.0, 10.0, 17.0, 10.0); line(10.0, 3.0, 10.0, 17.0); }
             _ => {}
         }
         SelectObject(hdc, op);
@@ -796,16 +860,41 @@ pub fn paint(s: &State, hdc: HDC) {
         let scale = s.scale;
         let sc = |v: i32| (v as f32 * scale).round() as i32;
 
-        // caption
+        // caption / tab strip (v0.7.12): the active tab is a
+        // field-surface pill merged into the caption row bottom,
+        // with the place icon, title and close button; the +
+        // button opens a new window (default-open model).
         {
             let cap_text = if s.active { s.theme.text } else { s.theme.text2 };
-            let icon_rc = rect(s.rc_caption.left + sc(12), s.rc_caption.top + sc(6), sc(20), sc(20));
-            draw_glyph(hdc, G_FOLDER, icon_rc, s.theme.accent);
-            let of = SelectObject(hdc, s.font_title);
-            SetTextColor(hdc, cap_text);
-            let tr = rect(s.rc_caption.left + sc(40), s.rc_caption.top, (s.rc_btn_min.left - s.rc_caption.left) - sc(48), sc(CAPTION_H));
-            draw_text(hdc, &s.title, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            SelectObject(hdc, of);
+            {
+                // rounded top corners only: extend the round rect
+                // below the caption and clip at its bottom edge
+                let saved = SaveDC(hdc);
+                IntersectClipRect(hdc, s.rc_caption.left, s.rc_caption.top, s.rc_caption.right, s.rc_caption.bottom);
+                let ext = rect(s.rc_tab.left, s.rc_tab.top, s.rc_tab.right - s.rc_tab.left, sc(TAB_H) + sc(8));
+                fill_round(hdc, &ext, sc(8), s.theme.field_bg, s.theme.border);
+                RestoreDC(hdc, saved);
+                let icon_rc = rect(s.rc_tab.left + sc(12), s.rc_tab.top + sc(8), sc(20), sc(20));
+                let tab_glyph = if s.nav_sel >= 0 && (s.nav_sel as usize) < s.nav.len() {
+                    s.nav[s.nav_sel as usize].icon
+                } else { G_FOLDER };
+                draw_glyph(hdc, tab_glyph, icon_rc, s.theme.accent);
+                let of = SelectObject(hdc, s.font_title);
+                SetTextColor(hdc, cap_text);
+                let tr = rect(s.rc_tab.left + sc(40), s.rc_tab.top, (s.rc_tab_close.left - s.rc_tab.left) - sc(44), sc(TAB_H));
+                draw_text(hdc, &s.title, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                SelectObject(hdc, of);
+                if s.hover_zone == ZONE_TAB_CLOSE {
+                    btn_back(hdc, &s.rc_tab_close, sc(4), if s.press_zone == ZONE_TAB_CLOSE { s.theme.pressed } else { s.theme.hover });
+                }
+                let cr = rect(s.rc_tab_close.left + sc(6), s.rc_tab_close.top + sc(6), sc(16), sc(16));
+                draw_glyph(hdc, G_CLOSE, cr, cap_text);
+                if s.hover_zone == ZONE_TAB_NEW {
+                    btn_back(hdc, &s.rc_tab_new, sc(4), if s.press_zone == ZONE_TAB_NEW { s.theme.pressed } else { s.theme.hover });
+                }
+                let nr = rect(s.rc_tab_new.left + sc(8), s.rc_tab_new.top + sc(8), sc(16), sc(16));
+                draw_glyph(hdc, G_PLUS, nr, cap_text);
+            }
             let zoomed = IsZoomed(s.hwnd) != 0;
             let btns = [
                 (s.rc_btn_min, G_MIN, ZONE_BTN_MIN),
@@ -824,7 +913,7 @@ pub fn paint(s: &State, hdc: HDC) {
                         fill_rect(hdc, &brc, if press { s.theme.pressed } else { s.theme.hover });
                     }
                 }
-                let gr = rect(brc.left + (sc(CAPBTN_W) - sc(20)) / 2, brc.top + (sc(CAPTION_H) - sc(20)) / 2, sc(20), sc(20));
+                let gr = rect(brc.left + (sc(CAPBTN_W) - sc(16)) / 2, brc.top + (sc(CAPTION_H) - sc(16)) / 2, sc(16), sc(16));
                 draw_glyph(hdc, glyph, gr, gc);
             }
         }
@@ -848,7 +937,7 @@ pub fn paint(s: &State, hdc: HDC) {
                 draw_glyph(hdc, glyph, gr, if enabled { s.theme.glyph } else { s.theme.text2 });
             }
             // breadcrumb field
-            fill_round(hdc, &s.rc_crumb_bar, sc(4), s.theme.field_bg, if s.addr_editing { s.theme.accent } else { s.theme.border });
+            fill_round(hdc, &s.rc_crumb_bar, sc(6), s.theme.field_bg, if s.addr_editing { s.theme.accent } else { s.theme.border });
             if !s.addr_editing {
                 let ir = rect(s.rc_crumb_bar.left + sc(6), s.rc_crumb_bar.top + sc(6), sc(20), sc(20));
                 draw_glyph(hdc, G_FOLDER, ir, s.theme.accent);
@@ -869,7 +958,13 @@ pub fn paint(s: &State, hdc: HDC) {
                     SetTextColor(hdc, s.theme.text);
                     let mut tr = s.crumb_rects[i];
                     tr.left += sc(8);
-                    draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    if last {
+                        let bf = SelectObject(hdc, s.font_semi);
+                        draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        SelectObject(hdc, bf);
+                    } else {
+                        draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    }
                     if !last {
                         let cr = s.crumb_chevrons[i];
                         if s.hover_zone == ZONE_CRUMB_CHEVRON && s.hover_sub == ci as i32 {
@@ -883,7 +978,7 @@ pub fn paint(s: &State, hdc: HDC) {
             }
             // search field
             let search_focus = GetFocus() == s.h_search_edit;
-            fill_round(hdc, &s.rc_search, sc(4), s.theme.field_bg, if search_focus { s.theme.accent } else { s.theme.border });
+            fill_round(hdc, &s.rc_search, sc(6), s.theme.field_bg, if search_focus { s.theme.accent } else { s.theme.border });
             let sr = rect(s.rc_search.left + sc(8), s.rc_search.top + sc(8), sc(16), sc(16));
             draw_glyph(hdc, G_SEARCH, sr, s.theme.text2);
         }
@@ -892,7 +987,7 @@ pub fn paint(s: &State, hdc: HDC) {
         {
             let of = SelectObject(hdc, s.font);
             for b in &s.cmd_btns {
-                if b.id == FEC_SORT || b.id == FEC_MORE {
+                if b.id == FEC_CUT || b.id == FEC_SORT || b.id == FEC_MORE {
                     let sep = rect(b.rc.left - sc(9), b.rc.top + sc(8), 1, sc(CMDBTN_H) - sc(16));
                     fill_rect(hdc, &sep, s.theme.border);
                 }
@@ -918,50 +1013,82 @@ pub fn paint(s: &State, hdc: HDC) {
             fill_rect(hdc, &div, s.theme.border);
         }
 
-        // navigation pane
+        // navigation pane (v0.7.12 grouping: home group,
+        // collapsible quick-access group with pin glyphs, This PC
+        // with drive children, network; separator hairlines)
         if s.nav_visible {
+            let saved = SaveDC(hdc);
+            IntersectClipRect(hdc, s.rc_nav.left, s.rc_nav.top, s.rc_nav.right, s.rc_nav.bottom);
             let of = SelectObject(hdc, s.font_nav);
             let mut y = s.rc_nav.top + sc(4) - s.nav_scroll;
             for i in 0..s.nav.len() {
                 let it = &s.nav[i];
-                let row = rect(s.rc_nav.left + sc(4), y, sc(NAV_W) - sc(8), sc(NAV_ROW));
-                y += sc(NAV_ROW);
+                let rh = nav_row_h(s, it);
+                let row = rect(s.rc_nav.left + sc(4), y, sc(NAV_W) - sc(8), rh);
+                y += rh;
                 if row.bottom < s.rc_nav.top || row.top > s.rc_nav.bottom { continue; }
+                if it.separator {
+                    let sep = rect(s.rc_nav.left + sc(12), row.top + rh / 2, sc(NAV_W) - sc(24), 1);
+                    fill_rect(hdc, &sep, s.theme.border);
+                    continue;
+                }
                 let sel = i as i32 == s.nav_sel;
-                if sel {
+                if sel && !it.header {
                     btn_back(hdc, &row, sc(4), s.theme.sel_bg);
-                    let bar = rect(row.left + 1, row.top + (sc(NAV_ROW) - sc(18)) / 2, sc(3), sc(18));
+                    let bar = rect(row.left + 1, row.top + (rh - sc(18)) / 2, sc(3), sc(18));
                     fill_round(hdc, &bar, sc(2), s.theme.accent, s.theme.accent);
-                } else if s.hover_zone == ZONE_NAV && s.hover_sub == i as i32 {
+                } else if (s.hover_zone == ZONE_NAV || s.hover_zone == ZONE_NAV_HEADER) && s.hover_sub == i as i32 {
                     btn_back(hdc, &row, sc(4), s.theme.hover);
                 }
                 let indent = if it.is_drive { sc(20) } else { 0 };
                 if it.expandable {
-                    let cr = rect(row.left + sc(2), row.top + sc(10), sc(16), sc(16));
+                    let cr = rect(row.left + sc(2), row.top + (rh - sc(16)) / 2, sc(16), sc(16));
                     draw_glyph(hdc, if it.expanded { G_CHEVRON_D } else { G_CHEVRON_R }, cr, s.theme.text2);
                 }
-                let ir = rect(row.left + sc(16) + indent, row.top + sc(8), sc(20), sc(20));
+                let ir = rect(row.left + sc(16) + indent, row.top + (rh - sc(20)) / 2, sc(20), sc(20));
                 draw_glyph(hdc, it.icon, ir, if it.enabled { s.theme.accent } else { s.theme.text2 });
                 SetTextColor(hdc, if it.enabled { s.theme.text } else { s.theme.text2 });
-                let tr = rect(row.left + sc(44) + indent, row.top, (row.right - row.left) - sc(48) - indent, sc(NAV_ROW));
-                draw_text(hdc, &it.name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                if i == 0 {
-                    let sep = rect(s.rc_nav.left + sc(12), row.bottom + sc(2), sc(NAV_W) - sc(24), 1);
-                    fill_rect(hdc, &sep, s.theme.border);
+                let pin_w = if it.pinned { sc(24) } else { 0 };
+                let tr = rect(row.left + sc(44) + indent, row.top, (row.right - row.left) - sc(48) - indent - pin_w, rh);
+                if it.header {
+                    let bf = SelectObject(hdc, s.font_semi);
+                    draw_text(hdc, &it.name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                    SelectObject(hdc, bf);
+                } else {
+                    draw_text(hdc, &it.name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 }
-                if it.icon == G_THISPC && !it.is_drive && i > 0 {
-                    let sep = rect(s.rc_nav.left + sc(12), row.top - sc(2), sc(NAV_W) - sc(24), 1);
-                    fill_rect(hdc, &sep, s.theme.border);
+                if it.pinned {
+                    let pr = rect(row.right - sc(24), row.top + (rh - sc(14)) / 2, sc(14), sc(14));
+                    draw_glyph(hdc, G_PIN, pr, s.theme.text2);
                 }
             }
             SelectObject(hdc, of);
+            RestoreDC(hdc, saved);
             let div = rect(s.rc_nav.right - 1, s.rc_nav.top, 1, s.rc_nav.bottom - s.rc_nav.top);
             fill_rect(hdc, &div, s.theme.border);
         }
 
-        // status divider (text lives in the STATIC child)
+        // status divider (count text lives in the STATIC child;
+        // v0.7.12 paints the current view mode at the right, the
+        // reference status bar's right-side information slot)
         let div = rect(s.rc_status.left, s.rc_status.top, s.rc_status.right - s.rc_status.left, 1);
         fill_rect(hdc, &div, s.theme.border);
+        {
+            let eff_mode = if s.pidl.as_ref().map(|p| p.is_my_computer()).unwrap_or(false) { 6 } else { s.view_mode };
+            let label = match eff_mode {
+                1 => "大图标",
+                2 => "小图标",
+                3 => "列表",
+                6 => "平铺",
+                8 => "内容",
+                _ => "详细信息",
+            };
+            let of = SelectObject(hdc, s.font);
+            SetTextColor(hdc, s.theme.text2);
+            let tr = rect(s.rc_status.right - sc(112), s.rc_status.top, sc(100), sc(STATUS_H));
+            draw_text(hdc, label, &tr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, of);
+        }
     }
 }
 

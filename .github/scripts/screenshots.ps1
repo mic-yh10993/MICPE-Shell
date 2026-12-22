@@ -1883,21 +1883,27 @@ public static class IconLoc {
     $bmp.Dispose()
     return $n
   }
-  $navIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 14 150 40 420
+  $navIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 14 170 40 560
   Log "nav icon column non-bg pixels: $navIconPx"
   Assert ($navIconPx -gt 250) 'nav icons render (non-blank icon column)'
-  # v0.7.10: the nav This PC row (index 7: body_y 120 + 4 +
-  # 7*36 = 376, icon at x 20..40, y 384..404 at 96 dpi) must
-  # carry the imageres -109 artwork via known("thispc"), not
-  # the fixed-drive glyph it borrowed before.
+  # v0.7.10: the nav This PC row must carry the imageres -109
+  # artwork via known("thispc"), not the fixed-drive glyph it
+  # borrowed before. v0.7.12 grouping moved the row: body_y 132
+  # + 4 + 3*38 (home group) + 9 (sep) + 36 (quick-access header)
+  # + 6*38 (pinned) + 9 (sep) = 532, icon x 20..40 y 541..561.
   $navBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer.png'))
-  Assert-IconIdentity $navBmp 20 384 20 -109 'explorer nav This PC'
-  Save-Crop $navBmp @(20, 384, 40, 404) 'explorer-nav-thispc-crop.png'
+  Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
+  Save-Crop $navBmp @(20, 541, 40, 561) 'explorer-nav-thispc-crop.png'
   $navBmp.Dispose()
   Assert (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct imageres -109' 6) 'v0710: nav This PC resolves via direct imageres -109 (Rust log)'
-  $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 84 560 112
+  $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 92 560 120
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
+  # v0.7.12: tab strip (active tab icon/title/close + new-window
+  # button) renders in the caption row, not blank chrome.
+  $tabPx = NonBgPixels (Join-Path $shots 'explorer.png') 12 12 262 40
+  Log "tab strip non-bg pixels: $tabPx"
+  Assert ($tabPx -gt 200) 'v0712: tab strip renders (non-blank caption tab)'
   Start-Sleep -Milliseconds 1200
   if (Test-Path $openLog) { Log '--- open log after explorer capture ---'; Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

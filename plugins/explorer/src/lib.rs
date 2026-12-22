@@ -238,14 +238,20 @@ pub fn load_theme() -> Theme {
     Theme {
         dark: !light,
         bg: p.bg,
-        view_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.04) },
-        field_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.06) },
+        // v0.7.12: three-layer surfaces like the reference UI
+        // (chrome / content / input): dark content sits below the
+        // chrome, fields above it; derived from the user palette
+        // so custom styles keep their hue.
+        view_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, 0, 0.22) },
+        field_bg: if light { winrust_common::style::rgb(255, 255, 255) } else { mix(p.bg, p.text, 0.10) },
         text: p.text,
         text2: p.dim,
         border: p.line,
         hover: p.hover,
         pressed: p.active,
-        sel_bg: p.active,
+        // v0.7.12: selection is an accent tint of the content
+        // surface (reference selection), not a neutral active fill.
+        sel_bg: if light { mix(winrust_common::style::rgb(255, 255, 255), p.accent, 0.18) } else { mix(mix(p.bg, 0, 0.22), p.accent, 0.38) },
         accent: p.accent,
         glyph: p.text,
     }
@@ -286,6 +292,12 @@ pub struct NavItem {
     pub expanded: bool,
     pub is_drive: bool,
     pub enabled: bool,
+    // v0.7.12 nav grouping (reference/Win11): group header rows
+    // toggle their group, separator rows are hairlines, pinned
+    // quick-access rows carry the pin glyph.
+    pub header: bool,
+    pub separator: bool,
+    pub pinned: bool,
 }
 
 pub struct Crumb {
@@ -316,9 +328,13 @@ pub struct State {
     pub font: HFONT,
     pub font_nav: HFONT,
     pub font_title: HFONT,
+    pub font_semi: HFONT,
     pub scale: f32,
     // layout
     pub rc_caption: RECT,
+    pub rc_tab: RECT,
+    pub rc_tab_close: RECT,
+    pub rc_tab_new: RECT,
     pub rc_btn_min: RECT,
     pub rc_btn_max: RECT,
     pub rc_btn_close: RECT,
@@ -336,6 +352,7 @@ pub struct State {
     pub nav_sel: i32,
     pub nav_visible: bool,
     pub nav_scroll: i32,
+    pub qa_expanded: bool,
     pub crumbs: Vec<Crumb>,
     pub crumb_rects: Vec<RECT>,
     pub crumb_chevrons: Vec<RECT>,
@@ -463,9 +480,13 @@ fn force_frame_repaint(hwnd: HWND) {
 }
 
 fn make_font(px: i32) -> HFONT {
+    make_font_weight(px, FW_NORMAL as i32)
+}
+
+fn make_font_weight(px: i32, weight: i32) -> HFONT {
     unsafe {
         CreateFontW(
-            -px, 0, 0, 0, FW_NORMAL as i32, 0, 0, 0, DEFAULT_CHARSET as u32,
+            -px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32,
             OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32, CLEARTYPE_QUALITY as u32,
             (DEFAULT_PITCH | FF_DONTCARE) as u32, wide(winrust_common::style::ui_face()).as_ptr(),
         )
@@ -557,8 +578,12 @@ pub fn run() {
             font: null_mut(),
             font_nav: null_mut(),
             font_title: null_mut(),
+            font_semi: null_mut(),
             scale: 1.0,
             rc_caption: RECT::default(),
+            rc_tab: RECT::default(),
+            rc_tab_close: RECT::default(),
+            rc_tab_new: RECT::default(),
             rc_btn_min: RECT::default(),
             rc_btn_max: RECT::default(),
             rc_btn_close: RECT::default(),
@@ -576,6 +601,7 @@ pub fn run() {
             nav_sel: -1,
             nav_visible: true,
             nav_scroll: 0,
+            qa_expanded: true,
             crumbs: Vec::new(),
             crumb_rects: Vec::new(),
             crumb_chevrons: Vec::new(),
@@ -646,9 +672,13 @@ pub fn run() {
         (*state_ptr).hwnd = hwnd;
         (*state_ptr).scale = dpi_scale(hwnd);
         let s = &mut *state_ptr;
-        s.font = make_font(s.sc(12));
+        // v0.7.12: command-bar/tab text 13 (reference body size),
+        // nav 14, semibold for the current breadcrumb segment and
+        // nav group headers.
+        s.font = make_font(s.sc(13));
         s.font_nav = make_font(s.sc(14));
-        s.font_title = make_font(s.sc(12));
+        s.font_title = make_font(s.sc(13));
+        s.font_semi = make_font_weight(s.sc(14), 600);
         commands::restore_settings(s);
         commands::rebuild_nav(s);
         chrome::layout(s);
@@ -2156,7 +2186,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 ScreenToClient(hwnd, &mut pt);
                 if s.nav_visible && chrome::pt_in(&s.rc_nav, pt) {
                     let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
-                    let max_scroll = (s.nav.len() as i32 * s.sc(chrome::NAV_ROW) + s.sc(8) - (s.rc_nav.bottom - s.rc_nav.top)).max(0);
+                    let max_scroll = (chrome::nav_total_h(s) + s.sc(8) - (s.rc_nav.bottom - s.rc_nav.top)).max(0);
                     s.nav_scroll = (s.nav_scroll - delta / 120 * s.sc(chrome::NAV_ROW)).clamp(0, max_scroll);
                     s.invalidate();
                     return 0;
