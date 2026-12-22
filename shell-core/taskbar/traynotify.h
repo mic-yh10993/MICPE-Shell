@@ -137,6 +137,16 @@ struct NotifyInfo : public NotifyIconIndex, public NotifyIconConfig {
     // last painted screen rectangle for GetRect answers.
     GUID    _guid;
     bool    _hasGuid;
+
+    // v0.7.11: system-volume duplicate of the Win11 status
+    // cluster (suppressed from every tray surface), the cached
+    // blank-artwork verdict for _hIcon, and the owned fallback
+    // icon drawn when the registered artwork is blank/missing.
+    bool    _suppressed;
+    HICON   _fallbackIcon;
+    HICON   _verdictFor;
+    int     _iconVerdict;   // 0 unknown, 1 artwork, -1 blank
+    bool    _loggedReg;
     RECT    _rectScreen;
     bool    _hasRect;
     bool    _inOverflow;

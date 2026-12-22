@@ -180,6 +180,11 @@ NotifyInfo::NotifyInfo()
     _version = 0;
     memset(&_guid, 0, sizeof(_guid));
     _hasGuid = false;
+    _suppressed = false;
+    _fallbackIcon = 0;
+    _verdictFor = 0;
+    _iconVerdict = 0;
+    _loggedReg = false;
     _rectScreen.left = _rectScreen.top = _rectScreen.right = _rectScreen.bottom = 0;
     _hasRect = false;
     _inOverflow = false;
@@ -235,6 +240,14 @@ bool NotifyInfo::_modify(NID_T *pnid)
             if (_hIcon)
                 DestroyIcon(_hIcon);
             _hIcon = copy;
+            // v0.7.11: new artwork invalidates the blank verdict
+            // and any fallback resolved for the old icon.
+            _verdictFor = 0;
+            _iconVerdict = 0;
+            if (_fallbackIcon) {
+                DestroyIcon(_fallbackIcon);
+                _fallbackIcon = 0;
+            }
             changes = true; ///@todo compare icon
         }
     }
@@ -750,6 +763,170 @@ void NotifyArea::CancelModes()
         PostMessage(it->_hWnd, WM_CANCELMODE, 0, 0);
 }
 
+
+// ---------------------------------------------------------------------------
+// v0.7.11: tray duplicate + blank-icon guards (user PE report:
+// two sound icons and one blank icon at the taskbar's right end).
+//
+// The Win11 status cluster (network/volume/battery, self-drawn in
+// desktopbar.cpp) is the single sound entry, like Windows 11. A
+// system volume icon registered through NIM_ADD (sndvol / the
+// audio chain) duplicates it, so such entries are suppressed from
+// every tray surface. Identification is by owner executable or by
+// the volume tooltip shapes Windows itself uses; every
+// registration is logged (exe/tip/suppressed) so PE evidence can
+// name the registrants.
+//
+// A registered icon whose artwork is blank (fully transparent or
+// a placeholder the PE icon chain handed back) must not paint an
+// empty cell: the paint paths resolve window identity icon ->
+// built-in app icon (resource 311). The old last resort,
+// MicpeSystemKnownIcon("app"), always returned NULL (that helper
+// only knows explorer/settings/thispc), which is how the blank
+// cell shipped.
+// ---------------------------------------------------------------------------
+
+static bool MicpeTrayTipHas(const String &tip, LPCTSTR needle)
+{
+    // ASCII needles match case-insensitively; CJK needles match
+    // verbatim (lowercasing leaves them untouched).
+    String hay = tip, ndl = needle;
+    for (size_t i = 0; i < hay.size(); ++i)
+        if (hay[i] >= TEXT('A') && hay[i] <= TEXT('Z'))
+            hay[i] = (TCHAR)(hay[i] - TEXT('A') + TEXT('a'));
+    for (size_t i = 0; i < ndl.size(); ++i)
+        if (ndl[i] >= TEXT('A') && ndl[i] <= TEXT('Z'))
+            ndl[i] = (TCHAR)(ndl[i] - TEXT('A') + TEXT('a'));
+    return hay.find(ndl) != String::npos;
+}
+
+static void MicpeTrayOwnerExe(HWND hwnd, TCHAR *buf, DWORD chars)
+{
+    buf[0] = 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!pid)
+        return;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc)
+        return;
+    WCHAR wpath[MAX_PATH];
+    DWORD n = MAX_PATH;
+    if (QueryFullProcessImageNameW(proc, 0, wpath, &n)) {
+        const WCHAR *base = wcsrchr(wpath, L'\\');
+        base = base ? base + 1 : wpath;
+#ifdef UNICODE
+        StringCchCopyW(buf, chars, base);
+#else
+        WideCharToMultiByte(CP_ACP, 0, base, -1, buf, (int)chars, NULL, NULL);
+#endif
+    }
+    CloseHandle(proc);
+}
+
+// Non-NULL reason when the entry duplicates the status cluster's
+// volume glyph.
+static LPCTSTR MicpeTrayDuplicateReason(NotifyInfo &entry, const TCHAR *exeName)
+{
+    if (exeName && _tcsicmp(exeName, TEXT("sndvol.exe")) == 0)
+        return TEXT("volume-exe");
+    const String &tip = entry._tipText;
+    if (tip.empty())
+        return NULL;
+    static const LPCTSTR strong[] = {
+        TEXT("音量"), TEXT("扬声器"), TEXT("耳机"), TEXT("已静音"),
+        TEXT("Volume"), TEXT("Speaker"), TEXT("Headphone"), TEXT("Muted"),
+    };
+    for (size_t i = 0; i < COUNTOF(strong); ++i)
+        if (MicpeTrayTipHas(tip, strong[i]))
+            return TEXT("volume-tip");
+    // Device-name tooltips ("Realtek ... Audio: 50%") only count
+    // with the percentage Windows appends to volume tooltips.
+    if (MicpeTrayTipHas(tip, TEXT("%")) &&
+        (MicpeTrayTipHas(tip, TEXT("Audio")) || MicpeTrayTipHas(tip, TEXT("音频"))))
+        return TEXT("volume-tip");
+    return NULL;
+}
+
+// TRUE when the icon draws any pixels at all (rendered over
+// magenta). A white glyph counts as artwork here: the contrast
+// recolor in MicpeDrawTrayIcon makes it visible on the light
+// bar. Fully transparent / placeholder artwork draws nothing.
+static bool MicpeTrayIconHasArtwork(HICON icon, int size)
+{
+    if (!icon)
+        return false;
+    HDC screenDc = GetDC(NULL);
+    HDC dc = CreateCompatibleDC(screenDc);
+    HBITMAP ddb = dc ? CreateCompatibleBitmap(screenDc, size, size) : NULL;
+    if (!dc || !ddb) {
+        if (ddb)
+            DeleteObject(ddb);
+        if (dc)
+            DeleteDC(dc);
+        ReleaseDC(NULL, screenDc);
+        return true; // cannot test: keep the icon
+    }
+    HGDIOBJ old = SelectObject(dc, ddb);
+    HBRUSH magenta = CreateSolidBrush(RGB(255, 0, 255));
+    RECT full = {0, 0, size, size};
+    FillRect(dc, &full, magenta);
+    DeleteObject(magenta);
+    DrawIconEx(dc, 0, 0, icon, size, size, 0, NULL, DI_NORMAL);
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size;
+    bmi.bmiHeader.biHeight = -size;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    DWORD *pixels = (DWORD *)malloc((size_t)size * size * sizeof(DWORD));
+    int changed = 0;
+    if (pixels && GetDIBits(dc, ddb, 0, size, pixels, &bmi, DIB_RGB_COLORS)) {
+        for (int i = 0; i < size * size; ++i)
+            if ((pixels[i] & 0x00FFFFFF) != 0x00FF00FF)
+                ++changed;
+    } else {
+        changed = size * size; // cannot test: keep the icon
+    }
+    free(pixels);
+    SelectObject(dc, old);
+    DeleteObject(ddb);
+    DeleteDC(dc);
+    ReleaseDC(NULL, screenDc);
+    return changed >= 3;
+}
+
+// The icon a tray cell actually paints: the registered artwork
+// when it draws pixels, else the window identity icon, else the
+// built-in app icon. Never NULL while the built-in resource
+// exists, so no tray cell paints blank.
+static HICON MicpeTrayResolveIcon(NotifyInfo *e, int size)
+{
+    if (e && e->_hIcon) {
+        if (e->_verdictFor != e->_hIcon) {
+            e->_verdictFor = e->_hIcon;
+            e->_iconVerdict = MicpeTrayIconHasArtwork(e->_hIcon, size) ? 1 : -1;
+            if (e->_iconVerdict < 0)
+                MicpeTaskbarLog(TEXT("tray blank icon fallback tip=%s"),
+                                e->_tipText.c_str());
+        }
+        if (e->_iconVerdict > 0)
+            return e->_hIcon;
+    }
+    if (e && !e->_fallbackIcon && IsWindow(e->_hWnd))
+        e->_fallbackIcon = MicpeWindowIcon(e->_hWnd, size);
+    if (e && e->_fallbackIcon)
+        return e->_fallbackIcon;
+    if (e && !e->_hIcon)
+        MicpeTaskbarLog(TEXT("tray blank icon fallback tip=%s (no icon)"),
+                        e->_tipText.c_str());
+    // Built-in app icon (resource 311), shared: never DestroyIcon.
+    return (HICON)LoadImage(g_Globals._hInstance, MAKEINTRESOURCE(IDI_MICPE_APP),
+                            IMAGE_ICON, size, size, LR_SHARED);
+}
+
 LRESULT NotifyArea::ProcessTrayNotification(int notify_code, NOTIFYICONDATA *pnid)
 {
     bool changes = false;
@@ -772,6 +949,30 @@ LRESULT NotifyArea::ProcessTrayNotification(int notify_code, NOTIFYICONDATA *pni
 
         bool changes = entry.modify((void *)pnid);
 
+        // v0.7.11: suppress the system volume duplicate of the
+        // status cluster; log each registration once (and again
+        // when suppression flips) for PE evidence.
+        {
+            TCHAR exeName[MAX_PATH];
+            MicpeTrayOwnerExe(entry._hWnd, exeName, MAX_PATH);
+            LPCTSTR reason = MicpeTrayDuplicateReason(entry, exeName);
+            bool suppressed = reason != NULL;
+            bool flipped = suppressed != entry._suppressed;
+            if (flipped) {
+                entry._suppressed = suppressed;
+                changes = true;
+            }
+            if (!entry._loggedReg || flipped) {
+                MicpeTaskbarLog(TEXT("tray register exe=%s tip=%s suppressed=%d reason=%s"),
+                                exeName, entry._tipText.c_str(),
+                                (int)suppressed, reason ? reason : TEXT("-"));
+                if (suppressed)
+                    MicpeTaskbarLog(TEXT("tray suppress duplicate-volume exe=%s tip=%s"),
+                                    exeName, entry._tipText.c_str());
+                entry._loggedReg = true;
+            }
+        }
+
 #if NOTIFYICON_VERSION>=3   // as of 21.08.2003 missing in MinGW headers
         if (DetermineHideState(entry) && entry._mode == NIM_HIDE) {
             entry._dwState |= NIS_HIDDEN;
@@ -790,6 +991,8 @@ LRESULT NotifyArea::ProcessTrayNotification(int notify_code, NOTIFYICONDATA *pni
         if (found != _icon_map.end()) {
             if (found->second._hIcon)
                 DestroyIcon(found->second._hIcon);
+            if (found->second._fallbackIcon)
+                DestroyIcon(found->second._fallbackIcon);
             _icon_map.erase(found);
             UpdateIcons();
             return TRUE;
@@ -824,6 +1027,8 @@ void NotifyArea::UpdateIcons()
     for (NotifyIconMap::const_iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
         const NotifyInfo &entry = it->second;
 
+        if (entry._suppressed)
+            continue;
 #ifdef NIF_STATE    // as of 21.08.2003 missing in MinGW headers
         if (_show_hidden || !(entry._dwState & NIS_HIDDEN))
 #endif
@@ -1114,17 +1319,14 @@ void NotifyArea::Paint()
 #endif
 
     for (NotifyIconSet::const_iterator it = _sorted_icons.begin(); it != _sorted_icons.end(); ++it) {
-        // v0.7.8: never paint a blank cell for an icon-less entry;
-        // resolve a temporary identity icon for this paint only.
-        HICON drawIcon = it->_hIcon;
-        HICON tempIcon = NULL;
-        if (!drawIcon) {
-            if (IsWindow(it->_hWnd))
-                tempIcon = MicpeWindowIcon(it->_hWnd, NOTIFYICON_SIZE);
-            if (!tempIcon)
-                tempIcon = MicpeSystemKnownIcon(TEXT("app"), NOTIFYICON_SIZE);
-            drawIcon = tempIcon;
-        }
+        // v0.7.11: never paint a blank cell — blank/missing
+        // artwork resolves to identity/built-in icon (the old
+        // MicpeSystemKnownIcon("app") last resort was always
+        // NULL). Resolve on the map entry so verdict/fallback
+        // cache across paints.
+        NotifyInfo *live = FindInfo(*it);
+        HICON drawIcon = MicpeTrayResolveIcon(live ? live : (NotifyInfo *)&*it,
+                                              NOTIFYICON_SIZE);
 #ifndef _NO_ALPHABLEND
         if (it->_dwState & NIS_HIDDEN) {
             FillRect(mem_dc, &rect, TASKBAR_BRUSH());
@@ -1138,8 +1340,6 @@ void NotifyArea::Paint()
             int top = y + ((DESKTOPBARBAR_HEIGHT - NOTIFYICON_Y * 2) - NOTIFYICON_SIZE) / 2;
             MicpeDrawTrayIcon(canvas, left, top, drawIcon, NOTIFYICON_SIZE);
         }
-        if (tempIcon)
-            DestroyIcon(tempIcon);
         // Record the real screen rectangle for GetRect (v0.7.0;
         // classic style answers from the same records).
         {
@@ -1938,6 +2138,11 @@ void NotifyArea::Win11Layout()
     int vis = 0;
     for (size_t i = 0; i < all.size(); ++i) {
         NotifyInfo *e = all[i].second;
+        if (e->_suppressed) {
+            e->_inOverflow = false;
+            e->_hasRect = false;
+            continue;
+        }
         bool hidden = (e->_dwState & NIS_HIDDEN) != 0;
         if (!hidden && vis < _maxVisible) {
             _visibleKeys.push_back(all[i].first);
@@ -2003,8 +2208,11 @@ int NotifyArea::Win11Width()
     int vis = 0;
     int over = 0;
     vector<pair<int, bool> > ordered;
-    for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it)
+    for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
+        if (it->second._suppressed)
+            continue;
         ordered.push_back(make_pair(it->second._idx, (it->second._dwState & NIS_HIDDEN) != 0));
+    }
     for (size_t i = 1; i < ordered.size(); ++i) {
         pair<int, bool> tmp = ordered[i];
         size_t j = i;
@@ -2109,23 +2317,12 @@ void NotifyArea::PaintWin11()
             MicpeDrawRoundFill(canvas, cr, MicpeTaskbarHoverColor(), radius);
         int ix = cr.left + (cr.right - cr.left - iconSz) / 2;
         int iy = cr.top + (cr.bottom - cr.top - iconSz) / 2;
-        // v0.7.8: an entry whose app sent no usable icon must not
-        // paint a blank cell (user PE test: blank tray icon, click
-        // dead). Resolve the window's identity icon once and keep
-        // it on the entry (owned, destroyed with the entry like
-        // NIM copies); last resort is the generic app icon.
-        if (!e->_hIcon && IsWindow(e->_hWnd))
-            e->_hIcon = MicpeWindowIcon(e->_hWnd, iconSz);
-        HICON drawIcon = e->_hIcon;
-        HICON fallback = NULL;
-        if (!drawIcon) {
-            fallback = MicpeSystemKnownIcon(TEXT("app"), iconSz);
-            drawIcon = fallback;
-        }
+        // v0.7.11: blank/missing artwork resolves to the window
+        // identity icon, then the built-in app icon — never a
+        // blank cell (see MicpeTrayResolveIcon).
+        HICON drawIcon = MicpeTrayResolveIcon(e, iconSz);
         if (drawIcon)
             MicpeDrawTrayIcon(canvas, ix, iy, drawIcon, iconSz);
-        if (fallback)
-            DestroyIcon(fallback);
     }
 }
 
@@ -2229,6 +2426,8 @@ bool NotifyArea::GetTrayIconRect(HWND hWnd, UINT uID, const GUID *guid, bool has
                     found ? (int)found->_inOverflow : 0);
     if (!found)
         return false;
+    if (found->_suppressed)
+        return false; // v0.7.11: duplicate of the status cluster
 
     if (found->_inOverflow) {
         // Overflow icons report their flyout rectangle while the
@@ -2510,23 +2709,13 @@ void TrayOverflowWindow::Paint()
         if (_hover == (int)i)
             MicpeDrawRoundFill(canvas, r, MicpeTaskbarHoverColor(), radius);
         NotifyInfo *e = _owner ? _owner->FindInfo(_keys[i]) : NULL;
-        // v0.7.8: same blank-cell guard as PaintWin11 — resolve the
-        // window identity icon once, generic app icon last.
-        if (e && !e->_hIcon && IsWindow(e->_hWnd))
-            e->_hIcon = MicpeWindowIcon(e->_hWnd, iconSz);
-        HICON drawIcon = e ? e->_hIcon : NULL;
-        HICON fallback = NULL;
-        if (e && !drawIcon) {
-            fallback = MicpeSystemKnownIcon(TEXT("app"), iconSz);
-            drawIcon = fallback;
-        }
+        // v0.7.11: same blank-cell guard as PaintWin11.
+        HICON drawIcon = MicpeTrayResolveIcon(e, iconSz);
         if (drawIcon) {
             int ix = r.left + (r.right - r.left - iconSz) / 2;
             int iy = r.top + (r.bottom - r.top - iconSz) / 2;
             MicpeDrawTrayIcon(canvas, ix, iy, drawIcon, iconSz);
         }
-        if (fallback)
-            DestroyIcon(fallback);
     }
 
     LayoutRects();

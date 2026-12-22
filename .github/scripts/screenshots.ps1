@@ -3527,7 +3527,88 @@ public static class U32D {
   Assert ($bRed -ge 8) 'v0710: tray badge keeps its red colour after recolor'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid) | Out-Null
   $badgeIco.Dispose(); $badgeBmp.Dispose()
-  $probeForm.Close(); $probeForm.Dispose(); $probeIco.Dispose()
+  $probeForm.Close(); $probeForm.Dispose()
+  # v0.7.11: duplicate volume tray icon + blank tray icon
+  # (user PE report: two sound icons and one blank icon). The
+  # status cluster is the single sound entry: a system-volume
+  # tray registration (volume tooltip) must be suppressed (log +
+  # GetRect fails + no extra cell), while the cluster volume
+  # glyph stays. A blank-artwork registration and a no-icon
+  # registration must paint the fallback icon, never an empty
+  # cell.
+  $probeForm3 = New-Object System.Windows.Forms.Form
+  $probeForm3.ShowInTaskbar = $false
+  $probeForm3.WindowState = 'Minimized'
+  $probeForm3.Show()
+  $nid3 = New-Object U32D+NOTIFYICONDATA
+  $nid3.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($nid3)
+  $nid3.hWnd = $probeForm3.Handle
+  $nid3.uFlags = 0x7
+  $nid3.uCallbackMessage = 0x0400
+  $nid3.hIcon = $probeIco.Handle
+  $nid3.uID = 46
+  $nid3.szTip = 'Speaker: 50%'
+  $addedV = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  Assert ($addedV) 'v0711: volume duplicate registration accepted'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-dedupe.png'
+  Save-ZoomCrop (Join-Path $shots 'taskbar-tray-dedupe.png') 'taskbar-tray-dedupe-zoom.png'
+  Assert (WaitLogMatch 'tray suppress duplicate-volume' 6) 'v0711: volume duplicate suppressed (log)'
+  $identV = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identV.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identV)
+  $identV.hWnd = $probeForm3.Handle; $identV.uID = 46; $identV.guidItem = [Guid]::Empty
+  $grV = New-Object U32D+RECT
+  $grcV = [U32D]::Shell_NotifyIconGetRect([ref]$identV, [ref]$grV)
+  Log "v0711 volume duplicate GetRect rc=$grcV"
+  Assert ($grcV -ne 0) 'v0711: suppressed volume icon has no tray rect (sound count stays 1)'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  # blank-artwork icon: fully transparent 32x32
+  $blankBmp = New-Object System.Drawing.Bitmap(32, 32, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $bg3 = [System.Drawing.Graphics]::FromImage($blankBmp)
+  $bg3.Clear([System.Drawing.Color]::Transparent)
+  $bg3.Dispose()
+  $blankIco = [System.Drawing.Icon]::FromHandle($blankBmp.GetHicon())
+  $nid3.hIcon = $blankIco.Handle
+  $nid3.uID = 47
+  $nid3.szTip = 'MICPE blank tray probe'
+  $addedBl = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  Assert ($addedBl) 'v0711: blank tray icon registration accepted'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-blank.png'
+  $identBl = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identBl.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identBl)
+  $identBl.hWnd = $probeForm3.Handle; $identBl.uID = 47; $identBl.guidItem = [Guid]::Empty
+  $grBl = New-Object U32D+RECT
+  $grcBl = [U32D]::Shell_NotifyIconGetRect([ref]$identBl, [ref]$grBl)
+  Assert ($grcBl -eq 0) 'v0711: blank tray icon GetRect ok'
+  $blankPx = NonBgPixels (Join-Path $shots 'taskbar-tray-blank.png') ($grBl.Left - $trayRect.Left + 4) 8 ($grBl.Right - $trayRect.Left - 4) 40
+  Log "v0711 blank tray cell non-bg pixels=$blankPx"
+  Assert ($blankPx -gt 20) 'v0711: blank tray icon paints fallback (no empty cell)'
+  Assert (WaitLogMatch 'tray blank icon fallback' 6) 'v0711: blank icon fallback logged (log)'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  $blankIco.Dispose(); $blankBmp.Dispose()
+  # no-icon registration (MESSAGE|TIP only)
+  $nid3.uFlags = 0x5
+  $nid3.hIcon = [IntPtr]::Zero
+  $nid3.uID = 48
+  $nid3.szTip = 'MICPE noicon tray probe'
+  $addedNi = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  Assert ($addedNi) 'v0711: no-icon tray registration accepted'
+  Start-Sleep -Seconds 2
+  CaptureWindow $tray 'taskbar-tray-noicon.png'
+  Save-ZoomCrop (Join-Path $shots 'taskbar-tray-noicon.png') 'taskbar-tray-noicon-zoom.png'
+  $identNi = New-Object U32D+NOTIFYICONIDENTIFIER
+  $identNi.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identNi)
+  $identNi.hWnd = $probeForm3.Handle; $identNi.uID = 48; $identNi.guidItem = [Guid]::Empty
+  $grNi = New-Object U32D+RECT
+  $grcNi = [U32D]::Shell_NotifyIconGetRect([ref]$identNi, [ref]$grNi)
+  Assert ($grcNi -eq 0) 'v0711: no-icon tray GetRect ok'
+  $noiconPx = NonBgPixels (Join-Path $shots 'taskbar-tray-noicon.png') ($grNi.Left - $trayRect.Left + 4) 8 ($grNi.Right - $trayRect.Left - 4) 40
+  Log "v0711 no-icon tray cell non-bg pixels=$noiconPx"
+  Assert ($noiconPx -gt 20) 'v0711: no-icon tray entry paints fallback (no empty cell)'
+  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  $probeForm3.Close(); $probeForm3.Dispose()
+  $probeIco.Dispose()
   # clock click opens quick settings
   [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
   $pq2 = WaitWindow 'quick settings from clock' 12 { [U32]::FindByClass('MICPE_Panels') }
