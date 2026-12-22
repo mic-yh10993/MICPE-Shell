@@ -816,7 +816,7 @@ static void MicpeTrayOwnerExe(HWND hwnd, TCHAR *buf, DWORD chars)
         const WCHAR *base = wcsrchr(wpath, L'\\');
         base = base ? base + 1 : wpath;
 #ifdef UNICODE
-        StringCchCopyW(buf, chars, base);
+        lstrcpynW(buf, base, (int)chars);
 #else
         WideCharToMultiByte(CP_ACP, 0, base, -1, buf, (int)chars, NULL, NULL);
 #endif
