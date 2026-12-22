@@ -830,12 +830,19 @@ static LPCTSTR MicpeTrayDuplicateReason(NotifyInfo &entry, const TCHAR *exeName)
 {
     if (exeName && _tcsicmp(exeName, TEXT("sndvol.exe")) == 0)
         return TEXT("volume-exe");
-    const String &tip = entry._tipText;
+    // A wide tooltip parsed through an ANSI layout arrives with
+    // embedded NULs ("S\0p\0e\0..."); match on the de-NULled
+    // text so such registrations still classify.
+    String tip;
+    for (size_t i = 0; i < entry._tipText.size(); ++i)
+        if (entry._tipText[i] != TEXT('\0'))
+            tip += entry._tipText[i];
     if (tip.empty())
         return NULL;
     static const LPCTSTR strong[] = {
         TEXT("音量"), TEXT("扬声器"), TEXT("耳机"), TEXT("已静音"),
-        TEXT("Volume"), TEXT("Speaker"), TEXT("Headphone"), TEXT("Muted"),
+        TEXT("音频服务"), TEXT("Volume"), TEXT("Speaker"),
+        TEXT("Headphone"), TEXT("Muted"), TEXT("Audio Service"),
     };
     for (size_t i = 0; i < COUNTOF(strong); ++i)
         if (MicpeTrayTipHas(tip, strong[i]))
