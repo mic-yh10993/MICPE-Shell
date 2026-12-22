@@ -2697,6 +2697,7 @@ public static class U32D {
   [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
   [DllImport("shell32.dll")] public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER id, out RECT r);
   [DllImport("shell32.dll")] public static extern bool Shell_NotifyIcon(uint msg, ref NOTIFYICONDATA d);
+  [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern bool Shell_NotifyIconW(uint msg, ref NOTIFYICONDATA d);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)] public struct NOTIFYICONDATA { public uint cbSize; public IntPtr hWnd; public uint uID; public uint uFlags; public uint uCallbackMessage; public IntPtr hIcon; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string szTip; public uint dwState; public uint dwStateMask; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=256)] public string szInfo; public uint uTimeoutOrVersion; [MarshalAs(UnmanagedType.ByValTStr, SizeConst=64)] public string szInfoTitle; public uint dwInfoFlags; public Guid guidItem; public IntPtr hBalloonIcon; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct NOTIFYICONIDENTIFIER { public uint cbSize; public IntPtr hWnd; public uint uID; public Guid guidItem; }
@@ -3551,7 +3552,7 @@ public static class U32D {
   $statusBefore = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
   $stBeforeRect = New-Object U32+RECT
   [U32]::GetWindowRect($statusBefore, [ref]$stBeforeRect) | Out-Null
-  $addedV = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  $addedV = [U32D]::Shell_NotifyIconW(0, [ref]$nid3)
   Assert ($addedV) 'v0711: volume duplicate registration accepted'
   Start-Sleep -Seconds 2
   CaptureWindow $tray 'taskbar-tray-dedupe.png'
@@ -3572,7 +3573,7 @@ public static class U32D {
   [U32]::GetWindowRect($statusAfter, [ref]$stAfterRect) | Out-Null
   Log "v0711 status cluster left before=$($stBeforeRect.Left) after=$($stAfterRect.Left)"
   Assert ($stAfterRect.Left -eq $stBeforeRect.Left) 'v0711: suppressed volume icon takes no tray cell (sound count stays 1)'
-  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  [U32D]::Shell_NotifyIconW(2, [ref]$nid3) | Out-Null
   # blank-artwork icon: fully transparent 32x32
   $blankBmp = New-Object System.Drawing.Bitmap(32, 32, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
   $bg3 = [System.Drawing.Graphics]::FromImage($blankBmp)
@@ -3582,7 +3583,7 @@ public static class U32D {
   $nid3.hIcon = $blankIco.Handle
   $nid3.uID = 47
   $nid3.szTip = 'MICPE blank tray probe'
-  $addedBl = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  $addedBl = [U32D]::Shell_NotifyIconW(0, [ref]$nid3)
   Assert ($addedBl) 'v0711: blank tray icon registration accepted'
   Start-Sleep -Seconds 2
   CaptureWindow $tray 'taskbar-tray-blank.png'
@@ -3596,14 +3597,14 @@ public static class U32D {
   Log "v0711 blank tray cell non-bg pixels=$blankPx"
   Assert ($blankPx -gt 20) 'v0711: blank tray icon paints fallback (no empty cell)'
   Assert (WaitLogMatch 'tray blank icon fallback' 6) 'v0711: blank icon fallback logged (log)'
-  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  [U32D]::Shell_NotifyIconW(2, [ref]$nid3) | Out-Null
   $blankIco.Dispose(); $blankBmp.Dispose()
   # no-icon registration (MESSAGE|TIP only)
   $nid3.uFlags = 0x5
   $nid3.hIcon = [IntPtr]::Zero
   $nid3.uID = 48
   $nid3.szTip = 'MICPE noicon tray probe'
-  $addedNi = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
+  $addedNi = [U32D]::Shell_NotifyIconW(0, [ref]$nid3)
   Assert ($addedNi) 'v0711: no-icon tray registration accepted'
   Start-Sleep -Seconds 2
   CaptureWindow $tray 'taskbar-tray-noicon.png'
@@ -3617,7 +3618,7 @@ public static class U32D {
   $noiconPx = NonBgPixels (Join-Path $shots 'taskbar-tray-noicon.png') ($grNi.Left - $trayRect.Left + 4) 8 ($grNi.Right - $trayRect.Left - 4) 40
   Log "v0711 no-icon tray cell non-bg pixels=$noiconPx"
   Assert ($noiconPx -gt 20) 'v0711: no-icon tray entry paints fallback (no empty cell)'
-  [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
+  [U32D]::Shell_NotifyIconW(2, [ref]$nid3) | Out-Null
   $probeForm3.Close(); $probeForm3.Dispose()
   $probeIco.Dispose()
   # clock click opens quick settings
