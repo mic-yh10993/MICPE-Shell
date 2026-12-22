@@ -3548,6 +3548,9 @@ public static class U32D {
   $nid3.hIcon = $probeIco.Handle
   $nid3.uID = 46
   $nid3.szTip = 'Speaker: 50%'
+  $statusBefore = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
+  $stBeforeRect = New-Object U32+RECT
+  [U32]::GetWindowRect($statusBefore, [ref]$stBeforeRect) | Out-Null
   $addedV = [U32D]::Shell_NotifyIcon(0, [ref]$nid3)
   Assert ($addedV) 'v0711: volume duplicate registration accepted'
   Start-Sleep -Seconds 2
@@ -3559,8 +3562,16 @@ public static class U32D {
   $identV.hWnd = $probeForm3.Handle; $identV.uID = 46; $identV.guidItem = [Guid]::Empty
   $grV = New-Object U32D+RECT
   $grcV = [U32D]::Shell_NotifyIconGetRect([ref]$identV, [ref]$grV)
-  Log "v0711 volume duplicate GetRect rc=$grcV"
-  Assert ($grcV -ne 0) 'v0711: suppressed volume icon has no tray rect (sound count stays 1)'
+  Log "v0711 volume duplicate GetRect rc=$grcV rect=$($grV.Left),$($grV.Top)-$($grV.Right),$($grV.Bottom)"
+  # shell32 falls back to a cursor rect with rc=0 when the tray
+  # refuses the ident, so the sound-count evidence is layout:
+  # a suppressed icon takes no tray cell, the status cluster
+  # does not move.
+  $statusAfter = [U32]::FindChildByClass($tray, 'MicpeTaskbarStatus')
+  $stAfterRect = New-Object U32+RECT
+  [U32]::GetWindowRect($statusAfter, [ref]$stAfterRect) | Out-Null
+  Log "v0711 status cluster left before=$($stBeforeRect.Left) after=$($stAfterRect.Left)"
+  Assert ($stAfterRect.Left -eq $stBeforeRect.Left) 'v0711: suppressed volume icon takes no tray cell (sound count stays 1)'
   [U32D]::Shell_NotifyIcon(2, [ref]$nid3) | Out-Null
   # blank-artwork icon: fully transparent 32x32
   $blankBmp = New-Object System.Drawing.Bitmap(32, 32, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)

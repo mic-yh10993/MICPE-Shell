@@ -846,6 +846,7 @@ static LPCTSTR MicpeTrayDuplicateReason(NotifyInfo &entry, const TCHAR *exeName)
         TEXT("音量"), TEXT("扬声器"), TEXT("耳机"), TEXT("已静音"),
         TEXT("音频服务"), TEXT("Volume"), TEXT("Speaker"),
         TEXT("Headphone"), TEXT("Muted"), TEXT("Audio Service"),
+        TEXT("Audio Output"), TEXT("音频输出"),
     };
     for (size_t i = 0; i < COUNTOF(strong); ++i)
         if (MicpeTrayTipHas(tip, strong[i]))
