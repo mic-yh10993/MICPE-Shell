@@ -259,7 +259,10 @@ bool NotifyInfo::_modify(NID_T *pnid)
                   sz == (DWORD)PF_NOTIFYICONDATAW_V1_SIZE ||
                   sz == (DWORD)(PF_NOTIFYICONDATAA_V1_SIZE + 16) ||
                   sz == (DWORD)(PF_NOTIFYICONDATAW_V1_SIZE + 16);
-        if (!v1) {
+        if (!v1 && (pnid->uFlags & 0x20)) { // NIF_GUID
+            // v0.7.11: only a GUID the app actually supplied
+            // counts; zero/garbage guidItem on GUID-less
+            // registrations made GetRect match the wrong entry.
             _guid = pnid->guidItem;
             _hasGuid = true;
         }
@@ -2411,7 +2414,8 @@ bool NotifyArea::GetTrayIconRect(HWND hWnd, UINT uID, const GUID *guid, bool has
         return false;
 
     NotifyInfo *found = NULL;
-    if (hasGuid && guid) {
+    static const GUID nullGuid = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
+    if (hasGuid && guid && !IsEqualGUID(*guid, nullGuid)) {
         for (NotifyIconMap::iterator it = _icon_map.begin(); it != _icon_map.end(); ++it) {
             if (it->second._hasGuid && IsEqualGUID(it->second._guid, *guid)) {
                 found = &it->second;
