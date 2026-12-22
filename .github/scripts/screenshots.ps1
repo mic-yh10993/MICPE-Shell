@@ -3556,7 +3556,7 @@ public static class U32D {
   Start-Sleep -Seconds 2
   CaptureWindow $tray 'taskbar-tray-dedupe.png'
   Save-ZoomCrop (Join-Path $shots 'taskbar-tray-dedupe.png') 'taskbar-tray-dedupe-zoom.png'
-  Assert (WaitLogMatch 'tray suppress duplicate-volume' 6) 'v0711: volume duplicate suppressed (log)'
+  Assert (WaitLogMatch 'tray suppress duplicate-volume exe=pwsh' 6) 'v0711: volume duplicate suppressed (log)'
   $identV = New-Object U32D+NOTIFYICONIDENTIFIER
   $identV.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($identV)
   $identV.hWnd = $probeForm3.Handle; $identV.uID = 46; $identV.guidItem = [Guid]::Empty

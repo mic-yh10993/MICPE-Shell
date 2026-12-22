@@ -974,9 +974,15 @@ LRESULT NotifyArea::ProcessTrayNotification(int notify_code, NOTIFYICONDATA *pni
                 changes = true;
             }
             if (!entry._loggedReg || flipped) {
-                MicpeTaskbarLog(TEXT("tray register exe=%s tip=%s suppressed=%d reason=%s"),
+                MicpeTaskbarLog(TEXT("tray register exe=%s tip=%s suppressed=%d reason=%s cbSize=%lu flags=%lu tipLen=%lu tip0=%04x tip1=%04x tip2=%04x"),
                                 exeName, entry._tipText.c_str(),
-                                (int)suppressed, reason ? reason : TEXT("-"));
+                                (int)suppressed, reason ? reason : TEXT("-"),
+                                (unsigned long)pnid->cbSize,
+                                (unsigned long)0,
+                                (unsigned long)entry._tipText.size(),
+                                entry._tipText.size() > 0 ? (unsigned)entry._tipText[0] : 0,
+                                entry._tipText.size() > 1 ? (unsigned)entry._tipText[1] : 0,
+                                entry._tipText.size() > 2 ? (unsigned)entry._tipText[2] : 0);
                 if (suppressed)
                     MicpeTaskbarLog(TEXT("tray suppress duplicate-volume exe=%s tip=%s"),
                                     exeName, entry._tipText.c_str());
