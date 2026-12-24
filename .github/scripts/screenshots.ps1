@@ -1896,7 +1896,7 @@ public static class IconLoc {
   Save-Crop $navBmp @(20, 541, 40, 561) 'explorer-nav-thispc-crop.png'
   $navBmp.Dispose()
   # v0.7.13: registry-first keeps the -109 identity (seeded value).
-  Assert ((WaitLogMatch 'icon known:thispc:\d+ source=registry detail=CLSID ThisPC DefaultIcon' 6) -or (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct imageres -109' 6)) 'v0710: nav This PC resolves via imageres -109 (Rust log)'
+  Assert ((WaitLogMatch 'icon known:thispc:\d+:(light|dark) source=registry detail=CLSID ThisPC DefaultIcon' 6) -or (WaitLogMatch 'icon known:thispc:\d+:(light|dark) source=system detail=direct imageres -109' 6)) 'v0710: nav This PC resolves via imageres -109 (Rust log)'
   $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 92 560 120
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
@@ -2404,14 +2404,14 @@ public static class U32C {
   # logs source=registry. Nav place icons must log a system-chain
   # source (Documents/Pictures/Music/Videos are builtin here by
   # design: the seed sabotage above forced built-in gap-fill).
-  Assert ($logNow -match 'icon known:(drive|recycle|thispc|desktop|downloads):\d+ source=(registry|system)') 'nav place icons resolve from system chain (log)'
+  Assert ($logNow -match 'icon known:(drive|recycle|thispc|desktop|downloads):\d+:(light|dark) source=(registry|system)') 'nav place icons resolve from system chain (log)'
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
   # caption) is the system Explorer icon, not the generic app icon.
-  Assert ($logNow -match 'icon known:explorer:\d+ source=(registry|system)') 'explorer window icon resolves from system chain (log)'
+  Assert ($logNow -match 'icon known:explorer:\d+:(light|dark) source=(registry|system)') 'explorer window icon resolves from system chain (log)'
   # v0.7.5: the Explorer icon is the explorer.exe app icon, never
   # the plain Folder icon route.
-  Assert ($logNow -match 'icon known:explorer:\d+ source=system detail=app:explorer\.exe,0') 'explorer icon is the explorer.exe app icon (log)'
-  Assert ($logNow -notmatch 'icon known:explorer:\d+ [^\r\n]*Folder/DefaultIcon') 'explorer icon does not use the Folder icon route (log)'
+  Assert ($logNow -match 'icon known:explorer:\d+:(light|dark) source=system detail=app:explorer\.exe,0') 'explorer icon is the explorer.exe app icon (log)'
+  Assert ($logNow -notmatch 'icon known:explorer:\d+:[^\r\n]*Folder/DefaultIcon') 'explorer icon does not use the Folder icon route (log)'
   Assert ($logNow -match 'icon file:[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(builtin|glyph)') 'unknown type icon fell back to built-in (log)'
   $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
   $redPx = 0
@@ -2471,7 +2471,7 @@ public static class U32C {
   $stF = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
   $stFw = WaitWindow 'settings window (forced icon fallback)' 20 { [U32]::FindMainWindow([uint32]$stF.Id) }
   Assert ($stFw -ne [IntPtr]::Zero) 'settings opens with forced icon fallback'
-  Assert (WaitLogMatch 'icon known:settings:\d+ source=builtin' 8) 'settings icon built-in fallback (log)'
+  Assert (WaitLogMatch 'icon known:settings:\d+:(light|dark) source=builtin' 8) 'settings icon built-in fallback (log)'
   CaptureWindow $stFw 'settings-icons-fallback.png'
   [U32]::PostMessage($stFw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
@@ -2613,7 +2613,7 @@ public static class U32C {
   $logNow = Get-Content $openLog -Raw
   # v0.7.13: Settings gear is the built-in Fluent gear first on
   # every surface (no stock/system chain); identity is the gear.
-  Assert ($logNow -match 'icon known:settings:\d+ source=builtin detail=builtin gear first') 'v0713: settings window icon is the built-in gear (log)'
+  Assert ($logNow -match 'icon known:settings:\d+:(light|dark) source=builtin detail=builtin gear first') 'v0713: settings window icon is the built-in gear (log)'
   # v0.7.5: the Settings icon is the Settings app icon, never the
   # classic Control Panel icon route.
   # v0.7.10: Settings identity first — the gear routes only.
@@ -2626,9 +2626,9 @@ public static class U32C {
   # runner build, so source=none + builtin fallback is the
   # correct outcome there). Pixel gates below judge the
   # artwork itself on every surface.
-  Assert ($logNow -match 'icon known:settings:\d+ source=builtin detail=builtin gear first') 'v0713: settings icon is the built-in gear identity (log)'
-  Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*60632754') 'v0710: settings icon never uses the 60632754 CLSID route (log)'
-  Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*(21EC2020|26EE0668|control\.exe)') 'settings icon does not use the Control Panel route (log)'
+  Assert ($logNow -match 'icon known:settings:\d+:(light|dark) source=builtin detail=builtin gear first') 'v0713: settings icon is the built-in gear identity (log)'
+  Assert ($logNow -notmatch 'icon known:settings:\d+:[^\r\n]*60632754') 'v0710: settings icon never uses the 60632754 CLSID route (log)'
+  Assert ($logNow -notmatch 'icon known:settings:\d+:[^\r\n]*(21EC2020|26EE0668|control\.exe)') 'settings icon does not use the Control Panel route (log)'
   # v0.5.1: hover the close button — the capture must show the painted
   # Win11 red hover, not a classic themed button drawn over it
   $stRect = New-Object U32+RECT
