@@ -1895,7 +1895,8 @@ public static class IconLoc {
   Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
   Save-Crop $navBmp @(20, 541, 40, 561) 'explorer-nav-thispc-crop.png'
   $navBmp.Dispose()
-  Assert (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct imageres -109' 6) 'v0710: nav This PC resolves via direct imageres -109 (Rust log)'
+  # v0.7.13: registry-first keeps the -109 identity (seeded value).
+  Assert ((WaitLogMatch 'icon known:thispc:\d+ source=registry detail=CLSID ThisPC DefaultIcon' 6) -or (WaitLogMatch 'icon known:thispc:\d+ source=system detail=direct imageres -109' 6)) 'v0710: nav This PC resolves via imageres -109 (Rust log)'
   $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 92 560 120
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
@@ -2430,6 +2431,22 @@ public static class U32C {
   Assert ($fw2 -ne [IntPtr]::Zero) 'explorer opens with forced icon fallback'
   Start-Sleep -Seconds 2
   CaptureWindow $fw2 'explorer-icons-fallback.png'
+  # v0.7.13: colour identity, not just non-blank — the built-in
+  # folder artwork is yellow (232,163,61); an R/B channel swap in
+  # the Fluent mask packer turned it blue (61,163,232) and the
+  # accent-blue nav glyphs orange. Count warm-yellow vs swap-blue
+  # pixels in the file-list area.
+  $fbBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-fallback.png'))
+  $yellowPx = 0; $swapBluePx = 0
+  for ($y = 0; $y -lt $fbBmp.Height; $y += 2) { for ($x = 250; $x -lt $fbBmp.Width; $x += 2) {
+    $c = $fbBmp.GetPixel($x, $y)
+    if ($c.R -gt 180 -and $c.G -gt 110 -and $c.G -lt 210 -and $c.B -lt 120) { $yellowPx++ }
+    if ($c.R -lt 120 -and $c.G -gt 110 -and $c.G -lt 210 -and $c.B -gt 180) { $swapBluePx++ }
+  } }
+  $fbBmp.Dispose()
+  Log "v0713 fallback folder yellow=$yellowPx swap-blue=$swapBluePx"
+  Assert ($yellowPx -gt 40) 'v0713: built-in folder icon is yellow (no R/B swap)'
+  Assert ($swapBluePx -lt $yellowPx) 'v0713: no R/B-swapped blue folder artwork'
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9][0-9]* forced=true') 'forced icon fallback active (log)'
   Assert ($logNow -match 'icon (known|file):[^\r\n]*source=(builtin|glyph) detail=forced-fallback') 'forced fallback covers known icons too (log)'
@@ -2594,7 +2611,9 @@ public static class U32C {
   # v0.7.4: the Settings window icon (taskbar button, Alt-Tab,
   # self-drawn caption via WM_GETICON) is the system Settings icon.
   $logNow = Get-Content $openLog -Raw
-  Assert ($logNow -match 'icon known:settings:\d+ source=system') 'settings window icon resolves from system chain (log)'
+  # v0.7.13: Settings gear is the built-in Fluent gear first on
+  # every surface (no stock/system chain); identity is the gear.
+  Assert ($logNow -match 'icon known:settings:\d+ source=builtin detail=builtin gear first') 'v0713: settings window icon is the built-in gear (log)'
   # v0.7.5: the Settings icon is the Settings app icon, never the
   # classic Control Panel icon route.
   # v0.7.10: Settings identity first — the gear routes only.
@@ -2607,7 +2626,7 @@ public static class U32C {
   # runner build, so source=none + builtin fallback is the
   # correct outcome there). Pixel gates below judge the
   # artwork itself on every surface.
-  Assert (($logNow -match 'icon known:settings:\d+ source=system detail=(app:SystemSettings\.exe,0|stock:SIID_SETTINGS)') -or ($logNow -match 'icon known:settings:\d+ source=none')) 'v0710: settings icon is the gear identity (log)'
+  Assert ($logNow -match 'icon known:settings:\d+ source=builtin detail=builtin gear first') 'v0713: settings icon is the built-in gear identity (log)'
   Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*60632754') 'v0710: settings icon never uses the 60632754 CLSID route (log)'
   Assert ($logNow -notmatch 'icon known:settings:\d+ [^\r\n]*(21EC2020|26EE0668|control\.exe)') 'settings icon does not use the Control Panel route (log)'
   # v0.5.1: hover the close button — the capture must show the painted
@@ -3657,6 +3676,63 @@ public static class U32D {
   Assert ($dStem -gt 2 -and $dArcL -gt 2 -and $dArcR -gt 2) 'dark power glyph has stem and arc pixels'
   Esc
   Start-Sleep -Milliseconds 500
+  # ---- v0.7.13: dark surfaces beyond explorer/taskbar/start ----
+  # Settings, task manager, quick settings and the desktop context
+  # menu in the dark theme: surface luminance dark and the icon
+  # columns carry light ink (black glyphs must not vanish).
+  $stD = Start-Process (Join-Path $install 'MICPE-Settings.exe') -PassThru
+  $stDw = WaitWindow 'settings window (dark)' 20 { [U32]::FindMainWindow([uint32]$stD.Id) }
+  Assert ($stDw -ne [IntPtr]::Zero) 'v0713: settings opens in dark theme'
+  Start-Sleep -Seconds 1
+  CaptureWindow $stDw 'settings-dark.png'
+  $stDlum = AvgLum (Join-Path $shots 'settings-dark.png') 60 120 300 400
+  Log "v0713 dark settings luminance=$stDlum"
+  Assert ($stDlum -lt 110) 'v0713: dark theme applies to settings'
+  [U32]::PostMessage($stDw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  $tmD = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
+  $tmDw = WaitWindow 'task manager (dark)' 20 { [U32]::FindMainWindow([uint32]$tmD.Id) }
+  Assert ($tmDw -ne [IntPtr]::Zero) 'v0713: task manager opens in dark theme'
+  Start-Sleep -Seconds 1
+  CaptureWindow $tmDw 'taskmgr-dark.png'
+  $tmDlum = AvgLum (Join-Path $shots 'taskmgr-dark.png') 60 80 400 300
+  Log "v0713 dark taskmgr luminance=$tmDlum"
+  Assert ($tmDlum -lt 110) 'v0713: dark theme applies to task manager'
+  [U32]::PostMessage($tmDw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  [U32]::ClickAt($trayRect.Right - [int](47 * $scale), $barCy)
+  $pqD = WaitWindow 'quick settings (dark)' 12 { [U32]::FindByClass('MICPE_Panels') }
+  Assert ($pqD -ne [IntPtr]::Zero) 'v0713: quick settings opens in dark theme'
+  if ($pqD -ne [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 800
+    CaptureWindow $pqD 'quick-dark.png'
+    $pqDlum = AvgLum (Join-Path $shots 'quick-dark.png') 20 20 300 160
+    Log "v0713 dark quick settings luminance=$pqDlum"
+    Assert ($pqDlum -lt 130) 'v0713: dark theme applies to quick settings'
+    [U32]::PostMessage($pqD, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Seconds 1
+  }
+  $defD = [U32]::FindChildByClass($progman, 'SHELLDLL_DefView')
+  if ($defD -ne [IntPtr]::Zero) {
+    $lpD = [IntPtr]((300 -shl 16) -bor 300)
+    [U32]::PostMessage($defD, 0x007B, $defD, $lpD) | Out-Null
+    $menuD = WaitWindow 'desktop menu (dark)' 8 { [U32]::FindByClass('MicpeContextMenu') }
+    Assert ($menuD -ne [IntPtr]::Zero) 'v0713: desktop context menu opens in dark theme'
+    if ($menuD -ne [IntPtr]::Zero) {
+      Start-Sleep -Milliseconds 600
+      CaptureScreen 'desktop-menu-dark.png'
+      $mrD = New-Object U32+RECT
+      [U32]::GetWindowRect($menuD, [ref]$mrD) | Out-Null
+      $menuDlum = AvgLum (Join-Path $shots 'desktop-menu-dark.png') ($mrD.Left + 40) ($mrD.Top + 10) ($mrD.Right - 10) ($mrD.Bottom - 10)
+      Log "v0713 dark desktop menu luminance=$menuDlum"
+      Assert ($menuDlum -lt 110) 'v0713: dark theme applies to context menu'
+      $menuDpx = NonBgPixels (Join-Path $shots 'desktop-menu-dark.png') ($mrD.Left + 10) ($mrD.Top + 10) ($mrD.Left + 28) ($mrD.Bottom - 10)
+      Log "v0713 dark desktop menu icon column non-bg pixels=$menuDpx"
+      Assert ($menuDpx -gt 100) 'v0713: dark menu verb icons render (light ink, not black-on-dark)'
+      [U32]::PostMessage($menuD, 0x0100, [IntPtr]0x1B, [IntPtr]::Zero) | Out-Null
+      Start-Sleep -Milliseconds 500
+    }
+  }
   # v0.7.5: on the dark bar the same white icon keeps its artwork
   # (light pixels inside its rect, no recolor to dark).
   $probeForm2 = New-Object System.Windows.Forms.Form
