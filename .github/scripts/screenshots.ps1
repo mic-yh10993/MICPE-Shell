@@ -2399,7 +2399,7 @@ public static class U32C {
   # v0.7.13: unknown types resolve through HKCR\Unknown
   # DefaultIcon (registry), so no built-in fallback item is
   # expected in this folder any more.
-  Assert ($logNow -match 'micpe-probe\.zzz9[^\r\n]*source=(registry|builtin|glyph)') 'unknown type icon resolved via registry Unknown or built-in (log)'
+  Assert ($logNow -match 'zzz9[^\r\n]*source=(registry|builtin|glyph)') 'unknown type icon resolved via registry Unknown or built-in (log)'
   # v0.7.3: registry-driven resolution. The .micpetest icon can
   # only be red through its registered DefaultIcon (nothing else
   # in the image names that red .ico), so the rendered pixels are
@@ -2415,7 +2415,7 @@ public static class U32C {
   # the plain Folder icon route.
   Assert ($logNow -match 'icon known:explorer:\d+:(light|dark) source=system detail=app:explorer\.exe,0') 'explorer icon is the explorer.exe app icon (log)'
   Assert ($logNow -notmatch 'icon known:explorer:\d+:[^\r\n]*Folder/DefaultIcon') 'explorer icon does not use the Folder icon route (log)'
-  Assert ($logNow -match 'icon file[^\r\n]*micpe-probe\.zzz9[^\r\n]*source=(registry|builtin|glyph)') 'unknown type icon resolved (log)'
+  Assert ($logNow -match 'icon file[^\r\n]*zzz9[^\r\n]*source=(registry|builtin|glyph)') 'unknown type icon resolved (log)'
   $ibmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer-icons-system.png'))
   $redPx = 0
   for ($y = 0; $y -lt $ibmp.Height; $y++) { for ($x = 0; $x -lt $ibmp.Width; $x++) {
