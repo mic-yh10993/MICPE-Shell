@@ -1068,6 +1068,9 @@ struct Theme {
     hover: u32,
     sel: u32,
     accent: u32,
+    // Accent derived for glyphs/foreground text on a themed
+    // surface (lightened on dark); fills keep `accent` itself.
+    accent_glyph: u32,
     fg: u32,
     dim: u32,
     off: u32,
@@ -1078,7 +1081,7 @@ fn theme() -> Theme {
     let p = winrust_common::style::pal();
     let up = |t: f32| mix(p.bg, p.text, t);
     let card = winrust_common::style::card();
-    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
+    Theme { bg: p.bg, side: up(0.03), card, sep: up(0.1), hover: mix(card, p.text, 0.045), sel: up(0.1), accent: p.accent, accent_glyph: winrust_common::style::glyph_accent(), fg: p.text, dim: p.dim, off: up(0.2), square: winrust_common::style::style().square() }
 }
 
 use winrust_common::style::rgb;
@@ -1324,7 +1327,7 @@ unsafe fn paint(hwnd: HWND) {
                 const NAV_ICONS: [&str; 8] = ["display", "sound", "network", "bluetooth", "personalization", "taskbar", "explorer", "about"];
                 let drawn = NAV_ICONS.get(i).is_some_and(|name| winrust_common::shell_icon::draw_named(mem as isize, name, tr.left + p(3), tr.top + p(3), p(20)));
                 if !drawn {
-                    glyph_text(mem, icon, glyph, tr, if sel { t.accent } else { tile }, DT_CENTER);
+                    glyph_text(mem, icon, glyph, tr, if sel { t.accent_glyph } else { winrust_common::style::accent_glyph_color(tile, !winrust_common::style::style().light()) }, DT_CENTER);
                 }
                 text(mem, body, &pg.title, RECT { left: tr.right + p(12), ..r }, if sel { t.fg } else { mix(t.dim, t.fg, 0.55) }, DT_LEFT);
             }
@@ -1392,28 +1395,28 @@ unsafe fn paint(hwnd: HWND) {
                         match if a.page == 4 { pers_meta(row) } else { None } {
                             Some((glyph, desc, iname)) => {
                                 if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
-                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent_glyph, DT_CENTER);
                                 }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, t.fg, DT_LEFT);
                                 text(mem, small, &desc, RECT { top: r.top + p(28), bottom: r.bottom - p(6), ..lr }, t.dim, DT_LEFT);
                             }
-                            None => text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent } else { t.fg }, DT_LEFT),
+                            None => text(mem, body, label, inner, if matches!(op, Op::Hidden) { t.accent_glyph } else { t.fg }, DT_LEFT),
                         }
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
                         let vr = RECT { right: inner.right - if chev { p(22) } else { 0 }, ..inner };
                         let open = a.pick.as_ref().is_some_and(|pk| pk.row == i);
-                        text(mem, body, &value(), vr, if open { t.accent } else { t.dim }, DT_RIGHT);
+                        text(mem, body, &value(), vr, if open { t.accent_glyph } else { t.dim }, DT_RIGHT);
                         if chev {
                             // a list opens (chevron down, up while open); other rows act on a click
                             let g = if !listed(*op) { "\u{E76C}" } else if open { "\u{E70E}" } else { "\u{E70D}" };
-                            glyph_text(mem, icon_s, g, inner, if open { t.accent } else { t.dim }, DT_RIGHT);
+                            glyph_text(mem, icon_s, g, inner, if open { t.accent_glyph } else { t.dim }, DT_RIGHT);
                         }
                     }
                     Row::Adapter(ad, open) => {
                         let lit = ad.up && ad.internet != Some(false);
                         let glyph = if ad.wifi { "\u{E701}" } else { "\u{E839}" };
-                        glyph_text(mem, icon, glyph, RECT { right: inner.left + p(22), ..inner }, if lit { t.accent } else { t.dim }, DT_CENTER);
+                        glyph_text(mem, icon, glyph, RECT { right: inner.left + p(22), ..inner }, if lit { t.accent_glyph } else { t.dim }, DT_CENTER);
                         let tl = inner.left + p(34);
                         let st = ad.status();
                         let sw = text_width(mem, small, &st);
@@ -1441,16 +1444,16 @@ unsafe fn paint(hwnd: HWND) {
                         for k in 0..4 {
                             let h = bh * (k + 1) / 4;
                             let lit = (k as u32) < bars(nw.quality);
-                            let c = if !lit { t.off } else if nw.connected { t.accent } else { t.fg };
+                            let c = if !lit { t.off } else if nw.connected { t.accent_glyph } else { t.fg };
                             let x = bx + k * (bw + gap);
                             shape(mem, RECT { left: x, top: by - h, right: x + bw, bottom: by }, c, rd(2));
                         }
                         let tl = inner.left + p(34);
                         text(mem, body, &nw.ssid, RECT { left: tl, top: r.top + p(7), right: inner.right - p(52), bottom: r.top + p(29) }, t.fg, DT_LEFT);
                         let sub = if busy { t!("Подключение…", "Connecting…", ja: "接続中…", pt: "Conectando…", zh: "正在连接…").into() } else { note.clone() };
-                        text(mem, small, &sub, RECT { left: tl, top: r.top + p(27), right: inner.right - p(52), bottom: r.bottom - p(7) }, if busy || nw.connected { t.accent } else { t.dim }, DT_LEFT);
+                        text(mem, small, &sub, RECT { left: tl, top: r.top + p(27), right: inner.right - p(52), bottom: r.bottom - p(7) }, if busy || nw.connected { t.accent_glyph } else { t.dim }, DT_LEFT);
                         if nw.connected {
-                            glyph_text(mem, icon_s, "\u{E73E}", inner, t.accent, DT_RIGHT);
+                            glyph_text(mem, icon_s, "\u{E73E}", inner, t.accent_glyph, DT_RIGHT);
                         } else if nw.sec.is_none_or(|s| s.needs_key()) && nw.profile.is_none() {
                             glyph_text(mem, icon_s, "\u{E72E}", inner, t.dim, DT_RIGHT);
                         }
@@ -1461,7 +1464,7 @@ unsafe fn paint(hwnd: HWND) {
                         match if a.page == 4 { pers_meta(row) } else { None } {
                             Some((glyph, desc, iname)) => {
                                 if !winrust_common::shell_icon::draw_named(mem as isize, iname, inner.left + p(5), (inner.top + inner.bottom - p(20)) / 2, p(20)) {
-                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent, DT_CENTER);
+                                    glyph_text(mem, icon, glyph, RECT { right: inner.left + p(30), ..inner }, t.accent_glyph, DT_CENTER);
                                 }
                                 let lr = RECT { left: inner.left + p(42), right: inner.right - p(150), ..inner };
                                 text(mem, body, label, RECT { top: r.top + p(6), bottom: r.top + p(28), ..lr }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT);
@@ -1470,7 +1473,7 @@ unsafe fn paint(hwnd: HWND) {
                             None => text(mem, body, label, RECT { right: inner.left + lw, ..inner }, if armed { winrust_common::style::BAD } else { t.fg }, DT_LEFT),
                         }
                         let value = if armed { t!("Нажмите ещё раз", "Click again", ja: "もう一度クリック", pt: "Clique de novo", zh: "再次点击").to_string() } else { value.clone() };
-                        let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent } else { t.dim };
+                        let ink = if armed { winrust_common::style::BAD } else if matches!(cmd, Cmd::Vpn(v) if v.on) || value == t!("Подключено", "Connected", ja: "接続済み", pt: "Conectado", zh: "已连接") { t.accent_glyph } else { t.dim };
                         text(mem, body, &value, RECT { left: inner.left + lw + p(16), right: inner.right - p(22), ..inner }, ink, DT_RIGHT);
                         glyph_text(mem, icon_s, "\u{E76C}", inner, t.dim, DT_RIGHT);
                     }
@@ -1574,9 +1577,9 @@ unsafe fn paint(hwnd: HWND) {
                         shape(mem, ir, ink(t.hover), rd(8) * 2);
                     }
                     let sel = pk.cur == Some(idx);
-                    text(mem, body, &pk.items[idx], RECT { left: ir.left + p(12), right: ir.right - p(36), ..ir }, ink(if sel { t.accent } else { t.fg }), DT_LEFT);
+                    text(mem, body, &pk.items[idx], RECT { left: ir.left + p(12), right: ir.right - p(36), ..ir }, ink(if sel { t.accent_glyph } else { t.fg }), DT_LEFT);
                     if sel {
-                        glyph_text(mem, icon_s, "\u{E73E}", RECT { right: ir.right - p(12), ..ir }, ink(t.accent), DT_RIGHT);
+                        glyph_text(mem, icon_s, "\u{E73E}", RECT { right: ir.right - p(12), ..ir }, ink(t.accent_glyph), DT_RIGHT);
                     }
                 }
                 // a thin scroll thumb when not everything fits

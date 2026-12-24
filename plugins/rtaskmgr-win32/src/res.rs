@@ -119,7 +119,11 @@ impl ResCache {
             if ic != 0 && winrust_common::shell_icon::usable(ic, 20) {
                 ic
             } else {
-                winrust_common::fluent::icon(winrust_common::fluent_index::ICON_APP, true, 20, winrust_common::style::rgb(0x5A, 0x5A, 0x5A))
+                // Theme dim, not a fixed mid-grey: 0x5A on the
+                // dark background read as a near-blank placeholder
+                // (v0.7.13). Built once at startup like the rest
+                // of ResCache, so it follows the starting theme.
+                winrust_common::fluent::icon(winrust_common::fluent_index::ICON_APP, true, 20, winrust_common::style::pal().dim)
             }
         };
         Self { map, tx, generic_icon }

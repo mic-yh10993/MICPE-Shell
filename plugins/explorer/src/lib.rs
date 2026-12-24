@@ -229,6 +229,10 @@ pub struct Theme {
     pub pressed: u32,
     pub sel_bg: u32,
     pub accent: u32,
+    /// Accent derived for glyphs on a themed surface (lightened
+    /// on dark, see style::accent_glyph_color); fills and
+    /// selection bars keep `accent` itself.
+    pub accent_glyph: u32,
     pub glyph: u32,
 }
 
@@ -253,6 +257,7 @@ pub fn load_theme() -> Theme {
         // surface (reference selection), not a neutral active fill.
         sel_bg: if light { mix(winrust_common::style::rgb(255, 255, 255), p.accent, 0.18) } else { mix(mix(p.bg, 0, 0.22), p.accent, 0.38) },
         accent: p.accent,
+        accent_glyph: winrust_common::style::accent_glyph_color(p.accent, !light),
         glyph: p.text,
     }
 }
@@ -1377,6 +1382,13 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             if s.theme.dark {
                                 let brush = CreateSolidBrush(face);
                                 FillRect(hdc, &lrc, brush);
+                                // v0.7.13: fill the icon rect too,
+                                // like the light branch — DefView
+                                // already painted its own icon
+                                // there, and drawing ours over it
+                                // without clearing left a double
+                                // image (ghost) in dark mode.
+                                FillRect(hdc, &irc, brush);
                                 DeleteObject(brush as _);
                                 draw_item_icon(hdc, s, item, &name, &irc);
                                 let mut tr = lrc;

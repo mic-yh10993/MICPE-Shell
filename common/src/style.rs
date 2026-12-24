@@ -89,6 +89,12 @@ fn store(s: Style) {
 /// Reads the file again now (on the "style changed" broadcast).
 pub fn reload() {
     crate::reload_lang(); // the same broadcast also announces a language switch
+    // v0.7.13: the broadcast means the unified theme file may have
+    // just changed (mode/accent/radius); drop the 1 s mic_theme
+    // cache so the mic_theme() read below — and every pal() after
+    // it — sees the new values at once instead of repainting once
+    // in the old theme and catching up a second later.
+    MIC_AT.store(0, Relaxed);
     // WINRUST_STYLE overrides the file for this process only (to look at a style without switching every window)
     let name = std::env::var("WINRUST_STYLE")
         .ok()
@@ -970,6 +976,64 @@ pub fn on_accent() -> u32 {
     }
 }
 
+/// The accent colour for a glyph/foreground drawn *on* a surface
+/// (nav icons, menu check marks, settings glyphs), derived from
+/// `accent` (COLORREF). On a dark surface the user's accent is
+/// lightened until it reads as a foreground: the unified accent
+/// rgb(0, 95, 184) sits at ~2.6:1 on the dark background, while
+/// Win11's dark accent foreground is the light variant
+/// (rgb(76, 194, 255) in the dark palette). The derivation keeps
+/// the hue and saturation and raises HSL lightness to at least
+/// 0.65, so rgb(0, 95, 184) becomes a light blue of the same hue
+/// and an already-light accent is returned (nearly) unchanged.
+/// Light surfaces keep the accent exactly as chosen. This never
+/// changes the accent itself: fills, selection bars and the
+/// stored theme value keep using `pal().accent`.
+pub fn accent_glyph_color(accent: u32, dark: bool) -> u32 {
+    if !dark {
+        return accent;
+    }
+    let (r, g, b) = ((accent & 255) as f32 / 255.0, ((accent >> 8) & 255) as f32 / 255.0, ((accent >> 16) & 255) as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (mx + mn) / 2.0;
+    if l >= 0.65 {
+        return accent;
+    }
+    let d = mx - mn;
+    let s = if d == 0.0 { 0.0 } else { d / (1.0 - (2.0 * l - 1.0).abs()) };
+    let h = if d == 0.0 {
+        0.0
+    } else if mx == r {
+        60.0 * (((g - b) / d) % 6.0)
+    } else if mx == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let l = 0.65f32;
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r1, g1, b1) = match h {
+        h if h < 60.0 => (c, x, 0.0),
+        h if h < 120.0 => (x, c, 0.0),
+        h if h < 180.0 => (0.0, c, x),
+        h if h < 240.0 => (0.0, x, c),
+        h if h < 300.0 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let ch = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    rgb(ch(r1), ch(g1), ch(b1))
+}
+
+/// `accent_glyph_color` for the current palette accent and style:
+/// the colour glyph call sites should tint with instead of
+/// `pal().accent` when the glyph sits on a themed surface.
+pub fn glyph_accent() -> u32 {
+    accent_glyph_color(pal().accent, !style().light())
+}
+
 /// `a` moved toward `b` by `t` (0..1), per channel.
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let ch = |s: u32| {
@@ -1143,6 +1207,21 @@ mod tests {
             mix(rgb(10, 20, 30), rgb(200, 100, 50), 7.0),
             rgb(200, 100, 50)
         ); // t is clamped, no channel carry
+    }
+
+    #[test]
+    fn accent_glyph_color_lightens_only_on_dark() {
+        // Light surfaces keep the user's accent exactly.
+        assert_eq!(accent_glyph_color(rgb(0, 95, 184), false), rgb(0, 95, 184));
+        // Dark: the unified accent lightens to a same-hue light
+        // blue (the Win11 dark accent-foreground family), instead
+        // of sitting at ~2.6:1 on the dark background.
+        assert_eq!(accent_glyph_color(rgb(0, 95, 184), true), rgb(76, 169, 255));
+        // An already-light dark-palette accent is kept as is.
+        assert_eq!(accent_glyph_color(rgb(76, 194, 255), true), rgb(76, 194, 255));
+        // Achromatic accents lighten to a readable grey, not black.
+        assert_eq!(accent_glyph_color(rgb(0, 0, 0), true), rgb(166, 166, 166));
+        assert_eq!(accent_glyph_color(rgb(255, 255, 255), true), rgb(255, 255, 255));
     }
 
     #[test]

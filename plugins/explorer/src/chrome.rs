@@ -726,6 +726,14 @@ fn place_known(glyph: i32) -> Option<&'static str> {
 /// the file mask shape, so it is always tinted accent blue to stay
 /// distinct from `G_FILE` (no arrow overlay).
 pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
+    // The shortcut tint stays accent blue, lightened on dark
+    // surfaces like every other accent glyph (mask and the GDI
+    // fallback shapes alike).
+    let color = if glyph == G_SHORTCUT {
+        winrust_common::style::accent_glyph_color(winrust_common::style::rgb(0, 103, 192), !winrust_common::style::style().light())
+    } else {
+        color
+    };
     if let Some(name) = place_known(glyph) {
         let px = (rc.right - rc.left).min(rc.bottom - rc.top);
         if px > 0 {
@@ -743,10 +751,9 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
     if let Some(id) = glyph_fluent(glyph) {
         let px = (rc.right - rc.left).min(rc.bottom - rc.top);
         if px > 0 {
-            let tint = if glyph == G_SHORTCUT { winrust_common::style::rgb(0, 103, 192) } else { color };
             let x = rc.left + ((rc.right - rc.left) - px) / 2;
             let y = rc.top + ((rc.bottom - rc.top) - px) / 2;
-            if winrust_common::fluent::draw(hdc as isize, id, false, x, y, px, tint) {
+            if winrust_common::fluent::draw(hdc as isize, id, false, x, y, px, color) {
                 return;
             }
         }
@@ -878,7 +885,7 @@ pub fn paint(s: &State, hdc: HDC) {
                 let tab_glyph = if s.nav_sel >= 0 && (s.nav_sel as usize) < s.nav.len() {
                     s.nav[s.nav_sel as usize].icon
                 } else { G_FOLDER };
-                draw_glyph(hdc, tab_glyph, icon_rc, s.theme.accent);
+                draw_glyph(hdc, tab_glyph, icon_rc, s.theme.accent_glyph);
                 let of = SelectObject(hdc, s.font_title);
                 SetTextColor(hdc, cap_text);
                 let tr = rect(s.rc_tab.left + sc(40), s.rc_tab.top, (s.rc_tab_close.left - s.rc_tab.left) - sc(44), sc(TAB_H));
@@ -940,7 +947,7 @@ pub fn paint(s: &State, hdc: HDC) {
             fill_round(hdc, &s.rc_crumb_bar, sc(6), s.theme.field_bg, if s.addr_editing { s.theme.accent } else { s.theme.border });
             if !s.addr_editing {
                 let ir = rect(s.rc_crumb_bar.left + sc(6), s.rc_crumb_bar.top + sc(6), sc(20), sc(20));
-                draw_glyph(hdc, G_FOLDER, ir, s.theme.accent);
+                draw_glyph(hdc, G_FOLDER, ir, s.theme.accent_glyph);
                 let of = SelectObject(hdc, s.font_nav);
                 if s.crumb_overflow > 0 {
                     if s.hover_zone == ZONE_CRUMB_OVERFLOW {
@@ -1046,7 +1053,7 @@ pub fn paint(s: &State, hdc: HDC) {
                     draw_glyph(hdc, if it.expanded { G_CHEVRON_D } else { G_CHEVRON_R }, cr, s.theme.text2);
                 }
                 let ir = rect(row.left + sc(16) + indent, row.top + (rh - sc(20)) / 2, sc(20), sc(20));
-                draw_glyph(hdc, it.icon, ir, if it.enabled { s.theme.accent } else { s.theme.text2 });
+                draw_glyph(hdc, it.icon, ir, if it.enabled { s.theme.accent_glyph } else { s.theme.text2 });
                 SetTextColor(hdc, if it.enabled { s.theme.text } else { s.theme.text2 });
                 let pin_w = if it.pinned { sc(24) } else { 0 };
                 let tr = rect(row.left + sc(44) + indent, row.top, (row.right - row.left) - sc(48) - indent - pin_w, rh);

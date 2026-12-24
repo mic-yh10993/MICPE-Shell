@@ -195,6 +195,19 @@ pub fn cp_icon(cp: u32) -> Option<u16> {
     })
 }
 
+/// One premultiplied 32bpp DIB pixel for `color` (COLORREF
+/// 0x00BBGGRR) at coverage `a`. A BI_RGB 32bpp DIB stores BGRA in
+/// memory, i.e. the little-endian u32 is A<<24 | R<<16 | G<<8 | B —
+/// the red channel sits in the third byte, not the first (v0.7.13:
+/// R and B were swapped here, so every tinted mask drew with its
+/// red/blue channels exchanged). Pure, so the byte order is
+/// unit-tested on any host.
+pub fn premultiplied_pixel(color: u32, a: u32) -> u32 {
+    let a = a.min(255);
+    let (r, g, b) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
+    (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
+}
+
 #[cfg(windows)]
 mod win {
     use super::*;
@@ -263,7 +276,6 @@ mod win {
             if bmp.is_null() || bits.is_null() {
                 return 0;
             }
-            let (r, g, b) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
             let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
             let scale = size as f32 / px as f32;
             for dy in 0..px {
@@ -271,7 +283,7 @@ mod win {
                     let a = sample(&mask, size as i32, (dx as f32 + 0.5) * scale - 0.5, (dy as f32 + 0.5) * scale - 0.5).round().clamp(0.0, 255.0) as u32;
                     // premultiplied BGRA: AlphaBlend with AC_SRC_ALPHA
                     // expects colour channels already scaled by alpha
-                    pixels[(dy * px + dx) as usize] = (a << 24) | ((b * a / 255) << 16) | ((g * a / 255) << 8) | (r * a / 255);
+                    pixels[(dy * px + dx) as usize] = premultiplied_pixel(color, a);
                 }
             }
             bmp as isize
@@ -450,6 +462,25 @@ mod tests {
     fn power_codepoint_maps_to_power_mask() {
         assert_eq!(cp_icon(0xE7E8), Some(crate::fluent_index::ICON_POWER));
         assert_eq!(crate::fluent_index::ICON_POWER, 59);
+    }
+
+    #[test]
+    fn premultiplied_pixel_is_bgra_in_memory() {
+        // COLORREF pure red / pure blue at full coverage: the DIB
+        // u32 is A<<24|R<<16|G<<8|B, so in memory (little-endian)
+        // the bytes read B, G, R, A. The v0.7.12 packing swapped
+        // R and B, turning red glyphs blue and blue glyphs red.
+        let red = premultiplied_pixel(0x0000_00FF, 255);
+        assert_eq!(red, 0xFFFF_0000);
+        assert_eq!(red.to_le_bytes(), [0, 0, 255, 255]);
+        let blue = premultiplied_pixel(0x00FF_0000, 255);
+        assert_eq!(blue, 0xFF00_00FF);
+        assert_eq!(blue.to_le_bytes(), [255, 0, 0, 255]);
+        // Half coverage premultiplies every channel by alpha.
+        let half_red = premultiplied_pixel(0x0000_00FF, 128);
+        assert_eq!(half_red.to_le_bytes(), [0, 0, 128, 128]);
+        // Zero coverage is a fully transparent pixel.
+        assert_eq!(premultiplied_pixel(0x00FF_FFFF, 0), 0);
     }
 
     #[test]

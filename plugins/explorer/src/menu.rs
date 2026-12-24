@@ -30,7 +30,6 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::*;
-use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const MENU_CLASS: &str = "MicpeContextMenu";
@@ -267,49 +266,129 @@ fn artwork_hash(w: i32, h: i32, px: &[u32], bg: u32) -> u64 {
     hash
 }
 
-/// Hashes of the system's generic document / generic app icons,
-/// probed once; a menu bitmap matching either is the placeholder
-/// the shell substitutes when it has no real icon (PE: missing
-/// icon resources), not artwork worth showing.
-fn generic_hashes(bg: u32) -> (Option<u64>, Option<u64>) {
-    static HASHES: std::sync::OnceLock<(Option<u64>, Option<u64>)> = std::sync::OnceLock::new();
-    *HASHES.get_or_init(|| unsafe {
-        let probe = |name: &str| -> Option<u64> {
-            let mut fi: SHFILEINFOW = std::mem::zeroed();
-            let flags = SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES;
-            if SHGetFileInfoW(wide(name).as_ptr(), 0x80, &mut fi, std::mem::size_of::<SHFILEINFOW>() as u32, flags) == 0 || fi.hIcon.is_null() {
+/// COLORREF (0x00BBGGRR) as a 32bpp DIB pixel value
+/// (A<<24 | R<<16 | G<<8 | B), the format `bitmap_pixels` and
+/// `artwork_hash` work in. Comparing a DIB pixel against a raw
+/// COLORREF swaps its red and blue channels.
+fn colorref_to_dib(c: u32) -> u32 {
+    0xFF00_0000 | ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+}
+
+/// Luminance (0..=255) of a DIB-format pixel.
+fn dib_lum(c: u32) -> i32 {
+    let (r, g, b) = (((c >> 16) & 0xFF) as i32, ((c >> 8) & 0xFF) as i32, (c & 0xFF) as i32);
+    (r * 299 + g * 587 + b * 114) / 1000
+}
+
+/// True when the menu background (COLORREF) is a dark surface.
+/// Same 150 threshold the tray contrast check uses for its bar.
+fn bg_is_dark(bg: u32) -> bool {
+    dib_lum(colorref_to_dib(bg)) <= 150
+}
+
+/// v0.7.13 shade-direction check: artwork whose body is achromatic
+/// near-black vanishes on a dark menu, and near-white artwork
+/// vanishes on a light one — the contrast count alone passes both
+/// (black on dark still "differs" from the background value), so
+/// they drew as invisible system icons instead of reaching the
+/// Fluent glyph. Same achromatic-share idea as the tray contrast
+/// recolor (low-saturation pixels, near-black / near-white
+/// shares), tightened for a verdict that discards the whole
+/// bitmap: the achromatic pixels must also dominate the visible
+/// artwork, so a colourful icon with a dark outline keeps its
+/// system artwork. The near share is 60% rather than the tray's
+/// 80% because 16px menu bitmaps carry a larger anti-aliased
+/// fringe in the achromatic count.
+fn wrong_shade(px: &[u32], alpha_any: bool, key: u32, dark_bg: bool) -> bool {
+    let (mut visible, mut achromatic, mut near_black, mut near_white) = (0usize, 0usize, 0usize, 0usize);
+    for c in px {
+        // Body pixels only: solid alpha, or (opaque bitmaps)
+        // clearly not the key colour. Anti-aliased fringe pixels
+        // must not decide the verdict either way.
+        let body = if alpha_any { (c >> 24) >= 200 } else { channel_diff(*c, key) > 28 };
+        if !body {
+            continue;
+        }
+        visible += 1;
+        let (r, g, b) = (((c >> 16) & 0xFF) as i32, ((c >> 8) & 0xFF) as i32, (c & 0xFF) as i32);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        if mx - mn <= 24 {
+            achromatic += 1;
+            if mx <= 24 {
+                near_black += 1;
+            }
+            if mn >= 232 {
+                near_white += 1;
+            }
+        }
+    }
+    if visible == 0 {
+        return true; // nothing solid to show: Fluent glyph instead
+    }
+    let near = if dark_bg { near_black } else { near_white };
+    achromatic * 100 >= visible * 60 && near * 100 >= achromatic * 60
+}
+
+/// Hashes of the system's generic document / generic app icons; a
+/// menu bitmap matching either is the placeholder the shell
+/// substitutes when it has no real icon (PE: missing icon
+/// resources), not artwork worth showing. v0.7.13: read directly
+/// from shell32's resources (index 0 = generic document, 2 =
+/// generic app, the same direct read `shell_icon` uses for its
+/// generic signatures) instead of probing SHGetFileInfo, which
+/// can block on the shell icon services in a slim PE. The hash
+/// depends on the background the artwork is composited over, so
+/// light and dark menus cache separate hashes over canonical
+/// shade backgrounds — a theme switch must not reuse the other
+/// shade's verdicts.
+fn generic_hashes(dark_bg: bool) -> (Option<u64>, Option<u64>) {
+    static HASHES: std::sync::OnceLock<[(Option<u64>, Option<u64>); 2]> = std::sync::OnceLock::new();
+    let all = HASHES.get_or_init(|| {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let shell32 = format!(r"{root}\System32\shell32.dll");
+        let probe = |index: i32, bg: u32| -> Option<u64> {
+            // Process-cached by shell_icon: never destroy it.
+            let icon = unsafe { winrust_common::shell_icon::direct_resource(&shell32, index, 32) };
+            if icon == 0 {
                 return None;
             }
-            let dc = CreateCompatibleDC(null_mut());
-            let mut bmi: BITMAPINFO = std::mem::zeroed();
-            bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
-            bmi.bmiHeader.biWidth = 32;
-            bmi.bmiHeader.biHeight = -32;
-            bmi.bmiHeader.biPlanes = 1;
-            bmi.bmiHeader.biBitCount = 32;
-            bmi.bmiHeader.biCompression = BI_RGB;
-            let mut bits: *mut std::ffi::c_void = null_mut();
-            let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bmp.is_null() || bits.is_null() {
-                DestroyIcon(fi.hIcon);
+            unsafe {
+                let dc = CreateCompatibleDC(null_mut());
+                if dc.is_null() {
+                    return None;
+                }
+                let mut bmi: BITMAPINFO = std::mem::zeroed();
+                bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                bmi.bmiHeader.biWidth = 32;
+                bmi.bmiHeader.biHeight = -32;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                let mut bits: *mut std::ffi::c_void = null_mut();
+                let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if bmp.is_null() || bits.is_null() {
+                    if !bmp.is_null() {
+                        DeleteObject(bmp);
+                    }
+                    DeleteDC(dc);
+                    return None;
+                }
+                let ob = SelectObject(dc, bmp);
+                let px = std::slice::from_raw_parts_mut(bits as *mut u32, 32 * 32);
+                px.fill(bg);
+                DrawIconEx(dc, 0, 0, icon as HICON, 32, 32, 0, null_mut(), DI_NORMAL);
+                let hash = artwork_hash(32, 32, px, bg);
+                SelectObject(dc, ob);
+                DeleteObject(bmp);
                 DeleteDC(dc);
-                return None;
+                Some(hash)
             }
-            let ob = SelectObject(dc, bmp);
-            let px = std::slice::from_raw_parts_mut(bits as *mut u32, 32 * 32);
-            for p in px.iter_mut() {
-                *p = bg | 0xFF00_0000;
-            }
-            DrawIconEx(dc, 0, 0, fi.hIcon, 32, 32, 0, null_mut(), DI_NORMAL);
-            let hash = artwork_hash(32, 32, px, bg);
-            SelectObject(dc, ob);
-            DeleteObject(bmp);
-            DeleteDC(dc);
-            DestroyIcon(fi.hIcon);
-            Some(hash)
         };
-        (probe("micpe-probe.zzz9"), probe("micpe-probe.exe"))
-    })
+        // [light, dark] over the canonical menu shades the
+        // candidate hash in validate_bitmap also uses.
+        [(probe(0, 0xFFF9_F9F9), probe(2, 0xFFF9_F9F9)), (probe(0, 0xFF20_2020), probe(2, 0xFF20_2020))]
+    });
+    all[dark_bg as usize]
 }
 
 fn validate_bitmap(bmp: HBITMAP, bg: u32) -> BitmapState {
@@ -327,6 +406,11 @@ fn validate_bitmap(bmp: HBITMAP, bg: u32) -> BitmapState {
     let total = (w * h) as usize;
     let alpha_any = px.iter().any(|c| (c >> 24) >= 16);
     let need = (total / 25).max(8);
+    let dark_bg = bg_is_dark(bg);
+    // Canonical shade background, matching generic_hashes, so the
+    // candidate and generic hashes composite over the same value
+    // whichever exact theme colour the menu uses.
+    let shade_bg = if dark_bg { 0xFF20_2020 } else { 0xFFF9_F9F9 };
     let count_contrast = |reference: u32, need_alpha: bool| -> (usize, usize) {
         let mut contrast = 0usize;
         let mut seen: Vec<u32> = Vec::new();
@@ -345,11 +429,16 @@ fn validate_bitmap(bmp: HBITMAP, bg: u32) -> BitmapState {
         (contrast, seen.len())
     };
     let (state, hash) = if alpha_any {
-        let (contrast, distinct) = count_contrast(bg, true);
+        let (contrast, distinct) = count_contrast(colorref_to_dib(bg), true);
         if contrast < need || distinct < 3 {
             return BitmapState::Fallback;
         }
-        (BitmapState::SystemAlpha, artwork_hash(w, h, &px, bg))
+        // Near-black body on a dark menu (or near-white on light)
+        // is invisible artwork: Fluent glyph instead (v0.7.13).
+        if wrong_shade(&px, true, 0, dark_bg) {
+            return BitmapState::Fallback;
+        }
+        (BitmapState::SystemAlpha, artwork_hash(w, h, &px, shade_bg))
     } else {
         // No alpha channel: the corner pixel is the background the
         // artwork was drawn on; require real content against it.
@@ -358,15 +447,70 @@ fn validate_bitmap(bmp: HBITMAP, bg: u32) -> BitmapState {
         if contrast < need || distinct < 3 {
             return BitmapState::Fallback;
         }
+        // The key colour must share the menu's shade: artwork
+        // drawn on white keyed over a dark menu leaves a light
+        // anti-aliased halo (and vice versa), so it falls back
+        // to the Fluent glyph (v0.7.13).
+        if (dib_lum(key) > 150) == dark_bg {
+            return BitmapState::Fallback;
+        }
+        if wrong_shade(&px, false, key, dark_bg) {
+            return BitmapState::Fallback;
+        }
         (BitmapState::SystemOpaque(key), artwork_hash(w, h, &px, key))
     };
-    let (doc, app) = generic_hashes(bg);
+    let (doc, app) = generic_hashes(dark_bg);
     for g in [doc, app].into_iter().flatten() {
         if (hash ^ g).count_ones() <= 5 {
             return BitmapState::Fallback;
         }
     }
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dib(r: u32, g: u32, b: u32, a: u32) -> u32 {
+        (a << 24) | (r << 16) | (g << 8) | b
+    }
+
+    #[test]
+    fn shade_direction_verdicts() {
+        // Solid black glyph on transparency: invisible on dark,
+        // fine on light; solid white is the mirror image.
+        let black = vec![dib(0, 0, 0, 255); 64];
+        assert!(wrong_shade(&black, true, 0, true));
+        assert!(!wrong_shade(&black, true, 0, false));
+        let white = vec![dib(255, 255, 255, 255); 64];
+        assert!(wrong_shade(&white, true, 0, false));
+        assert!(!wrong_shade(&white, true, 0, true));
+        // Colourful artwork with a dark outline keeps its system
+        // bitmap on a dark menu (achromatic pixels do not
+        // dominate the visible artwork).
+        let mut folder = vec![dib(255, 200, 40, 255); 48];
+        folder.extend(vec![dib(10, 10, 10, 255); 16]);
+        assert!(!wrong_shade(&folder, true, 0, true));
+        // Mid-grey reads on both shades.
+        let grey = vec![dib(128, 128, 128, 255); 64];
+        assert!(!wrong_shade(&grey, true, 0, true));
+        assert!(!wrong_shade(&grey, true, 0, false));
+        // Opaque artwork: key-coloured pixels are not body.
+        let mut opaque = vec![dib(255, 255, 255, 0); 32];
+        opaque.extend(vec![dib(0, 0, 0, 0); 32]);
+        assert!(wrong_shade(&opaque, false, 0x00FF_FFFF, true));
+        assert!(!wrong_shade(&opaque, false, 0x00FF_FFFF, false));
+    }
+
+    #[test]
+    fn bg_shade_and_colorref_conversion() {
+        assert!(bg_is_dark(winrust_common::style::rgb(32, 32, 32)));
+        assert!(!bg_is_dark(winrust_common::style::rgb(249, 249, 249)));
+        // COLORREF red becomes the DIB pixel with red in <<16.
+        assert_eq!(colorref_to_dib(0x0000_00FF), 0xFFFF_0000);
+        assert_eq!(colorref_to_dib(0x00FF_0000), 0xFF00_00FF);
+    }
 }
 
 fn icon_source_name(it: &Item) -> &'static str {
@@ -699,7 +843,7 @@ fn paint(hwnd: HWND, s: &MenuState) {
                 SelectObject(mdc, obm);
                 DeleteDC(mdc);
             } else if it.checked {
-                chrome::draw_glyph(mem, chrome::G_CHECK, icon_rc, t.accent);
+                chrome::draw_glyph(mem, chrome::G_CHECK, icon_rc, t.accent_glyph);
             } else {
                 chrome::draw_glyph(mem, it.glyph, icon_rc, fg);
             }

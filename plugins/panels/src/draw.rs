@@ -92,8 +92,9 @@ pub unsafe fn track(dc: HDC, rc: RECT, frac: f32, enabled: bool, sc: &dyn Fn(i32
 }
 
 /// The Wi-Fi symbol drawn with anti-aliased arcs: `lit` of the 3 arcs in `on`, the rest in `off`, centered on (cx, cy),
-/// `s` px tall. `mark`: 0 none, 1 a cross (not connected).
-pub unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, off: u32, mark: u8) {
+/// `s` px tall. `mark`: 0 none, 1 a cross (not connected) on a disc of `base`, the tile colour
+/// under the glyph (v0.7.13: the panel background there read as a hole punched in the tile).
+pub unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, off: u32, mark: u8, base: u32) {
     let mut g: *mut GpGraphics = null_mut();
     if GdipCreateFromHDC(dc, &mut g) != 0 || g.is_null() {
         // v0.7.8: no GDI+ in this image (or it failed to start) must
@@ -164,7 +165,7 @@ pub unsafe fn wifi_glyph(dc: HDC, cx: i32, cy: i32, s: i32, lit: i32, on: u32, o
     if mark == 1 {
         let (mx, my, mr) = (bx + sf * 0.42, by - sf * 0.08, sf * 0.26);
         let mut bg: *mut GpSolidFill = null_mut();
-        GdipCreateSolidFill(argb(pal().bg), &mut bg);
+        GdipCreateSolidFill(argb(base), &mut bg);
         GdipFillEllipse(g, bg as *mut GpBrush, mx - mr, my - mr, 2.0 * mr, 2.0 * mr);
         GdipDeleteBrush(bg as *mut GpBrush);
         let p = pen(on, (w * 0.8).max(1.4));

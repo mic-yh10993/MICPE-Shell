@@ -98,6 +98,18 @@ unsafe fn draw_panel_icon(dc: HDC, key: &str, name: &'static str, cp: u32, r: RE
     winrust_common::shell_icon::draw_fluent_fallback(dc as isize, cp, x, y, px, ink);
 }
 
+/// Draws the built-in Fluent mask for `cp` tinted with `ink`
+/// (self-drawn shape stand-in when the mask cannot draw), never
+/// the system icon. For surfaces whose ink carries the state —
+/// the Bluetooth tile (white on the accent fill, text colour
+/// off it) and the muted/disabled sound row (red/grey ink) — a
+/// system icon would ignore the ink and read as the wrong state
+/// or vanish against the tile (v0.7.13).
+unsafe fn draw_fluent_icon(dc: HDC, cp: u32, r: RECT, px: i32, ink: u32) {
+    let (x, y) = ((r.left + r.right - px) / 2, (r.top + r.bottom - px) / 2);
+    winrust_common::shell_icon::draw_fluent_fallback(dc as isize, cp, x, y, px, ink);
+}
+
 pub const QUICK_W: i32 = 360;
 const Q_PAD: i32 = 12;
 const Q_TILE_W: i32 = 108;
@@ -187,13 +199,15 @@ unsafe fn paint_quick(dc: HDC, st: &State, f: &Fonts) {
                 Some(true) => (1, 1),
                 _ => (0, 1),
             };
-            wifi_glyph(dc, (icon_r.left + icon_r.right) / 2, (icon_r.top + icon_r.bottom) / 2 - sc(1), sc(16), lit, ink, mix(ink, base, 0.55), mark);
+            wifi_glyph(dc, (icon_r.left + icon_r.right) / 2, (icon_r.top + icon_r.bottom) / 2 - sc(1), sc(16), lit, ink, mix(ink, base, 0.55), mark, base);
         } else if i == 1 {
-            // v0.7.8: direct-read icon (async) with the built-in
-            // Fluent mask tinted by the tile ink as the fallback;
-            // the private-use glyph font is not consulted (its file
-            // can be present yet unusable in the PE).
-            draw_panel_icon(dc, "tile:bluetooth", "bluetooth", 0xE702, icon_r, sc(24), ink);
+            // v0.7.13: always the built-in Fluent mask tinted by
+            // the tile ink — the system Bluetooth artwork is a
+            // fixed blue that vanishes on the accent tile fill
+            // and ignores the on/off ink. The private-use glyph
+            // font is not consulted either (its file can be
+            // present yet unusable in the PE).
+            draw_fluent_icon(dc, 0xE702, icon_r, sc(24), ink);
         } else {
             person_glyph(dc, icon_r, ink, &sc);
         }
@@ -219,7 +233,15 @@ unsafe fn paint_quick(dc: HDC, st: &State, f: &Fonts) {
         fill(dc, r(&sc, Q_PAD, y + 4, Q_PAD + 40, y + 40), pal().hover, sc(8));
     }
     let vol_ink = if vol.is_none() { mix(pal().dim, pal().bg, 0.4) } else if muted { BAD } else { mix(pal().dim, pal().text, 0.5) };
-    draw_panel_icon(dc, "row:sound", "sound", if muted || vol_pct == 0 { 0xE74F } else { 0xE767 }, r(&sc, Q_PAD, y, Q_PAD + 40, y + 44), sc(20), vol_ink);
+    if muted || vol.is_none() {
+        // v0.7.13: muted/disabled state lives in the ink (red /
+        // grey) and the mute glyph; the system sound icon would
+        // draw its normal artwork and hide the state, so force
+        // the Fluent fallback here.
+        draw_fluent_icon(dc, 0xE74F, r(&sc, Q_PAD, y, Q_PAD + 40, y + 44), sc(20), vol_ink);
+    } else {
+        draw_panel_icon(dc, "row:sound", "sound", if vol_pct == 0 { 0xE74F } else { 0xE767 }, r(&sc, Q_PAD, y, Q_PAD + 40, y + 44), sc(20), vol_ink);
+    }
     if let Some(&(sr, _)) = rs.iter().find(|(_, a)| *a == Act::VolSlide) {
         track(dc, sr, if muted { 0.0 } else { vol_pct.max(0) as f32 / 100.0 }, vol.is_some(), &sc);
     }
