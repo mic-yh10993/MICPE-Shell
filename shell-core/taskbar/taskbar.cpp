@@ -1112,9 +1112,10 @@ bool MicpeIconIsGeneric(HICON icon)
     if (!genericReady) {
         genericReady = true;
         // v0.7.8: read the generic artwork directly from shell32
-        // resources (0 = generic document, 2 = generic app); the
-        // SHGetFileInfo probes remain only for whichever signature
-        // the direct read could not provide.
+        // resources (0 = generic document, 2 = generic app).
+        // v0.7.13: the SHGetFileInfo probe fallback is retired -
+        // a signature the direct read cannot provide simply does
+        // not exist, and no icon is judged generic against it.
         TCHAR shell32Path[MAX_PATH] = {0};
         ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\shell32.dll"), shell32Path, MAX_PATH);
         HICON docIcon = MicpeDirectResourceIcon(shell32Path, 0, 32);
@@ -1126,23 +1127,6 @@ bool MicpeIconIsGeneric(HICON icon)
         if (appIcon) {
             appReady = MicpeIconPixelSignature16(appIcon, genericApp);
             DestroyIcon(appIcon);
-        }
-        SHFILEINFO sfi;
-        if (!docReady) {
-            memset(&sfi, 0, sizeof(sfi));
-            if (SHGetFileInfo(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                              sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-                docReady = MicpeIconPixelSignature16(sfi.hIcon, genericDoc);
-                DestroyIcon(sfi.hIcon);
-            }
-        }
-        if (!appReady) {
-            memset(&sfi, 0, sizeof(sfi));
-            if (SHGetFileInfo(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL, &sfi,
-                              sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon) {
-                appReady = MicpeIconPixelSignature16(sfi.hIcon, genericApp);
-                DestroyIcon(sfi.hIcon);
-            }
         }
     }
     DWORD sig[256];
@@ -1240,22 +1224,24 @@ static HICON MicpeResolveTaskIconForWindow(HWND hwnd, HICON existing, bool exist
 static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
 {
     owned = false;
-    // v0.7.4: pinned Settings / File Explorer icons come from the
-    // shared system-known icon (their own exe icons are generic),
-    // validated through MicpeMakeTaskIcon like every other task
-    // icon. Only a validated copy (owned) is used; otherwise the
-    // ExtractIconEx chain below still runs. Running task buttons
-    // keep their WM_GETICON path and are not affected.
+    // v0.7.13: pinned Settings takes the built-in Fluent gear
+    // directly (the same gear as the start menu and the running
+    // window); pinned File Explorer comes from the shared
+    // system-known icon (its own exe icon is generic), validated
+    // through MicpeMakeTaskIcon like every other task icon.
+    // Running task buttons keep their WM_GETICON path.
     if (!exePath.empty() && !MicpeIconForceFallback()) {
         size_t slash = exePath.rfind(TEXT('\\'));
         size_t fslash = exePath.rfind(TEXT('/'));
         if (fslash != String::npos && (slash == String::npos || fslash > slash))
             slash = fslash;
         String fileName = slash == String::npos ? exePath : exePath.substr(slash + 1);
-        LPCTSTR knownName = NULL;
         if (_tcsicmp(fileName.c_str(), MICPE_EXE_SETTINGS) == 0) {
-            knownName = TEXT("settings");
-        } else if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
+            owned = false;
+            return MicpeFallbackSettingsIcon();
+        }
+        LPCTSTR knownName = NULL;
+        if (_tcsicmp(fileName.c_str(), TEXT("MICPE-Explorer.exe")) == 0 ||
                    MicpeLowerPath(exePath) == MicpeLowerPath(MicpeSelfExePath())) {
             knownName = TEXT("explorer");
         } else {
@@ -1277,13 +1263,6 @@ static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
                 // keep going so the exe's own icon chain gets its
                 // chance before the built-in is used.
             }
-            // v0.7.6: Settings with an empty system chain (PE
-            // without SystemSettings.exe) takes the built-in
-            // Fluent gear, never the generic exe icon chain.
-            if (_tcscmp(knownName, TEXT("settings")) == 0) {
-                owned = false;
-                return MicpeFallbackSettingsIcon();
-            }
         }
     }
     if (MicpeIconForceFallback() && !exePath.empty()) {
@@ -1296,8 +1275,8 @@ static HICON MicpeLoadExeIcon24(const String &exePath, bool &owned)
     }
     if (!exePath.empty()) {
         // v0.7.8: the exe's own icon through the process-cached
-        // direct resource read (MicpeAppIcon: direct read first,
-        // PrivateExtractIcons fallback, each exe resolved once).
+        // direct resource read (MicpeAppIcon, each exe resolved
+        // once; v0.7.13 retired the PrivateExtractIcons fallback).
         // SHGetFileInfo no longer runs on this path: for an exe it
         // can only repeat the exe resource or hand back the
         // generic placeholder, and it blocked the UI thread in PE
