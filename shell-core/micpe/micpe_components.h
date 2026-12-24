@@ -74,28 +74,30 @@ void MicpeSeedBuiltinIconsFast();
 // v0.7.9 probe seed stage: the full probe-driven icon seeds
 // (usable system icons kept, stale built-in overrides removed,
 // built-in DefaultIcons fill missing/broken registrations, and
-// the Recycle Bin desktop icon hidden). Runs on a worker thread
+// the Recycle Bin desktop icon hidden; v0.7.13 verdicts are
+// pure registry + direct resource read, no shell probe). Runs
+// on a worker thread
 // after the first frame; the caller refreshes the views and
 // marks seed-done when it returns.
 void MicpeSeedBuiltinIconsProbe();
 
-// Shared system-known icon for the two MICPE surfaces whose own
-// executables carry no meaningful system identity: name is
-// TEXT("explorer") or TEXT("settings"). v0.7.8 resolution order:
-// direct imageres resource reads first (settings gear
-// imageres.dll,-67..-69; explorer imageres.dll,-109/-15), then the
-// registry DefaultIcon routes, then the genuine app exe icon
-// (explorer.exe / SystemSettings.exe, size-guarded against our own
-// shims), then the shell namespace icon and the stock gear
-// (settings). Registry values pointing at the core exe itself
-// (our seeded built-in overrides) are skipped, and every
+// Shared known icon for the MICPE surfaces whose own executables
+// carry no meaningful system identity: name is TEXT("explorer"),
+// TEXT("settings") or TEXT("thispc"). Explorer takes the genuine
+// explorer.exe app icon (size-guarded against our own shims),
+// then the direct imageres table (-109/-15); thispc takes the
+// direct imageres -109 artwork (then -15); settings takes the
+// built-in Fluent gear (IDI_MICPE_SETTINGS) directly - v0.7.13
+// retired the stock SHGetStockIconInfo gear and the imageres
+// -67..-69 table, so the gear is the same built-in artwork on
+// the start menu, the taskbar and the running window. Every
 // candidate must draw real pixels. Results are process-cached:
 // each (name, size) resolves once and logs once
-// ("icon known:<name>:<size> source=registry|system|none
+// ("icon known:<name>:<size> source=system|builtin|none
 // detail=..." to %TEMP%\micpe-open.log); later calls return a
 // copy of the cached icon. Returns an owned HICON at `size` px
-// (caller DestroyIcon) or NULL when no usable system icon exists,
-// in which case the caller applies its own built-in fallback.
+// (caller DestroyIcon) or NULL when no usable icon exists, in
+// which case the caller applies its own built-in fallback.
 HICON MicpeSystemKnownIcon(LPCTSTR name, int size);
 
 // v0.7.8: an icon read directly out of `path`'s PE resources at
@@ -109,10 +111,19 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size);
 // HICON (caller DestroyIcon) or NULL.
 HICON MicpeDirectResourceIcon(LPCTSTR path, int index, int size);
 
-// v0.7.8: an executable's own icon at `size` px, direct resource
-// read first (PrivateExtractIcons as fallback), process-cached by
-// path + size. Returns an owned HICON (caller DestroyIcon) or
-// NULL when the exe carries no usable icon of its own.
+// v0.7.13: an icon parsed directly out of a .ico file at `size`
+// px (ICONDIR/ICONDIRENTRY selection + CreateIconFromResourceEx
+// on the chosen entry's bytes), replacing PrivateExtractIcons
+// for .ico targets. Pixel-checked and process-cached (negative
+// results included). Returns an owned HICON (caller
+// DestroyIcon) or NULL.
+HICON MicpeIcoFileIcon(LPCTSTR path, int size);
+
+// v0.7.8: an executable's own icon at `size` px by direct
+// resource read (.ico targets via MicpeIcoFileIcon),
+// process-cached by path + size. Returns an owned HICON (caller
+// DestroyIcon) or NULL when the exe carries no usable icon of
+// its own.
 HICON MicpeAppIcon(LPCTSTR exePath, int size);
 
 // v0.7.8: a window's identity icon at `size` px for task buttons:

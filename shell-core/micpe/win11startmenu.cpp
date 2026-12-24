@@ -25,9 +25,10 @@
 // spirit of seeyebe's snub/rq/fq, MIT — algorithm reimplemented
 // here, no code copied; see the file-search section below) streams
 // file hits in underneath. Icons are direct-read (the target's own
-// icon resource via PrivateExtractIcons, cached; settings entries
-// take the built-in Fluent gear), never the SHGetFileInfo chain
-// that returned generic placeholders in PE.
+// icon resource via MicpeDirectResourceIcon, .ico targets via
+// the MicpeIcoFileIcon self-parse, cached; settings entries take
+// the built-in Fluent gear), never the SHGetFileInfo chain that
+// returned generic placeholders in PE.
 //
 // Layout constants below are 96-dpi logical pixels; every coordinate is
 // scaled through DPI_SX/DPI_SY at use time. CI screenshot checks key off
@@ -201,11 +202,14 @@ SmTheme LoadTheme()
     t.pressed = MicpeBlendColor(t.bg, t.accent, 24);
     t.textDim = MicpeBlendColor(barText, t.bg, 45);
     t.searchBg = MicpeBlendColor(t.bg, barText, t.dark ? 10 : 4);
-    // Foreground for accent-filled surfaces: whichever of the theme
-    // text/background pair contrasts the accent luminance.
+    // Foreground for accent-filled surfaces (the avatar disc):
+    // black or white, whichever contrasts the accent luminance.
+    // v0.7.13: the old barText choice put near-white text on a
+    // light accent in the dark theme (barText is near-white
+    // there), so the pick is now purely accent-driven.
     int lum = (GetRValue(t.accent) * 299 + GetGValue(t.accent) * 587 +
                GetBValue(t.accent) * 114) / 1000;
-    t.onAccent = lum > 150 ? barText : RGB(255, 255, 255);
+    t.onAccent = lum > 150 ? RGB(0, 0, 0) : RGB(255, 255, 255);
     return t;
 }
 
@@ -381,9 +385,15 @@ void DrawEntryIcon(HDC dc, int x, int y, HICON icon, int size)
 
 // An icon counts as usable only when it carries visible pixels; the PE
 // system icon chain can hand back fully transparent or blank-white
-// icons, which must not reach the screen.
+// icons, which must not reach the screen. v0.7.13: visibility is
+// judged against the menu shade - on the dark menu near-black
+// artwork is the invisible kind and near-white counts as ink, on
+// the light menu the reverse (the old check was written for the
+// light menu only, so black glyphs passed on the dark menu and
+// white glyphs were rejected there).
 bool IconHasVisiblePixels(HICON icon)
 {
+    bool darkMenu = THEME_DARK() != FALSE;
     if (!icon)
         return false;
     ICONINFO ii = {0};
@@ -404,21 +414,27 @@ bool IconHasVisiblePixels(HICON icon)
             std::vector<DWORD> pixels((size_t)bm.bmWidth * bm.bmHeight);
             if (GetDIBits(dc, ii.hbmColor, 0, bm.bmHeight, &pixels[0], &bi, DIB_RGB_COLORS)) {
                 bool anyAlpha = false;
-                bool anyNonWhite = false;
+                bool anyContrast = false;
                 int ink = 0;
                 for (size_t i = 0; i < pixels.size(); ++i) {
                     DWORD px = pixels[i];
+                    BYTE r = (BYTE)(px >> 16), g = (BYTE)(px >> 8), b = (BYTE)px;
                     if ((px >> 24) >= 16) {
                         anyAlpha = true;
-                        // v0.7.6: count real ink (non-near-white
-                        // alpha pixels); one stray alpha pixel in
-                        // an otherwise blank PE icon must not pass.
-                        BYTE r = (BYTE)(px >> 16), g = (BYTE)(px >> 8), b = (BYTE)px;
-                        if (r < 242 || g < 242 || b < 242)
+                        // v0.7.6: count real ink; one stray alpha
+                        // pixel in an otherwise blank PE icon must
+                        // not pass. Ink is shade-relative: not
+                        // near-white on the light menu, not
+                        // near-black on the dark menu.
+                        bool isInk = darkMenu
+                            ? (r > 32 || g > 32 || b > 32)
+                            : (r < 242 || g < 242 || b < 242);
+                        if (isInk)
                             ++ink;
                     }
-                    if ((px & 0x00FFFFFF) != 0x00FFFFFF)
-                        anyNonWhite = true;
+                    if (darkMenu ? ((px & 0x00FFFFFF) != 0x00000000)
+                                 : ((px & 0x00FFFFFF) != 0x00FFFFFF))
+                        anyContrast = true;
                 }
                 int inkNeed = (int)pixels.size() / 50;
                 if (inkNeed < 6) inkNeed = 6;
@@ -426,9 +442,10 @@ bool IconHasVisiblePixels(HICON icon)
                     anyAlpha = false;
                 // 32bpp icons: need alpha pixels. Icons without an
                 // alpha channel report alpha 0 everywhere; then the
-                // colour content decides (blank white is rejected).
-                visible = anyAlpha || anyNonWhite;
-                if (!anyAlpha && anyNonWhite) {
+                // colour content decides (blank white on the light
+                // menu / blank black on the dark menu is rejected).
+                visible = anyAlpha || anyContrast;
+                if (!anyAlpha && anyContrast) {
                     // No alpha channel: require mask coverage too.
                     visible = false;
                     BITMAP mbm = {0};
@@ -462,16 +479,18 @@ HICON BuiltinAppIcon(int size)
 }
 
 // v0.7.8 icon chain (direct read + cache): an entry's icon comes
-// from the target's own icon resource (PrivateExtractIcons on the
-// .lnk icon location, else on the resolved target), pixel-checked
-// so a blank PE extraction never reaches the screen; results are
-// cached per (path, index, size) for the process lifetime. The
+// from the target's own icon resource (MicpeDirectResourceIcon on
+// the .lnk icon location, else on the resolved target; .ico
+// targets through the MicpeIcoFileIcon self-parse), pixel-checked
+// against the menu shade so a blank or shade-invisible extraction
+// never reaches the screen; results are cached per
+// (path, index, size, shade) for the process lifetime. The
 // SHGetFileInfo chain is gone from this surface: in PE it handed
 // back generic placeholders (the v0.7.7 field report: the old
 // standalone search showed generic icons everywhere). Settings
 // entries take the built-in Fluent gear; the File Explorer entry
 // keeps the shared system-known icon (MicpeSystemKnownIcon, itself
-// a registry/imageres direct read) ahead of the built-in folder.
+// a direct read) ahead of the built-in folder.
 // Anything unresolvable falls back to the built-in icon for the
 // entry type. MICPE_ICON_FORCE_FALLBACK=1 still forces the
 // built-in route everywhere (CI evidence switch).
@@ -504,7 +523,12 @@ HICON DirectReadIcon(LPCTSTR path, int index, int size)
     if (!path || !*path || size <= 0)
         return NULL;
     TCHAR keyBuf[MAX_PATH + 32];
-    _sntprintf(keyBuf, COUNTOF(keyBuf), TEXT("%s|%d|%d"), path, index, size);
+    // The visible-pixels verdict is shade-relative (v0.7.13), so
+    // the cache key carries the menu shade: an icon rejected as
+    // near-white on the light menu must be re-judged, not served
+    // the cached rejection, after a switch to the dark menu.
+    _sntprintf(keyBuf, COUNTOF(keyBuf), TEXT("%s|%d|%d|%d"), path, index, size,
+               THEME_DARK() != FALSE ? 1 : 0);
     String key(keyBuf);
     std::map<String, HICON> &cache = DirectIconCache();
     std::map<String, HICON>::iterator it = cache.find(key);
@@ -513,10 +537,15 @@ HICON DirectReadIcon(LPCTSTR path, int index, int size)
             return NULL;
         return (HICON)CopyImage(it->second, IMAGE_ICON, size, size, 0);
     }
-    HICON icon = NULL;
-    UINT id = 0;
-    UINT got = PrivateExtractIcons(path, index, size, size, &icon, &id, 1, 0);
-    if (got == 0 || !icon || !IconHasVisiblePixels(icon)) {
+    // v0.7.13: direct resource read (its own cache + pixel check
+    // inside MicpeDirectResourceIcon), .ico targets through the
+    // self-parse; PrivateExtractIcons is retired. The shade
+    // check below is this surface's own verdict on top.
+    size_t pathLen = _tcslen(path);
+    bool isIco = pathLen > 4 && _tcsicmp(path + pathLen - 4, TEXT(".ico")) == 0;
+    HICON icon = isIco ? MicpeIcoFileIcon(path, size)
+                       : MicpeDirectResourceIcon(path, index, size);
+    if (!icon || !IconHasVisiblePixels(icon)) {
         if (icon)
             DestroyIcon(icon);
         cache[key] = NULL;
@@ -741,19 +770,11 @@ HICON LoadSettingsPrototypeIcon(int size)
 HICON LoadEntryIcon(const SmEntry &entry, int size, bool /*large*/)
 {
     LPCTSTR knownName = KnownIconNameForEntry(entry);
-    // Settings entries take the system Settings app icon when the
-    // system chain yields a usable one (v0.7.4/v0.7.5 rule,
-    // reaffirmed 2026-12-17: system first, built-in gear only as
-    // the fallback - in PE without SystemSettings the chain
-    // returns NULL and the built-in gear shows).
+    // v0.7.13: Settings entries take the built-in Fluent gear
+    // directly - the same gear as the taskbar pin and the
+    // running window. The stock/system gear routes are retired,
+    // so there is no system chain to consult first.
     if (knownName && _tcscmp(knownName, TEXT("settings")) == 0) {
-        if (!IconForceFallback()) {
-            HICON known = MicpeSystemKnownIcon(knownName, size);
-            if (known) {
-                SmLog(TEXT("icon startmenu:%s source=system"), knownName);
-                return known;
-            }
-        }
         SmLog(TEXT("icon startmenu:%s source=builtin-settings"), entry.name.c_str());
         return LoadSettingsPrototypeIcon(size);
     }

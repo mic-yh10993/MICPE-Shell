@@ -5,6 +5,7 @@
 #include "win11menu.h"
 #include "fluent_masks.h"
 #include "draw.h"
+#include "micpe_components.h" // MicpeDirectResourceIcon
 #include "../jconfig/jcfg.h"
 #pragma comment(lib, "msimg32.lib")
 #include <vector>
@@ -288,11 +289,17 @@ unsigned long long ArtworkHash(int w, int h, const DWORD *px, DWORD bg) {
     return hash;
 }
 
-bool GenericHashProbe(LPCTSTR probeName, DWORD bg, unsigned long long *hashOut) {
-    SHFILEINFO sfi;
-    memset(&sfi, 0, sizeof(sfi));
-    if (!SHGetFileInfo(probeName, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
-                       SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES) || !sfi.hIcon)
+// v0.7.13: the generic artwork signatures come from a direct
+// shell32 resource read (0 = generic document, 2 = generic
+// app), never SHGetFileInfo - the shell icon chain is what
+// blocks / hands back placeholders in a slim PE.
+bool GenericHashProbe(int shell32Index, DWORD bg, unsigned long long *hashOut) {
+    TCHAR shell32Path[MAX_PATH] = { 0 };
+    if (!ExpandEnvironmentStrings(TEXT("%SystemRoot%\\System32\\shell32.dll"),
+                                  shell32Path, MAX_PATH))
+        return false;
+    HICON icon = MicpeDirectResourceIcon(shell32Path, shell32Index, 32);
+    if (!icon)
         return false;
     const int px = 32;
     HDC dc = CreateCompatibleDC(NULL);
@@ -311,24 +318,39 @@ bool GenericHashProbe(LPCTSTR probeName, DWORD bg, unsigned long long *hashOut) 
         DWORD *pixels = (DWORD *)bits;
         for (int i = 0; i < px * px; ++i)
             pixels[i] = bg;
-        DrawIconEx(dc, 0, 0, sfi.hIcon, px, px, 0, NULL, DI_NORMAL);
+        DrawIconEx(dc, 0, 0, icon, px, px, 0, NULL, DI_NORMAL);
         *hashOut = ArtworkHash(px, px, pixels, bg);
         SelectObject(dc, ob);
         DeleteObject(bmp);
         ok = true;
     }
     DeleteDC(dc);
-    DestroyIcon(sfi.hIcon);
+    DestroyIcon(icon);
     return ok;
 }
 
+int BgLuminance(DWORD bg) {
+    return ((int)((bg >> 16) & 0xFF) * 299 + (int)((bg >> 8) & 0xFF) * 587 +
+            (int)(bg & 0xFF) * 114) / 1000;
+}
+
 bool IsGenericArtwork(unsigned long long hash, DWORD bg) {
-    static bool ready = false, docOk = false, appOk = false;
-    static unsigned long long docHash = 0, appHash = 0;
-    if (!ready) {
-        ready = true;
-        docOk = GenericHashProbe(TEXT("micpe-probe.zzz9"), bg, &docHash);
-        appOk = GenericHashProbe(TEXT("micpe-probe.exe"), bg, &appHash);
+    // v0.7.13: the cached signatures are per background shade.
+    // The artwork hash composites over `bg`, so a signature
+    // taken on the light menu does not match the same artwork
+    // on the dark menu (and vice versa); one shared cache made
+    // the generic check silently shade-dependent on whichever
+    // menu opened first.
+    struct Slot {
+        bool ready = false, docOk = false, appOk = false;
+        unsigned long long docHash = 0, appHash = 0;
+    };
+    static Slot slots[2]; // 0 = light bg, 1 = dark bg
+    Slot &slot = slots[BgLuminance(bg) < 128 ? 1 : 0];
+    if (!slot.ready) {
+        slot.ready = true;
+        slot.docOk = GenericHashProbe(0, bg, &slot.docHash);
+        slot.appOk = GenericHashProbe(2, bg, &slot.appHash);
     }
     auto dist = [](unsigned long long a, unsigned long long b) {
         unsigned long long x = a ^ b;
@@ -336,7 +358,8 @@ bool IsGenericArtwork(unsigned long long hash, DWORD bg) {
         while (x) { n += (int)(x & 1); x >>= 1; }
         return n;
     };
-    return (docOk && dist(hash, docHash) <= 5) || (appOk && dist(hash, appHash) <= 5);
+    return (slot.docOk && dist(hash, slot.docHash) <= 5) ||
+           (slot.appOk && dist(hash, slot.appHash) <= 5);
 }
 
 // 0 fallback, 1 system alpha, 2 system opaque (keyOut set).
@@ -392,18 +415,63 @@ int ValidateMenuBitmap(HBITMAP bmp, COLORREF bgColor, COLORREF *keyOut) {
         *distinctOut = seenN;
         return contrast;
     };
+    // v0.7.13 light/dark direction criteria: artwork whose body
+    // is mostly near-black vanishes on the dark menu, mostly
+    // near-white vanishes on the light menu - both fall back to
+    // the Fluent glyph, which is tinted for the shade. `body`
+    // counts the artwork pixels (near-opaque alpha pixels, or
+    // non-key pixels of an opaque bitmap).
+    bool darkBg = BgLuminance(bg) < 128;
+    auto bodyVanishes = [&](int body, int nearBlack, int nearWhite) {
+        if (body <= 0)
+            return false; // no near-opaque body to judge; contrast decides
+        return darkBg ? (nearBlack * 2 > body) : (nearWhite * 2 > body);
+    };
     int state;
     unsigned long long hash;
     if (alphaAny) {
         int distinct = 0;
         if (contrastOf(bg, true, &distinct) < need || distinct < 3)
             return 0;
+        int body = 0, nearBlack = 0, nearWhite = 0;
+        for (DWORD c : px) {
+            if ((c >> 24) < 200)
+                continue;
+            ++body;
+            int r = (int)((c >> 16) & 0xFF), g = (int)((c >> 8) & 0xFF), b = (int)(c & 0xFF);
+            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            if (mx <= 32) ++nearBlack;
+            if (mn >= 232) ++nearWhite;
+        }
+        if (bodyVanishes(body, nearBlack, nearWhite))
+            return 0;
         state = 1;
         hash = ArtworkHash(w, h, px.data(), bg);
     } else {
         DWORD key = px[0] & 0x00FFFFFF;
+        // The key (background) colour of an opaque bitmap must
+        // sit on the same side of the light/dark line as the
+        // menu background; a white-keyed bitmap on the dark
+        // menu (or black-keyed on the light menu) would paint
+        // as a solid block of the wrong shade.
+        if ((BgLuminance(key | 0xFF000000) < 128) != darkBg)
+            return 0;
         int distinct = 0;
         if (contrastOf(key, false, &distinct) < need || distinct < 3)
+            return 0;
+        int body = 0, nearBlack = 0, nearWhite = 0;
+        for (DWORD c : px) {
+            if ((c & 0x00FFFFFF) == key)
+                continue;
+            ++body;
+            int r = (int)((c >> 16) & 0xFF), g = (int)((c >> 8) & 0xFF), b = (int)(c & 0xFF);
+            int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            if (mx <= 32) ++nearBlack;
+            if (mn >= 232) ++nearWhite;
+        }
+        if (bodyVanishes(body, nearBlack, nearWhite))
             return 0;
         state = 2;
         *keyOut = RGB((key >> 16) & 0xFF, (key >> 8) & 0xFF, key & 0xFF);

@@ -1100,9 +1100,18 @@ void NotifyArea::UpdateIcons()
 // opaque pixels are near-white (light bar) or near-black (dark
 // bar), and only those achromatic pixels are repainted, so a
 // coloured badge on a white glyph no longer vetoes the recolor
-// and keeps its own colour. Returns a new HICON the caller
-// destroys, or NULL when no recolor is needed (draw the
-// original).
+// and keeps its own colour. v0.7.13: the achromatic pixels must
+// also be at least 85% of all opaque pixels — a colour logo on
+// a white plate is mostly achromatic by the first measure and
+// its plate repainted into a solid block; the floor keeps such
+// logos untouched while a small badge (<=15% of the opaque
+// area) still does not veto. The repaint covers every pixel
+// with alpha > 0 (edge pixels included, classified by their
+// un-premultiplied colour) and writes premultiplied text
+// colour, so no near-white/near-black halo survives at the
+// glyph edge and semi-opaque pixels are not over-bright.
+// Returns a new HICON the caller destroys, or NULL when no
+// recolor is needed (draw the original).
 static HICON MicpeTrayContrastIcon(HICON src, int size)
 {
     if (!src || size <= 0)
@@ -1216,7 +1225,8 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
     }
     free(maskBits);
 
-    bool recolor = achromatic > 0 &&
+    bool recolor = achromatic > 0 && opaque > 0 &&
+                   achromatic * 100 >= opaque * 85 &&
                    ((lightBar && nearWhite * 100 >= achromatic * 80) ||
                     (!lightBar && nearBlack * 100 >= achromatic * 80));
     {
@@ -1239,16 +1249,31 @@ static HICON MicpeTrayContrastIcon(HICON src, int size)
     BYTE fr = GetRValue(fg), fgc = GetGValue(fg), fb = GetBValue(fg);
     for (int i = 0; i < total; ++i) {
         BYTE a = (BYTE)(px[i] >> 24);
-        if (a < 200)
+        if (a == 0)
             continue;
         BYTE r = (BYTE)(px[i] >> 16), g = (BYTE)(px[i] >> 8), b = (BYTE)px[i];
-        // Only achromatic near-white / near-black pixels take
-        // the text colour; saturated badge pixels keep theirs.
-        int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
-        int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        // Classify by the un-premultiplied colour: an edge pixel
+        // of a white glyph at alpha 96 stores rgb ~= 96, which
+        // the old near-white test (mn >= 232, alpha >= 200 only)
+        // missed, leaving a white halo on the light bar (and a
+        // black one on the dark bar). Saturated badge pixels
+        // keep their colour at every alpha.
+        int ur = r * 255 / a; if (ur > 255) ur = 255;
+        int ug = g * 255 / a; if (ug > 255) ug = 255;
+        int ub = b * 255 / a; if (ub > 255) ub = 255;
+        int mx = ur > ug ? (ur > ub ? ur : ub) : (ug > ub ? ug : ub);
+        int mn = ur < ug ? (ur < ub ? ur : ub) : (ug < ub ? ug : ub);
         bool hit = (mx - mn <= 24) && (lightBar ? mn >= 232 : mx <= 24);
-        if (hit)
-            px[i] = ((DWORD)a << 24) | ((DWORD)fr << 16) | ((DWORD)fgc << 8) | fb;
+        if (hit) {
+            // Premultiplied write: the icon bitmap is drawn with
+            // alpha blending, so the stored colour must already
+            // carry the alpha factor (the old straight write
+            // made semi-opaque pixels over-bright).
+            px[i] = ((DWORD)a << 24) |
+                    ((DWORD)(fr * a / 255) << 16) |
+                    ((DWORD)(fgc * a / 255) << 8) |
+                    (DWORD)(fb * a / 255);
+        }
     }
     HBITMAP mask = CreateBitmap(w, h, 1, 1, NULL);
     ICONINFO ii;
@@ -1644,19 +1669,12 @@ void TrayNotifyDlg::Refresh()
         for (NotifyIconCfgList::const_iterator it = cfg.begin(); it != cfg.end(); ++it) {
             const NotifyIconConfig &cfg_entry = *it;
 
-            HICON hicon = 0;
-
-            if (!cfg_entry._modulePath.empty()) {
-                if ((int)ExtractIconEx(cfg_entry._modulePath, 0, NULL, &hicon, 1) <= 0)
-                    hicon = 0;
-
-                if (!hicon) {
-                    SHFILEINFO sfi;
-
-                    if (SHGetFileInfo(cfg_entry._modulePath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON))
-                        hicon = sfi.hIcon;
-                }
-            }
+            // v0.7.13: the module's own icon by direct resource
+            // read (MicpeAppIcon, cached + pixel-checked), never
+            // ExtractIconEx / SHGetFileInfo.
+            HICON hicon = cfg_entry._modulePath.empty()
+                              ? NULL
+                              : MicpeAppIcon(cfg_entry._modulePath, 16);
 
             InsertItem(_hitemConfig, TVI_SORT, cfg_entry, canvas, hicon, cfg_entry._mode);
 
@@ -1829,17 +1847,12 @@ void TrayNotifyDlg::RefreshProperties(const NotifyIconDlgInfo &entry)
 
     HICON hicon = 0; //get_window_icon_big(entry._hWnd, false);
 
-    // If we could not find an icon associated with the owner window, try to load one from the owning module.
-    if (!hicon && !entry._modulePath.empty()) {
-        hicon = ExtractIcon(g_Globals._hInstance, entry._modulePath, 0);
-
-        if (!hicon) {
-            SHFILEINFO sfi;
-
-            if (SHGetFileInfo(entry._modulePath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON))
-                hicon = sfi.hIcon;
-        }
-    }
+    // If we could not find an icon associated with the owner
+    // window, load the owning module's own icon by direct
+    // resource read (v0.7.13: MicpeAppIcon replaces ExtractIcon
+    // / SHGetFileInfo here).
+    if (!hicon && !entry._modulePath.empty())
+        hicon = MicpeAppIcon(entry._modulePath, 32);
 
     if (hicon) {
         SendMessage(GetDlgItem(_hwnd, IDC_PICTURE), STM_SETICON, (LPARAM)hicon, 0);

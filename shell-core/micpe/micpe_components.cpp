@@ -7,6 +7,7 @@
 // of the core precomp.h include graph.
 
 #include "micpe_components.h"
+#include "../resource.h" // IDI_MICPE_SETTINGS (built-in gear)
 
 #include <shlobj.h>
 #include <commctrl.h>
@@ -505,7 +506,7 @@ static BOOL CALLBACK MicpeCollectGroupName(HMODULE, LPCWSTR, LPWSTR lpName, LONG
 // The icon group `index` out of an already-loaded data-file
 // module, pixel-checked. A negative index names a resource id;
 // a non-negative index is the ordinal in resource-directory
-// order, matching PrivateExtractIconsW.
+// order, matching the shell's icon-index order.
 static HICON MicpeDirectResourceFromModule(HMODULE mod, int index, int size)
 {
     LPCWSTR groupName = NULL;
@@ -615,27 +616,155 @@ HICON MicpeDirectResourceIcon(LPCTSTR path, int index, int size)
     return MicpeIconCopyChecked(MicpeDirectResourceShared(path, index, size), size);
 }
 
+// ---------------------------------------------------------------------------
+// v0.7.13: .ico file self-parse. PrivateExtractIconsW is retired
+// from every icon path (it rides the shell icon services that
+// block in a slim PE); a .ico target is parsed directly instead:
+// ICONDIR / ICONDIRENTRY selection, then the chosen entry's bytes
+// (BMP or PNG image) go to CreateIconFromResourceEx.
+// ---------------------------------------------------------------------------
+
+static BOOL MicpeHasIcoExtension(LPCTSTR path)
+{
+    if (!path)
+        return FALSE;
+    size_t len = _tcslen(path);
+    return len > 4 && _tcsicmp(path + len - 4, TEXT(".ico")) == 0;
+}
+
+static WORD MicpeReadLe16(const BYTE *p)
+{
+    return (WORD)(p[0] | ((WORD)p[1] << 8));
+}
+
+static DWORD MicpeReadLe32(const BYTE *p)
+{
+    return (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) |
+           ((DWORD)p[3] << 24);
+}
+
+// Parse .ico bytes and build the icon whose entry best fits
+// `size` px: exact size first, else the smallest entry at least
+// `size`, else the largest entry; ties go to the higher bit
+// depth. Every offset/length is bounds-checked against the file
+// size. Returns an owned, pixel-checked HICON or NULL.
+static HICON MicpeIconFromIcoBytes(const BYTE *data, size_t dataSize, int size)
+{
+    // ICONDIR: reserved(0), type(1 = icon), count.
+    if (!data || dataSize < 6)
+        return NULL;
+    if (MicpeReadLe16(data) != 0 || MicpeReadLe16(data + 2) != 1)
+        return NULL;
+    int count = MicpeReadLe16(data + 4);
+    if (count <= 0 || count > 256)
+        return NULL;
+    if (dataSize < 6 + (size_t)count * 16)
+        return NULL;
+    int best = -1;
+    int bestW = 0, bestBits = -1;
+    for (int i = 0; i < count; ++i) {
+        const BYTE *e = data + 6 + (size_t)i * 16;
+        int w = e[0] ? e[0] : 256; // 0 means 256 in ICONDIRENTRY
+        int h = e[1] ? e[1] : 256;
+        int bits = MicpeReadLe16(e + 6);
+        DWORD bytesInRes = MicpeReadLe32(e + 8);
+        DWORD imageOffset = MicpeReadLe32(e + 12);
+        if (bytesInRes == 0 || (size_t)imageOffset >= dataSize ||
+            (size_t)bytesInRes > dataSize - (size_t)imageOffset)
+            continue;
+        if (w != h)
+            continue; // shell icons are square; skip odd entries
+        bool better;
+        if (best < 0)
+            better = true;
+        else if ((bestW >= size) != (w >= size))
+            better = w >= size; // an at-least-size entry beats a smaller one
+        else if (w != bestW)
+            better = (w >= size) ? (w < bestW) : (w > bestW);
+        else
+            better = bits > bestBits;
+        if (better) {
+            best = i;
+            bestW = w;
+            bestBits = bits;
+        }
+    }
+    if (best < 0)
+        return NULL;
+    const BYTE *e = data + 6 + (size_t)best * 16;
+    DWORD bytesInRes = MicpeReadLe32(e + 8);
+    DWORD imageOffset = MicpeReadLe32(e + 12);
+    HICON icon = CreateIconFromResourceEx((PBYTE)(data + imageOffset), bytesInRes,
+                                          TRUE, 0x00030000, size, size,
+                                          LR_DEFAULTCOLOR);
+    if (!icon)
+        icon = CreateIconFromResourceEx((PBYTE)(data + imageOffset), bytesInRes,
+                                        TRUE, 0x00030000, 0, 0,
+                                        LR_DEFAULTCOLOR);
+    if (!icon)
+        return NULL;
+    if (!MicpeIconUsable(icon, size)) {
+        DestroyIcon(icon);
+        return NULL;
+    }
+    return icon;
+}
+
+HICON MicpeIcoFileIcon(LPCTSTR path, int size)
+{
+    if (!path || !*path || !MicpeFileExists(path))
+        return NULL;
+    if (size < 8)
+        size = 8;
+    if (size > 256)
+        size = 256;
+    std::wstring key = MicpeIconKey(TEXT("ico"), path, size);
+    HICON shared = NULL;
+    if (MicpeIconCacheLookup(key, shared))
+        return MicpeIconCopyChecked(shared, size);
+    HICON result = NULL;
+    HANDLE file = CreateFile(path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER fileSize;
+        // A real .ico is far below this cap; anything bigger is
+        // not an icon file we should slurp into memory.
+        if (GetFileSizeEx(file, &fileSize) && fileSize.QuadPart > 0 &&
+            fileSize.QuadPart <= 32 * 1024 * 1024) {
+            std::vector<BYTE> data((size_t)fileSize.QuadPart);
+            DWORD read = 0;
+            if (ReadFile(file, &data[0], (DWORD)data.size(), &read, NULL) &&
+                read == data.size())
+                result = MicpeIconFromIcoBytes(&data[0], data.size(), size);
+        }
+        CloseHandle(file);
+    }
+    MicpeIconCacheStore(key, result);
+    HICON canonical = NULL;
+    MicpeIconCacheLookup(key, canonical);
+    return MicpeIconCopyChecked(canonical, size);
+}
+
 // TRUE when the icon resource (path, index) extracts at 32px and
 // draws real pixels. A negative index names a resource id
-// (imageres.dll,-109). v0.7.8: the direct resource read runs
-// first (pixel-checked inside, process-cached, so repeat probes
-// are free); PrivateExtractIconsW remains the fallback and also
-// covers .ico files.
+// (imageres.dll,-109). v0.7.13: direct resource read only
+// (pixel-checked inside, process-cached, so repeat probes are
+// free), plus the .ico self-parse for .ico targets;
+// PrivateExtractIconsW is retired.
 static BOOL MicpeProbeIconResource(LPCTSTR path, int index)
 {
     if (!path || !*path || !MicpeFileExists(path))
         return FALSE;
     if (MicpeDirectResourceShared(path, index, 32))
         return TRUE;
-    WCHAR wpath[MAX_PATH];
-    MicpeToWide(path, wpath, MAX_PATH);
-    HICON icon = NULL;
-    UINT n = PrivateExtractIconsW(wpath, index, 32, 32, &icon, NULL, 1, 0);
-    if (n == 0 || !icon)
-        return FALSE;
-    BOOL ok = MicpeIconUsable(icon, 32);
-    DestroyIcon(icon);
-    return ok;
+    if (MicpeHasIcoExtension(path)) {
+        HICON icon = MicpeIcoFileIcon(path, 32);
+        if (icon) {
+            DestroyIcon(icon);
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 // Parse a DefaultIcon value into (path, index): "path,12",
@@ -821,8 +950,7 @@ static void MicpeRemoveOurIconValue(HKEY root, LPCTSTR keyPath, LPCTSTR valueNam
 // removed so the system registration beneath it is what gets
 // probed. Returns 2 = usable system icon, 1 = self reference,
 // 0 = registered but unusable (reason set), -1 = no system value
-// (any stale built-in override has been removed; the caller may
-// still shell-probe).
+// (any stale built-in override has been removed).
 static int MicpeProbeClassesRegistry(LPCTSTR classesKey, LPCTSTR valueName,
                                      LPCTSTR exePath, LPTSTR reason, DWORD reasonChars)
 {
@@ -898,184 +1026,29 @@ static int MicpeProbeExtRegistry(LPCTSTR ext, LPCTSTR exePath, LPTSTR reason, DW
     return MicpeProbeClassesRegistry(sfaKey, NULL, exePath, reason, reasonChars);
 }
 
-// v0.7.8: SHGetFileInfo behind a worker thread + 2s timeout.
-// The shell icon services can block for minutes in a slim PE
-// (run 350); the caller (UI thread or the seeding path) gives up
-// after 2s and the worker destroys any late icon. The job is
-// reference-counted so neither side can free it under the other.
-struct MicpeShellIconJob {
-    TCHAR name[MAX_PATH];
-    DWORD attrs;
-    UINT flags;
-    HICON icon;
-    int iconIndex;
-    BOOL got;
-    HANDLE done;
-    volatile LONG abandoned;
-    volatile LONG refs;
-};
-
-static void MicpeShellIconJobRelease(MicpeShellIconJob *job)
-{
-    if (InterlockedDecrement(&job->refs) == 0) {
-        if (job->icon)
-            DestroyIcon(job->icon);
-        if (job->done)
-            CloseHandle(job->done);
-        delete job;
-    }
-}
-
-static DWORD WINAPI MicpeShellIconWorker(LPVOID param)
-{
-    MicpeShellIconJob *job = (MicpeShellIconJob *)param;
-    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    SHFILEINFO fi;
-    ZeroMemory(&fi, sizeof(fi));
-    DWORD_PTR rc = SHGetFileInfo(job->name, job->attrs, &fi, sizeof(fi), job->flags);
-    HICON icon = (rc != 0 && fi.hIcon) ? fi.hIcon : NULL;
-    if (InterlockedCompareExchange(&job->abandoned, 0, 0) != 0) {
-        if (icon)
-            DestroyIcon(icon);
-    } else {
-        job->icon = icon;
-        job->iconIndex = fi.iIcon;
-        job->got = rc != 0;
-    }
-    SetEvent(job->done);
-    if (SUCCEEDED(hr))
-        CoUninitialize();
-    MicpeShellIconJobRelease(job);
-    return 0;
-}
-
-// Guarded SHGetFileInfo: TRUE when the call completed within 2s
-// and returned a result. iconOut (when non-NULL) receives the
-// owned HICON; indexOut (when non-NULL) the system icon index.
-static BOOL MicpeShellFileInfoGuarded(LPCTSTR name, DWORD attrs, UINT flags,
-                                      HICON *iconOut, int *indexOut)
-{
-    if (iconOut)
-        *iconOut = NULL;
-    if (indexOut)
-        *indexOut = -1;
-    MicpeShellIconJob *job = new MicpeShellIconJob();
-    ZeroMemory(job, sizeof(*job));
-    StringCchCopy(job->name, MAX_PATH, name);
-    job->attrs = attrs;
-    job->flags = flags;
-    job->iconIndex = -1;
-    job->refs = 2;
-    job->done = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (!job->done) {
-        delete job;
-        return FALSE;
-    }
-    HANDLE th = CreateThread(NULL, 0, MicpeShellIconWorker, job, 0, NULL);
-    if (!th) {
-        CloseHandle(job->done);
-        delete job;
-        return FALSE;
-    }
-    CloseHandle(th);
-    BOOL ok = FALSE;
-    if (WaitForSingleObject(job->done, 2000) == WAIT_OBJECT_0) {
-        ok = job->got;
-        if (job->icon && iconOut) {
-            *iconOut = job->icon;
-            job->icon = NULL;
-        }
-        if (indexOut)
-            *indexOut = job->iconIndex;
-    } else {
-        InterlockedExchange(&job->abandoned, 1);
-    }
-    MicpeShellIconJobRelease(job);
-    return ok;
-}
-
-// System image-list indexes of the generic document / generic app
-// icons (same probes as the Rust side): an SHGetFileInfo result
-// landing on one of these is a placeholder, not a system icon.
-// v0.7.8: probed once behind the timeout guard (std::call_once,
-// so worker threads cannot race the initialisation).
-static void MicpeGenericIconIndexes(int *docIdx, int *appIdx)
-{
-    static int cachedDoc = -1, cachedApp = -1;
-    static std::once_flag once;
-    std::call_once(once, []() {
-        int idx = -1;
-        if (MicpeShellFileInfoGuarded(TEXT("micpe-probe.zzz9"), FILE_ATTRIBUTE_NORMAL,
-                                      SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
-                                      NULL, &idx))
-            cachedDoc = idx;
-        idx = -1;
-        if (MicpeShellFileInfoGuarded(TEXT("micpe-probe.exe"), FILE_ATTRIBUTE_NORMAL,
-                                      SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
-                                      NULL, &idx))
-            cachedApp = idx;
-    });
-    *docIdx = cachedDoc;
-    *appIdx = cachedApp;
-}
-
-// Shell probe for a namespace CLSID ("::{...}"): TRUE when the
-// shell itself returns a usable icon (covers shell-internal
-// defaults with no DefaultIcon registration).
-static BOOL MicpeShellProbeClsid(LPCTSTR clsid)
-{
-    TCHAR name[MAX_PATH];
-    StringCchPrintf(name, MAX_PATH, TEXT("::%s"), clsid);
-    HICON icon = NULL;
-    if (!MicpeShellFileInfoGuarded(name, 0, SHGFI_ICON | SHGFI_LARGEICON, &icon, NULL) || !icon)
-        return FALSE;
-    BOOL ok = MicpeIconUsable(icon, 32);
-    DestroyIcon(icon);
-    return ok;
-}
-
-// Shell probe by file attributes (folder / drive / extension):
-// TRUE when SHGetFileInfo returns a usable, non-generic icon.
-static BOOL MicpeShellProbeAttrs(LPCTSTR name, DWORD attrs, BOOL checkGeneric)
-{
-    HICON icon = NULL;
-    int iIcon = -1;
-    if (!MicpeShellFileInfoGuarded(name, attrs,
-                                   SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
-                                   &icon, &iIcon) || !icon)
-        return FALSE;
-    BOOL ok = MicpeIconUsable(icon, 32);
-    DestroyIcon(icon);
-    if (!ok)
-        return FALSE;
-    if (checkGeneric) {
-        int docIdx, appIdx;
-        MicpeGenericIconIndexes(&docIdx, &appIdx);
-        if ((docIdx >= 0 && iIcon == docIdx) || (appIdx >= 0 && iIcon == appIdx))
-            return FALSE;
-    }
-    return TRUE;
-}
-
 // ---------------------------------------------------------------------------
-// v0.7.4 system-known icons (explorer / settings), v0.7.5 corrected
-// to the app icons: File Explorer takes the genuine explorer.exe
-// app icon (not the plain Folder icon) and Settings takes the
-// Settings gear identity (v0.7.10: imageres gear direct read /
-// SystemSettings.exe / stock gear; the immersive Settings CLSID
-// route is gone — it yielded a two-person artwork). This PC
-// (v0.7.10) takes the imageres -109 artwork. The File Explorer
-// seed target is the core exe itself and the Settings component
-// exe carries only a generic app icon, so their surfaces must
-// not show the target's own icon: the system icon is resolved
-// explicitly here and shared by the start menu, the taskbar
-// pinned icons and the seeded shortcuts.
+// v0.7.4 system-known icons (explorer / settings / thispc):
+// File Explorer takes the genuine explorer.exe app icon (not the
+// plain Folder icon), This PC (v0.7.10) takes the imageres -109
+// artwork, and Settings (v0.7.13) takes the built-in Fluent gear
+// (IDI_MICPE_SETTINGS) on every surface - the stock
+// SHGetStockIconInfo gear, its image-list strip extraction and
+// the imageres -67..-69 table are retired, so the start menu,
+// the taskbar pin and the running Settings window all show the
+// same built-in gear (identity consistent across surfaces, in
+// step with the Rust side). The File Explorer seed target is the
+// core exe itself and the Settings component exe carries only a
+// generic app icon, so their surfaces must not show the target's
+// own icon: the icon is resolved explicitly here and shared by
+// the start menu, the taskbar pinned icons and the seeded
+// shortcuts.
 // ---------------------------------------------------------------------------
 
 // Extract one icon resource at exactly `size` px and keep it only
-// when it draws real pixels at that size. v0.7.8: the direct
-// resource read runs first; PrivateExtractIconsW is the fallback
-// for resources the direct route cannot read.
+// when it draws real pixels at that size. v0.7.13: direct
+// resource read, plus the .ico self-parse for .ico targets;
+// PrivateExtractIconsW is retired, so a resource the direct
+// route cannot read counts as no icon (built-in fallback).
 static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
 {
     if (!path || !*path || !MicpeFileExists(path))
@@ -1087,17 +1060,9 @@ static HICON MicpeExtractIconAtSize(LPCTSTR path, int index, int size)
     HICON direct = MicpeDirectResourceIcon(path, index, size);
     if (direct)
         return direct;
-    WCHAR wpath[MAX_PATH];
-    MicpeToWide(path, wpath, MAX_PATH);
-    HICON icon = NULL;
-    UINT n = PrivateExtractIconsW(wpath, index, size, size, &icon, NULL, 1, 0);
-    if (n == 0 || !icon)
-        return NULL;
-    if (!MicpeIconUsable(icon, size)) {
-        DestroyIcon(icon);
-        return NULL;
-    }
-    return icon;
+    if (MicpeHasIcoExtension(path))
+        return MicpeIcoFileIcon(path, size);
+    return NULL;
 }
 
 // Genuine Windows app exe usable as an icon source for `name`, or
@@ -1111,10 +1076,10 @@ static BOOL MicpeKnownAppPath(LPCTSTR name, LPTSTR pathOut, DWORD pathChars)
     LPCTSTR rel = NULL;
     if (!name)
         return FALSE;
+    // v0.7.13: settings is not resolved here any more - it takes
+    // the built-in gear on every surface (see MicpeSystemKnownIcon).
     if (_tcsicmp(name, TEXT("explorer")) == 0)
         rel = TEXT("explorer.exe");
-    else if (_tcsicmp(name, TEXT("settings")) == 0)
-        rel = TEXT("ImmersiveControlPanel\\SystemSettings.exe");
     else
         return FALSE;
     if (!MicpeSystemToolPath(rel, pathOut, pathChars))
@@ -1144,9 +1109,9 @@ static BOOL MicpeKnownAppPath(LPCTSTR name, LPTSTR pathOut, DWORD pathChars)
     return TRUE;
 }
 
-// App-exe icon route: explorer -> genuine explorer.exe,0;
-// settings -> genuine SystemSettings.exe,0. With wantIcon set the
-// HICON at `size` is returned; otherwise the probing
+// App-exe icon route: explorer -> genuine explorer.exe,0. With
+// wantIcon set the HICON at `size` is returned; otherwise the
+// probing
 // (path, index) location for shortcut seeding.
 static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
                                      HICON *iconOut,
@@ -1168,267 +1133,16 @@ static BOOL MicpeKnownFromSystemFile(LPCTSTR name, int size, BOOL wantIcon,
             return FALSE;
         *indexOut = 0;
     }
-    StringCchPrintf(detailOut, detailChars, TEXT("app:%s,0"),
-                    _tcsicmp(name, TEXT("explorer")) == 0
-                        ? TEXT("explorer.exe")
-                        : TEXT("SystemSettings.exe"));
+    StringCchPrintf(detailOut, detailChars, TEXT("app:explorer.exe,0"));
     return TRUE;
 }
 
-// Stock-icon route (icon only, no file location): the Settings
-// gear from SHGetStockIconInfo, the last system resort before the
-// built-in fallback.
-// Build an alpha-DIB icon from premultiplied BGRA pixels
-// (size x size) via CreateIconIndirect.
-static HICON MicpeIconFromPremulPixels(const DWORD *srcPx, int size)
-{
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc)
-        return NULL;
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = size;
-    bmi.bmiHeader.biHeight = -size;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    DeleteDC(dc);
-    if (!dib || !bits) {
-        if (dib) DeleteObject(dib);
-        return NULL;
-    }
-    memcpy(bits, srcPx, (size_t)size * size * 4);
-    std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
-    ICONINFO ii;
-    ZeroMemory(&ii, sizeof(ii));
-    ii.fIcon = TRUE;
-    ii.hbmColor = dib;
-    ii.hbmMask = mask;
-    HICON out = CreateIconIndirect(&ii);
-    DeleteObject(dib);
-    if (mask) DeleteObject(mask);
-    return out;
-}
-
-// Stock Settings gear pixels straight from the system image
-// list's strip bitmaps (ImageList_GetImageInfo + GetDIBits).
-// Every icon-render path for the stock handle comes back
-// blank or black in this process (memory DCs, window DCs,
-// CopyImage, GetIconInfo — v0.7.10 CI), but the image list
-// strip is a plain DIBSection whose bits read directly.
-static HICON MicpeStockGearFromStrip(int size)
-{
-    SHSTOCKICONINFO sii;
-    ZeroMemory(&sii, sizeof(sii));
-    sii.cbSize = sizeof(sii);
-    if (FAILED(SHGetStockIconInfo(SIID_SETTINGS, SHGSI_SYSICONINDEX, &sii)))
-        return NULL;
-    SHFILEINFO sfi;
-    ZeroMemory(&sfi, sizeof(sfi));
-    UINT shgfi = SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES |
-                 (size > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-    HIMAGELIST himl = (HIMAGELIST)SHGetFileInfo(TEXT("C:\\Windows"),
-                                                FILE_ATTRIBUTE_DIRECTORY,
-                                                &sfi, sizeof(sfi), shgfi);
-    if (!himl)
-        return NULL;
-    // Materialise the entry (lazy list tail).
-    HICON warm = ImageList_GetIcon(himl, sii.iSysImageIndex, ILD_TRANSPARENT);
-    if (warm)
-        DestroyIcon(warm);
-    IMAGEINFO info;
-    ZeroMemory(&info, sizeof(info));
-    if (!ImageList_GetImageInfo(himl, sii.iSysImageIndex, &info) || !info.hbmImage)
-        return NULL;
-    BITMAP bm;
-    if (!GetObject(info.hbmImage, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0)
-        return NULL;
-    int sw = bm.bmWidth, sh = bm.bmHeight;
-    int cellW = info.rcImage.right - info.rcImage.left;
-    int cellH = info.rcImage.bottom - info.rcImage.top;
-    if (cellW <= 0 || cellH <= 0)
-        return NULL;
-    // BitBlt the cell out of the strip: GetDIBits readback
-    // of the strip yields zeros in this process (v0.7.10
-    // CI), while GDI blits (the paint path) transfer the
-    // pixels correctly.
-    HDC screenDc = GetDC(NULL);
-    HDC srcDc = CreateCompatibleDC(screenDc);
-    HDC dstDc = CreateCompatibleDC(screenDc);
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = cellW;
-    bmi.bmiHeader.biHeight = -cellH;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void *cellBits = NULL;
-    HBITMAP cellDib = dstDc ? CreateDIBSection(dstDc, &bmi, DIB_RGB_COLORS, &cellBits, NULL, 0) : NULL;
-    if (!srcDc || !dstDc || !cellDib || !cellBits) {
-        if (cellDib) DeleteObject(cellDib);
-        if (srcDc) DeleteDC(srcDc);
-        if (dstDc) DeleteDC(dstDc);
-        ReleaseDC(NULL, screenDc);
-        return NULL;
-    }
-    HGDIOBJ oldSrc = SelectObject(srcDc, info.hbmImage);
-    HGDIOBJ oldDst = SelectObject(dstDc, cellDib);
-    BitBlt(dstDc, 0, 0, cellW, cellH, srcDc, info.rcImage.left, info.rcImage.top, SRCCOPY);
-    SelectObject(srcDc, oldSrc);
-    SelectObject(dstDc, oldDst);
-    DeleteDC(srcDc);
-    DeleteDC(dstDc);
-    ReleaseDC(NULL, screenDc);
-    std::vector<DWORD> cell((size_t)cellW * cellH, 0);
-    memcpy(&cell[0], cellBits, (size_t)cellW * cellH * 4);
-    DeleteObject(cellDib);
-    bool anyAlpha = false;
-    for (size_t i = 0; i < cell.size(); ++i) {
-        if ((BYTE)(cell[i] >> 24) > 0) { anyAlpha = true; break; }
-    }
-    if (!anyAlpha && info.hbmMask) {
-        BITMAP mbm;
-        if (GetObject(info.hbmMask, sizeof(mbm), &mbm) && mbm.bmWidth > 0 && mbm.bmHeight > 0) {
-            int maskRow = ((mbm.bmWidth + 15) / 16) * 2;
-            std::vector<BYTE> maskBits((size_t)maskRow * mbm.bmHeight, 0);
-            if (GetBitmapBits(info.hbmMask, (LONG)maskBits.size(), &maskBits[0])) {
-                for (int y = 0; y < cellH; ++y) {
-                    for (int x = 0; x < cellW; ++x) {
-                        int mx = info.rcImage.left + x, my = info.rcImage.top + y;
-                        if (mx < mbm.bmWidth && my < mbm.bmHeight) {
-                            BYTE mb = maskBits[my * maskRow + mx / 8];
-                            if (!(mb & (0x80 >> (mx % 8))))
-                                cell[y * cellW + x] |= 0xFF000000;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    int ink = 0, opaque = 0;
-    for (size_t i = 0; i < cell.size(); ++i) {
-        BYTE a = (BYTE)(cell[i] >> 24);
-        BYTE r = (BYTE)(cell[i] >> 16), g = (BYTE)(cell[i] >> 8), b = (BYTE)cell[i];
-        if (a >= 200) ++opaque;
-        if ((cell[i] & 0x00FFFFFF) != 0) ++ink;
-        cell[i] = ((DWORD)a << 24) | ((DWORD)(r * a / 255) << 16) |
-                  ((DWORD)(g * a / 255) << 8) | (DWORD)(b * a / 255);
-    }
-    if (ink < 3)
-        return NULL;
-    if (cellW == size && cellH == size)
-        return MicpeIconFromPremulPixels(&cell[0], size);
-    // Scale the cell to the requested size via an icon copy.
-    HICON native = MicpeIconFromPremulPixels(&cell[0], cellW);
-    if (!native)
-        return NULL;
-    HICON scaled = (HICON)CopyImage(native, IMAGE_ICON, size, size, 0);
-    DestroyIcon(native);
-    return scaled;
-}
-
-// Convert an icon to an alpha-DIB icon by rendering its
-// CopyImage copy into a zeroed DIBSection (the taskbar's
-// MicpeMakeTaskIcon validation render). Used for non-stock
-// icons; the stock gear takes MicpeStockGearFromStrip
-// because stock handles render blank through every GDI
-// path in this process (v0.7.10 CI).
-static HICON MicpeIconToAlphaDib(HICON icon, int size)
-{
-    if (!icon || size <= 0)
-        return NULL;
-    HICON copy = (HICON)CopyImage(icon, IMAGE_ICON, size, size, 0);
-    if (!copy)
-        return NULL;
-    HDC dc = CreateCompatibleDC(NULL);
-    if (!dc) {
-        DestroyIcon(copy);
-        return NULL;
-    }
-    BITMAPINFO bmi;
-    ZeroMemory(&bmi, sizeof(bmi));
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = size;
-    bmi.bmiHeader.biHeight = -size;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    void *bits = NULL;
-    HBITMAP dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!dib || !bits) {
-        if (dib) DeleteObject(dib);
-        DeleteDC(dc);
-        DestroyIcon(copy);
-        return NULL;
-    }
-    HGDIOBJ old = SelectObject(dc, dib);
-    memset(bits, 0, (size_t)size * size * 4);
-    DrawIconEx(dc, 0, 0, copy, size, size, 0, NULL, DI_NORMAL);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    DestroyIcon(copy);
-    std::vector<BYTE> zeroMask(((size + 15) / 16) * 2 * size, 0);
-    HBITMAP mask = CreateBitmap(size, size, 1, 1, &zeroMask[0]);
-    ICONINFO ii;
-    ZeroMemory(&ii, sizeof(ii));
-    ii.fIcon = TRUE;
-    ii.hbmColor = dib;
-    ii.hbmMask = mask;
-    HICON out = CreateIconIndirect(&ii);
-    DeleteObject(dib);
-    if (mask) DeleteObject(mask);
-    return out;
-}
-
-static HICON MicpeKnownFromStock(LPCTSTR name, int size,
-                                 LPTSTR detailOut, DWORD detailChars)
-{
-    if (!name || _tcsicmp(name, TEXT("settings")) != 0)
-        return NULL;
-    // Strip-bitmap extraction first (the only path that
-    // yields stock pixels in this process); the SHGSI_ICON
-    // handle conversion is the fallback.
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        HICON gear = MicpeStockGearFromStrip(size);
-        if (gear && MicpeIconUsable(gear, size)) {
-            StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
-            return gear;
-        }
-        if (gear)
-            DestroyIcon(gear);
-        if (attempt < 2)
-            Sleep(10);
-    }
-    UINT flags = SHGSI_ICON | (size > 16 ? SHGSI_LARGEICON : SHGSI_SMALLICON);
-    SHSTOCKICONINFO sii;
-    ZeroMemory(&sii, sizeof(sii));
-    sii.cbSize = sizeof(sii);
-    if (SUCCEEDED(SHGetStockIconInfo(SIID_SETTINGS, flags, &sii)) && sii.hIcon) {
-        StringCchPrintf(detailOut, detailChars, TEXT("stock:SIID_SETTINGS"));
-        HICON dib = MicpeIconToAlphaDib(sii.hIcon, size);
-        if (dib && MicpeIconUsable(dib, size)) {
-            DestroyIcon(sii.hIcon);
-            return dib;
-        }
-        if (dib)
-            DestroyIcon(dib);
-        if (MicpeIconUsable(sii.hIcon, size))
-            return sii.hIcon;
-        DestroyIcon(sii.hIcon);
-    }
-    return NULL;
-}
-
 // v0.7.8 direct table for the known names (ICON-DIRECTREAD-MAP):
-// settings takes the imageres gear (-67..-69), explorer the
-// imageres computer artwork (-109/-15), thispc the This PC
-// artwork (-109, then -15), read straight out of the resource
-// directory before any registry or shell-service route. With
+// explorer the imageres computer artwork (-109/-15), thispc the
+// This PC artwork (-109, then -15), read straight out of the
+// resource directory before any registry route. (v0.7.13: the
+// settings imageres gear entries -67..-69 are retired with the
+// stock route; settings is the built-in gear everywhere.) With
 // wantIcon set the HICON at `size` is returned; otherwise the
 // probing (path, index) location form is returned.
 static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
@@ -1436,17 +1150,13 @@ static BOOL MicpeKnownFromDirect(LPCTSTR name, int size, BOOL wantIcon,
                                  LPTSTR pathOut, DWORD pathChars, int *indexOut,
                                  LPTSTR detailOut, DWORD detailChars)
 {
-    static const int settingsIdx[3] = { -67, -68, -69 };
     static const int explorerIdx[2] = { -109, -15 };
     static const int thispcIdx[2] = { -109, -15 };
     const int *indexes = NULL;
     int count = 0;
     if (!name)
         return FALSE;
-    if (_tcsicmp(name, TEXT("settings")) == 0) {
-        indexes = settingsIdx;
-        count = 3;
-    } else if (_tcsicmp(name, TEXT("explorer")) == 0) {
+    if (_tcsicmp(name, TEXT("explorer")) == 0) {
         indexes = explorerIdx;
         count = 2;
     } else if (_tcsicmp(name, TEXT("thispc")) == 0) {
@@ -1509,21 +1219,14 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                  _tcsicmp(name, TEXT("thispc")) == 0)) {
         // Route order: explorer takes the genuine explorer.exe
         // app icon first (the imageres -109 artwork is This PC,
-        // not File Explorer), then the direct table. Settings
-        // identity first (v0.7.10): the stock SIID_SETTINGS
-        // gear, which the shell maps to the gear artwork on
-        // every Windows build; the imageres direct table
-        // (-67..-69) is only the next resort because imageres
-        // icon ids are not stable across builds (on the Server
-        // 2022 CI runner -67 is a page-with-gears document
-        // artwork, not the gear), then the genuine
-        // SystemSettings.exe app icon. The Settings CLSID
-        // {60632754} registry route is gone (it extracted a
-        // two-person artwork on the runner — usable but
-        // wrong). This PC takes the direct imageres -109
-        // artwork (then -15); when the direct read fails the
-        // caller falls back to the built-in computer icon
-        // (resource 302).
+        // not File Explorer), then the direct table. This PC
+        // takes the direct imageres -109 artwork (then -15);
+        // when the direct read fails the caller falls back to
+        // the built-in computer icon (resource 302). Settings
+        // takes the built-in gear directly (v0.7.13): no stock
+        // icon, no imageres table, no SystemSettings.exe - the
+        // same gear on the start menu, the taskbar and the
+        // running window, whatever the PE image carries.
         if (_tcsicmp(name, TEXT("explorer")) == 0) {
             if (MicpeKnownFromSystemFile(name, size, TRUE, &icon,
                                          NULL, 0, NULL, detail, 256)) {
@@ -1538,17 +1241,29 @@ HICON MicpeSystemKnownIcon(LPCTSTR name, int size)
                 source = TEXT("system");
             }
         } else {
-            // Settings: stock gear only. The imageres direct
-            // table (-67..-69) is not a gear on every build
-            // (Server 2022: page-with-gears document), and the
-            // stock resource itself can be a blank placeholder
-            // (imageres -121 single blank frame there); when
-            // the stock route yields no usable gear the caller
-            // falls back to the built-in Fluent gear, which is
-            // the correct gear artwork on every build.
-            icon = MicpeKnownFromStock(name, size, detail, 256);
-            if (icon)
-                source = TEXT("system");
+            // Settings: the built-in Fluent gear, loaded from
+            // our own resources and pixel-checked like every
+            // other candidate. LoadImage can fail transiently
+            // during a bulk icon load, so retry briefly before
+            // giving up to the caller's own built-in fallback.
+            for (int attempt = 0; attempt < 4 && !icon; ++attempt) {
+                HICON gear = (HICON)LoadImage(GetModuleHandle(NULL),
+                                              MAKEINTRESOURCE(IDI_MICPE_SETTINGS),
+                                              IMAGE_ICON, size, size,
+                                              LR_DEFAULTCOLOR);
+                if (gear && MicpeIconUsable(gear, size)) {
+                    icon = gear;
+                } else {
+                    if (gear)
+                        DestroyIcon(gear);
+                    if (attempt < 3)
+                        Sleep(10);
+                }
+            }
+            if (icon) {
+                source = TEXT("builtin");
+                StringCchCopy(detail, 256, TEXT("builtin:IDI_MICPE_SETTINGS"));
+            }
         }
     } else {
         StringCchCopy(detail, 256, TEXT("unknown-name"));
@@ -1800,9 +1515,10 @@ static void MicpeSeedArchiveVerbs()
 // third_party/fluentui-system-icons/PROVENANCE.json). Seeding is
 // probe-driven: before writing a DefaultIcon override, the current
 // system registration is probed (registry value -> icon file ->
-// PrivateExtractIcons + pixel check, plus an SHGetFileInfo shell
-// probe for shell-internal defaults). A usable system icon is kept
-// untouched (and any stale built-in override from an earlier
+// direct resource read / .ico self-parse + pixel check; v0.7.13
+// retired the SHGetFileInfo shell-probe stage, so a key with no
+// registered value counts as no system icon). A usable system
+// icon is kept untouched (and any stale built-in override from an earlier
 // version is removed); only a missing, dangling or blank system
 // icon gets the built-in override, so DefView (desktop, file
 // windows, This PC) still renders real icons in a minimal PE whose
@@ -1970,22 +1686,18 @@ static void MicpeSeedHideRecycleDesktop()
     }
 }
 
-// Shell-probe kinds for the smart seed: when no registry value
-// exists, the shell may still have an internal default icon.
-enum MicpeIconProbeKind {
-    MICPE_PROBE_NONE = 0,
-    MICPE_PROBE_CLSID, // probeArg = "{CLSID}"
-    MICPE_PROBE_DIR,   // folder attributes probe
-    MICPE_PROBE_DRIVE, // drive-root attributes probe
-    MICPE_PROBE_EXT,   // probeArg = ".ext", generic-checked
-};
-
 // TRUE when the system already provides a usable icon for this
-// Classes key (registry route first, shell probe second), so the
-// built-in override must not be written. `reason` always describes
-// the verdict for the seed log.
+// Classes key, so the built-in override must not be written.
+// v0.7.13: the verdict is pure registry + direct read - the
+// registered DefaultIcon value (or the extension's ProgID route)
+// must parse, exist and direct-read to real pixels. The old
+// SHGetFileInfo shell-probe stage (CLSID / folder / drive /
+// extension probes for shell-internal defaults) is retired: a
+// key with no registered value counts as no system icon and the
+// built-in fills in. `reason` always describes the verdict for
+// the seed log.
 static BOOL MicpeSystemIconUsable(LPCTSTR classesKey, LPCTSTR valueName,
-                                  LPCTSTR exePath, int probeKind, LPCTSTR probeArg,
+                                  LPCTSTR exePath,
                                   LPTSTR reason, DWORD reasonChars)
 {
     int reg;
@@ -1997,31 +1709,6 @@ static BOOL MicpeSystemIconUsable(LPCTSTR classesKey, LPCTSTR valueName,
         return TRUE; // usable system icon, or "%1" self reference
     if (reg == 0)
         return FALSE; // registered but broken: the built-in fills in
-    // No system value: ask the shell itself.
-    BOOL shellOk = FALSE;
-    switch (probeKind) {
-    case MICPE_PROBE_CLSID:
-        shellOk = MicpeShellProbeClsid(probeArg);
-        break;
-    case MICPE_PROBE_DIR:
-        shellOk = MicpeShellProbeAttrs(TEXT("micpe-probe-dir"), FILE_ATTRIBUTE_DIRECTORY, FALSE);
-        break;
-    case MICPE_PROBE_DRIVE:
-        shellOk = MicpeShellProbeAttrs(TEXT("C:\\"), FILE_ATTRIBUTE_DIRECTORY, FALSE);
-        break;
-    case MICPE_PROBE_EXT: {
-        TCHAR probeName[MAX_PATH];
-        StringCchPrintf(probeName, MAX_PATH, TEXT("micpe-probe%s"), probeArg);
-        shellOk = MicpeShellProbeAttrs(probeName, FILE_ATTRIBUTE_NORMAL, TRUE);
-        break;
-    }
-    default:
-        break;
-    }
-    if (shellOk) {
-        StringCchCopy(reason, reasonChars, TEXT("shell-default"));
-        return TRUE;
-    }
     StringCchCopy(reason, reasonChars, TEXT("no-system-icon"));
     return FALSE;
 }
@@ -2121,8 +1808,7 @@ static void MicpeSeedThisPcIdentity(LPCTSTR keyPath, LPCTSTR valueName,
 // icon, write the built-in override only into a gap. The verdict
 // (system-kept / seeded-builtin + reason) goes to the seed log.
 static void MicpeSeedDefaultIconSmart(LPCTSTR classesKey, LPCTSTR valueName,
-                                      LPCTSTR exePath, int resId,
-                                      int probeKind, LPCTSTR probeArg)
+                                      LPCTSTR exePath, int resId)
 {
     // v0.7.10: This PC is identity-seeded, not usability-seeded.
     if (_tcsicmp(classesKey, TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}")) == 0) {
@@ -2133,7 +1819,7 @@ static void MicpeSeedDefaultIconSmart(LPCTSTR classesKey, LPCTSTR valueName,
     }
     TCHAR reason[128];
     BOOL systemUsable = MicpeSystemIconUsable(classesKey, valueName, exePath,
-                                              probeKind, probeArg, reason, 128);
+                                              reason, 128);
     TCHAR msg[512];
     if (systemUsable) {
         StringCchPrintf(msg, 512, TEXT("icon-seed %s%s system-kept reason=%s"),
@@ -2148,9 +1834,10 @@ static void MicpeSeedDefaultIconSmart(LPCTSTR classesKey, LPCTSTR valueName,
 }
 
 // Smart seed for one Explorer\CLSID desktop-namespace icon: same
-// probe discipline against the Explorer\CLSID registration (the
-// key shell32 actually reads for desktop namespace icons), with
-// the CLSID shell probe as the no-value fallback.
+// registry + direct-read discipline against the Explorer\CLSID
+// registration (the key shell32 actually reads for desktop
+// namespace icons); no registered value means the built-in
+// fills in (v0.7.13: the CLSID shell probe is retired).
 static void MicpeSeedExplorerClsidSmart(LPCTSTR clsid, LPCTSTR valueName,
                                         LPCTSTR exePath, int resId)
 {
@@ -2192,17 +1879,13 @@ static void MicpeSeedExplorerClsidSmart(LPCTSTR clsid, LPCTSTR valueName,
         }
     }
     if (!systemUsable && !broken) {
-        // No usable system value: remove any stale built-in override
-        // of ours first, then let the shell probe judge the true
-        // system default.
+        // No system value registered: remove any stale built-in
+        // override of ours first; the built-in is then written
+        // below as the gap-fill (no shell probe any more).
         if (oursFound[0])
             MicpeRemoveOurIconValue(HKEY_CURRENT_USER, keyPath, valueName, exePath);
         if (oursFound[1])
             MicpeRemoveOurIconValue(HKEY_LOCAL_MACHINE, keyPath, valueName, exePath);
-        if (MicpeShellProbeClsid(clsid)) {
-            StringCchCopy(reason, 128, TEXT("shell-default"));
-            systemUsable = TRUE;
-        }
     }
     TCHAR msg[512];
     if (systemUsable) {
@@ -2224,57 +1907,57 @@ static void MicpeSeedExplorerClsidSmart(LPCTSTR clsid, LPCTSTR valueName,
 // desktop namespace icons resolve through (Recycle Bin
 // empty/full, This PC). The Recycle Bin dual state rides the
 // named "empty"/"full" values; the unnamed default stays 303.
-struct MicpeIconSeedEntry { LPCTSTR key; LPCTSTR valueName; int resId; int probeKind; LPCTSTR probeArg; LPCTSTR explorerClsid; };
+struct MicpeIconSeedEntry { LPCTSTR key; LPCTSTR valueName; int resId; LPCTSTR explorerClsid; };
 static const MicpeIconSeedEntry kMicpeIconSeeds[] = {
-    { TEXT("Folder"), NULL, 300, MICPE_PROBE_DIR, NULL, NULL },
-    { TEXT("Directory"), NULL, 300, MICPE_PROBE_DIR, NULL, NULL },
-    { TEXT("Drive"), NULL, 301, MICPE_PROBE_DRIVE, NULL, NULL },
-    { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), NULL, 302, MICPE_PROBE_CLSID, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), NULL }, // This PC
-    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), NULL, 303, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL }, // Recycle Bin
-    { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), NULL, 318, MICPE_PROBE_CLSID, TEXT("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), NULL }, // Desktop (folder-desktop)
-    { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), NULL, 313, MICPE_PROBE_CLSID, TEXT("{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), NULL }, // Documents (folder-documents)
-    { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), NULL, 314, MICPE_PROBE_CLSID, TEXT("{374DE290-123F-4565-9164-39C4925E467B}"), NULL }, // Downloads (folder-downloads)
-    { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL, 315, MICPE_PROBE_CLSID, TEXT("{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL }, // Pictures (folder-pictures)
-    { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL, 316, MICPE_PROBE_CLSID, TEXT("{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL }, // Music (folder-music)
-    { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL, 317, MICPE_PROBE_CLSID, TEXT("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL }, // Videos (folder-videos)
-    { TEXT("txtfile"), NULL, 304, MICPE_PROBE_EXT, TEXT(".txt"), NULL },
-    { TEXT(".txt"), NULL, 304, MICPE_PROBE_EXT, TEXT(".txt"), NULL },
-    { TEXT(".log"), NULL, 304, MICPE_PROBE_EXT, TEXT(".log"), NULL },
-    { TEXT(".md"), NULL, 304, MICPE_PROBE_EXT, TEXT(".md"), NULL },
-    { TEXT(".ini"), NULL, 304, MICPE_PROBE_EXT, TEXT(".ini"), NULL },
-    { TEXT(".cfg"), NULL, 304, MICPE_PROBE_EXT, TEXT(".cfg"), NULL },
-    { TEXT(".png"), NULL, 305, MICPE_PROBE_EXT, TEXT(".png"), NULL },
-    { TEXT(".jpg"), NULL, 305, MICPE_PROBE_EXT, TEXT(".jpg"), NULL },
-    { TEXT(".jpeg"), NULL, 305, MICPE_PROBE_EXT, TEXT(".jpeg"), NULL },
-    { TEXT(".bmp"), NULL, 305, MICPE_PROBE_EXT, TEXT(".bmp"), NULL },
-    { TEXT(".gif"), NULL, 305, MICPE_PROBE_EXT, TEXT(".gif"), NULL },
-    { TEXT(".webp"), NULL, 305, MICPE_PROBE_EXT, TEXT(".webp"), NULL },
-    { TEXT(".zip"), NULL, 306, MICPE_PROBE_EXT, TEXT(".zip"), NULL },
-    { TEXT(".7z"), NULL, 306, MICPE_PROBE_EXT, TEXT(".7z"), NULL },
-    { TEXT(".rar"), NULL, 306, MICPE_PROBE_EXT, TEXT(".rar"), NULL },
-    { TEXT(".gz"), NULL, 306, MICPE_PROBE_EXT, TEXT(".gz"), NULL },
-    { TEXT(".tar"), NULL, 306, MICPE_PROBE_EXT, TEXT(".tar"), NULL },
-    { TEXT(".cab"), NULL, 306, MICPE_PROBE_EXT, TEXT(".cab"), NULL },
-    { TEXT(".mp3"), NULL, 308, MICPE_PROBE_EXT, TEXT(".mp3"), NULL },
-    { TEXT(".wav"), NULL, 308, MICPE_PROBE_EXT, TEXT(".wav"), NULL },
-    { TEXT(".flac"), NULL, 308, MICPE_PROBE_EXT, TEXT(".flac"), NULL },
-    { TEXT(".ogg"), NULL, 308, MICPE_PROBE_EXT, TEXT(".ogg"), NULL },
-    { TEXT(".mp4"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mp4"), NULL },
-    { TEXT(".mkv"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mkv"), NULL },
-    { TEXT(".avi"), NULL, 309, MICPE_PROBE_EXT, TEXT(".avi"), NULL },
-    { TEXT(".mov"), NULL, 309, MICPE_PROBE_EXT, TEXT(".mov"), NULL },
-    { TEXT(".webm"), NULL, 309, MICPE_PROBE_EXT, TEXT(".webm"), NULL },
-    { TEXT(".bat"), NULL, 311, MICPE_PROBE_EXT, TEXT(".bat"), NULL },
-    { TEXT(".cmd"), NULL, 311, MICPE_PROBE_EXT, TEXT(".cmd"), NULL },
-    { TEXT(".msi"), NULL, 311, MICPE_PROBE_EXT, TEXT(".msi"), NULL },
-    { TEXT("lnkfile"), NULL, 310, MICPE_PROBE_EXT, TEXT(".lnk"), NULL },
-    { TEXT("Unknown"), NULL, 307, MICPE_PROBE_NONE, NULL, NULL },
-    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("empty"), 303, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL },
-    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("full"), 312, MICPE_PROBE_CLSID, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"), NULL },
-    { NULL, NULL, 303, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
-    { NULL, TEXT("empty"), 303, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
-    { NULL, TEXT("full"), 312, MICPE_PROBE_CLSID, NULL, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
-    { NULL, NULL, 302, MICPE_PROBE_CLSID, NULL, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}") },
+    { TEXT("Folder"), NULL, 300, NULL },
+    { TEXT("Directory"), NULL, 300, NULL },
+    { TEXT("Drive"), NULL, 301, NULL },
+    { TEXT("CLSID\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), NULL, 302, NULL }, // This PC
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), NULL, 303, NULL }, // Recycle Bin
+    { TEXT("CLSID\\{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}"), NULL, 318, NULL }, // Desktop (folder-desktop)
+    { TEXT("CLSID\\{FDD39AD0-238F-46AF-9275-6C95439B08C1}"), NULL, 313, NULL }, // Documents (folder-documents)
+    { TEXT("CLSID\\{374DE290-123F-4565-9164-39C4925E467B}"), NULL, 314, NULL }, // Downloads (folder-downloads)
+    { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL, 315, NULL }, // Pictures (folder-pictures)
+    { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL, 316, NULL }, // Music (folder-music)
+    { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL, 317, NULL }, // Videos (folder-videos)
+    { TEXT("txtfile"), NULL, 304, NULL },
+    { TEXT(".txt"), NULL, 304, NULL },
+    { TEXT(".log"), NULL, 304, NULL },
+    { TEXT(".md"), NULL, 304, NULL },
+    { TEXT(".ini"), NULL, 304, NULL },
+    { TEXT(".cfg"), NULL, 304, NULL },
+    { TEXT(".png"), NULL, 305, NULL },
+    { TEXT(".jpg"), NULL, 305, NULL },
+    { TEXT(".jpeg"), NULL, 305, NULL },
+    { TEXT(".bmp"), NULL, 305, NULL },
+    { TEXT(".gif"), NULL, 305, NULL },
+    { TEXT(".webp"), NULL, 305, NULL },
+    { TEXT(".zip"), NULL, 306, NULL },
+    { TEXT(".7z"), NULL, 306, NULL },
+    { TEXT(".rar"), NULL, 306, NULL },
+    { TEXT(".gz"), NULL, 306, NULL },
+    { TEXT(".tar"), NULL, 306, NULL },
+    { TEXT(".cab"), NULL, 306, NULL },
+    { TEXT(".mp3"), NULL, 308, NULL },
+    { TEXT(".wav"), NULL, 308, NULL },
+    { TEXT(".flac"), NULL, 308, NULL },
+    { TEXT(".ogg"), NULL, 308, NULL },
+    { TEXT(".mp4"), NULL, 309, NULL },
+    { TEXT(".mkv"), NULL, 309, NULL },
+    { TEXT(".avi"), NULL, 309, NULL },
+    { TEXT(".mov"), NULL, 309, NULL },
+    { TEXT(".webm"), NULL, 309, NULL },
+    { TEXT(".bat"), NULL, 311, NULL },
+    { TEXT(".cmd"), NULL, 311, NULL },
+    { TEXT(".msi"), NULL, 311, NULL },
+    { TEXT("lnkfile"), NULL, 310, NULL },
+    { TEXT("Unknown"), NULL, 307, NULL },
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("empty"), 303, NULL },
+    { TEXT("CLSID\\{645FF040-5081-101B-9F08-00AA002F954E}"), TEXT("full"), 312, NULL },
+    { NULL, NULL, 303, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, TEXT("empty"), 303, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, TEXT("full"), 312, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}") },
+    { NULL, NULL, 302, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}") },
 };
 
 // TRUE when a DefaultIcon value is registered (non-empty) under
@@ -2289,7 +1972,7 @@ static BOOL MicpeDefaultIconRegistered(LPCTSTR keyPath, LPCTSTR valueName)
 
 // v0.7.9 fast seed stage. Runs before the desktop view is
 // created and must stay extraction-free: the probe stage's
-// per-entry shell probes cost ~306 s under QEMU TCG (builder
+// per-entry probes cost ~306 s under QEMU TCG (builder
 // run 367/368: desktop-first-frame at 306375 ms), which is the
 // whole boot delay this stage exists to remove. Entries with
 // no registered DefaultIcon value at all get the built-in
@@ -2303,8 +1986,8 @@ void MicpeSeedBuiltinIconsFast()
         return;
     // No-arrow overlay and the Recycle Bin desktop hiding go
     // first, before the view builds its image list (same reason
-    // as the probe stage: SHGetFileInfo caches the overlay icon
-    // named by Shell Icons 29 at first use).
+    // as the probe stage: the desktop view caches the overlay
+    // icon named by Shell Icons 29 at first use).
     MicpeSeedNoShortcutArrow(exePath);
     MicpeSeedHideRecycleDesktop();
     // v0.7.10: This PC gap-fill writes the imageres -109 direct
@@ -2371,12 +2054,12 @@ void MicpeSeedBuiltinIconsProbe()
     TCHAR exePath[MAX_PATH];
     if (GetModuleFileName(NULL, exePath, MAX_PATH) == 0)
         return;
-    // No shortcut arrow overlay FIRST: the probes below call
-    // SHGetFileInfo, which initialises the shell image list and
-    // caches the overlay icon named by Shell Icons 29 at that
-    // moment. (The fast stage already seeded it before the view
-    // was created; re-seeding here is idempotent and keeps this
-    // stage correct if it ever runs standalone.)
+    // No shortcut arrow overlay FIRST, before anything can
+    // initialise the shell image list and cache the overlay
+    // icon named by Shell Icons 29. (The fast stage already
+    // seeded it before the view was created; re-seeding here
+    // is idempotent and keeps this stage correct if it ever
+    // runs standalone.)
     MicpeSeedNoShortcutArrow(exePath);
     MicpeSeedHideRecycleDesktop();
     for (size_t i = 0; i < sizeof(kMicpeIconSeeds) / sizeof(kMicpeIconSeeds[0]); ++i) {
@@ -2384,8 +2067,7 @@ void MicpeSeedBuiltinIconsProbe()
         if (e.explorerClsid)
             MicpeSeedExplorerClsidSmart(e.explorerClsid, e.valueName, exePath, e.resId);
         else
-            MicpeSeedDefaultIconSmart(e.key, e.valueName, exePath, e.resId,
-                                      e.probeKind, e.probeArg);
+            MicpeSeedDefaultIconSmart(e.key, e.valueName, exePath, e.resId);
     }
     MicpeLog(TEXT("icon seeds done (system-first, built-in gap-fill)"));
 }
@@ -2407,7 +2089,7 @@ void MicpeSeedFirstRun()
     // v0.7.9: the icon seeds are NOT run here any more. This
     // function used to call the full probe stage a second time
     // (the desktop init had already run it before the view), so
-    // every shell probe ran twice before the first frame. The
+    // every probe ran twice before the first frame. The
     // fast stage ran before the view; the probe stage runs on
     // the seed worker thread the desktop starts after the
     // taskbar exists.
