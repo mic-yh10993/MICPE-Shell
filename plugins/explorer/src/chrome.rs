@@ -711,6 +711,7 @@ fn place_known(glyph: i32) -> Option<&'static str> {
         G_PICTURE => "pictures",
         G_MUSIC => "music",
         G_VIDEO => "videos",
+        G_GALLERY => "gallery",
         _ => return None,
     })
 }
@@ -737,9 +738,19 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
     if let Some(name) = place_known(glyph) {
         let px = (rc.right - rc.left).min(rc.bottom - rc.top);
         if px > 0 {
-            let (ic, src) = unsafe { winrust_common::shell_icon::known_with_source(name, px) };
-            let system_route = matches!(src, winrust_common::shell_icon::IconSource::Registry | winrust_common::shell_icon::IconSource::System);
-            if system_route && ic != 0 {
+            let (ic, src, detail) = unsafe { winrust_common::shell_icon::known_with_source_detail(name, px) };
+            // v0.7.14: a seeded built-in identity ICO (the seed
+            // wrote HKCU DefaultIcon -> MICPE-Shell.exe,-31x when
+            // the system icon was unusable) is a real identity
+            // icon and must draw; rejecting source=builtin here
+            // dropped Documents/Pictures/Music to the outline
+            // Fluent mask (the user's "auto fallback"). Only the
+            // fluent-mask fallback keeps the tinted-mask route.
+            let seeded_builtin = src == winrust_common::shell_icon::IconSource::Builtin
+                && !detail.contains("fluent-mask");
+            let place_route = matches!(src, winrust_common::shell_icon::IconSource::Registry | winrust_common::shell_icon::IconSource::System)
+                || seeded_builtin;
+            if place_route && ic != 0 {
                 let x = rc.left + ((rc.right - rc.left) - px) / 2;
                 let y = rc.top + ((rc.bottom - rc.top) - px) / 2;
                 if unsafe { winrust_common::shell_icon::draw(hdc as isize, ic, x, y, px) } {

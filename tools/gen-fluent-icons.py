@@ -192,6 +192,7 @@ ICO_SPECS: list[tuple[int, str, str, str, str | None, str | None, str]] = [
     (316, "folder-music.ico", "Folder", "filled", "folder_yellow", "Music Note 2", "folder base + Music Note 2 badge (MICPE composite)"),
     (317, "folder-videos.ico", "Folder", "filled", "folder_yellow", "Movies and TV", "folder base + Movies and TV badge (MICPE composite)"),
     (318, "folder-desktop.ico", "Folder", "filled", "folder_yellow", "Desktop", "folder base + Desktop badge (MICPE composite)"),
+    (321, "folder-gallery.ico", "Folder", "filled", "folder_yellow", "Image", "folder base + Image badge (MICPE composite); Gallery/Libraries nav entry, system route preferred"),
     (320, "settings.ico", "Settings", "color", "slate", None, "Settings color variant as-is (filled+slate fallback); v0.7.6 built-in Settings gear for the no-SystemSettings PE route"),
 ]
 
@@ -775,7 +776,7 @@ def fluent_micpe_ids() -> dict[str, list[str]]:
         "Arrow Download": ["icon.folder-downloads"],
         "Window Apps": ["icon.app"],
         "Document": ["icon.folder-documents"],
-        "Image": ["icon.folder-pictures"],
+        "Image": ["icon.folder-pictures", "icon.folder-gallery"],
         "Music Note 2": ["icon.folder-music"],
         "Movies and TV": ["icon.folder-videos"],
         "Desktop": ["icon.folder-desktop"],

@@ -1920,6 +1920,7 @@ static const MicpeIconSeedEntry kMicpeIconSeeds[] = {
     { TEXT("CLSID\\{33E28130-4E1E-4676-835A-98395C3BC3BB}"), NULL, 315, NULL }, // Pictures (folder-pictures)
     { TEXT("CLSID\\{4BD8D571-6D19-48D3-BE97-422220080E43}"), NULL, 316, NULL }, // Music (folder-music)
     { TEXT("CLSID\\{18989B1D-99B5-455B-841C-AB7C74E4DDFC}"), NULL, 317, NULL }, // Videos (folder-videos)
+    { TEXT("CLSID\\{031E4825-7B94-4DC3-B131-E946B44C8DD5}"), NULL, 321, NULL }, // Gallery/Libraries (folder-gallery)
     { TEXT("txtfile"), NULL, 304, NULL },
     { TEXT(".txt"), NULL, 304, NULL },
     { TEXT(".log"), NULL, 304, NULL },

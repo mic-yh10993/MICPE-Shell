@@ -2408,6 +2408,15 @@ public static class U32C {
   # source (Documents/Pictures/Music/Videos are builtin here by
   # design: the seed sabotage above forced built-in gap-fill).
   Assert ($logNow -match 'icon known:(drive|recycle|thispc|desktop|downloads):\d+:(light|dark) source=(registry|system)') 'nav place icons resolve from system chain (log)'
+  # v0.7.14: Gallery/Documents/Pictures/Music nav icons must
+  # resolve to an identity icon (registry/system, or the seeded
+  # built-in ICO), never the fluent-mask outline fallback the
+  # user reported as auto-fallback; and no Network nav row.
+  foreach ($navName in @('gallery','documents','pictures','music')) {
+    Assert ($logNow -match "icon known:${navName}:\d+:(light|dark) source=(registry|system|builtin) detail=(?!fluent-mask)") "v0714: nav $navName icon identity route (log)"
+  }
+  Assert ($logNow -match 'nav rows=[^\r\n]*图库') 'v0714: nav rows include Gallery (log)'
+  Assert ($logNow -notmatch 'nav rows=[^\r\n]*网络') 'v0714: no Network nav row (log)'
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
   # caption) is the system Explorer icon, not the generic app icon.
   Assert ($logNow -match 'icon known:explorer:\d+:(light|dark) source=(registry|system)') 'explorer window icon resolves from system chain (log)'

@@ -78,6 +78,15 @@ fn sources() -> &'static Mutex<HashMap<String, IconSource>> {
     SOURCES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Resolution detail per cache key (v0.7.14): callers that must
+/// tell a seeded built-in identity ICO (detail names the CLSID
+/// registration) from the Fluent-mask fallback (detail
+/// "fluent-mask") read it back through `known_with_source_detail`.
+fn details() -> &'static Mutex<HashMap<String, String>> {
+    static DETAILS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    DETAILS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -165,6 +174,7 @@ fn cached_with_source(
         return (e, src);
     }
     lock(sources()).insert(key.clone(), src);
+    lock(details()).insert(key.clone(), detail.clone());
     icon_log(&format!(
         "icon {key} source={} detail={detail} pid={}",
         src.name(),
@@ -1436,6 +1446,7 @@ fn known_name_for_parsing(path: &str, low: &str) -> Option<&'static str> {
         "{4BD8D571-6D19-48D3-BE97-422220080E43}" => "music",
         "{18989B1D-99B5-455B-841C-AB7C74E4DDFC}" => "videos",
         "{59031A47-3F72-44A7-89C5-5595FE6B30EE}" => "home",
+        "{031E4825-7B94-4DC3-B131-E946B44C8DD5}" => "gallery",
         "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}" => "network",
         "{60632754-C523-4B62-B45C-4172DA012619}" => "settings",
         _ => return None,
@@ -1975,7 +1986,7 @@ fn fluent_known(name: &str) -> Option<(u16, u32)> {
         "taskmgr" => (ICON_TASKMGR, grey),
         "drive" => (ICON_DRIVE, grey),
         "cmd" => (ICON_OPEN_CMD, grey),
-        "photo" | "personalization" | "theme" => (ICON_PHOTO, grey),
+        "photo" | "personalization" | "theme" | "gallery" => (ICON_PHOTO, grey),
         "wallpaper" => (ICON_PICTURES, grey),
         "sound" => (ICON_SOUND, grey),
         "bluetooth" => (ICON_BLUETOOTH, grey),
@@ -2140,6 +2151,16 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                         "Profile folder / imageres -3",
                     ),
                 ),
+            ),
+            // Gallery (Win11 nav entry, v0.7.14): the Libraries
+            // CLSID registration first; the direct imageres table
+            // is the fallback when no registration resolves.
+            "gallery" => or(
+                reg(
+                    reject_generic(clsid_icon("{031E4825-7B94-4DC3-B131-E946B44C8DD5}", None, px)),
+                    "CLSID Libraries DefaultIcon",
+                ),
+                sys(dll(&imageres, -1002, px), "direct imageres -1002"),
             ),
             "folder" => or(
                 reg(reject_generic(classes_icon("Folder", px)), r"HKCR\Folder\DefaultIcon"),
@@ -2330,6 +2351,20 @@ pub unsafe fn known_with_source(name: &str, px: i32) -> (isize, IconSource) {
         }
         builtin_known(name, px)
     })
+}
+
+/// `known_with_source` plus the resolution detail string (the
+/// same text the `icon known:... detail=...` log line carries).
+/// v0.7.14: the explorer nav pane needs it to tell a seeded
+/// built-in identity ICO (source=builtin, detail names the CLSID
+/// registration - a real identity icon that must draw) from the
+/// Fluent-mask fallback (source=builtin, detail="fluent-mask" -
+/// the tinted-mask route draws that one better).
+pub unsafe fn known_with_source_detail(name: &str, px: i32) -> (isize, IconSource, String) {
+    let (ic, src) = unsafe { known_with_source(name, px) };
+    let key = format!("known:{name}:{px}:{}", theme_tag());
+    let detail = lock(details()).get(&key).cloned().unwrap_or_default();
+    (ic, src, detail)
 }
 
 /// A named Windows icon for our own components and settings categories (see `known_with_source`).

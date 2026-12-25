@@ -761,7 +761,7 @@ pub fn rebuild_nav(s: &mut State) {
     };
     // v0.7.12 nav grouping (reference/Win11 design): home group,
     // collapsible quick-access group with pinned rows, then
-    // This PC / network. Grouping is presentation only; every
+    // This PC. Grouping is presentation only; every
     // row still navigates through the same PIDL chain.
     // Home (falls back to the profile folder when the Quick
     // Access folder object does not bind at all)
@@ -809,8 +809,22 @@ pub fn rebuild_nav(s: &mut State) {
             spawn_nav_drives(s);
         }
     }
-    add(s, "网络", chrome::G_NETWORK, crate::pidl_from_parsing("shell:NetworkPlacesFolder"), false, false);
+    // v0.7.14: no Network nav entry - PE has no network-sharing
+    // surface (user instruction 2026-12-25).
     sync_nav_selection(s);
+    // Nav row inventory for CI identity assertions (v0.7.14):
+    // logged once per distinct row set, not per rebuild.
+    {
+        static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+        let names = s.nav.iter().filter(|it| !it.name.is_empty())
+            .map(|it| it.name.as_str()).collect::<Vec<_>>().join("/");
+        if let Ok(mut last) = LAST.lock() {
+            if *last != names {
+                crate::log(&format!("nav rows={names}"));
+                *last = names;
+            }
+        }
+    }
 }
 
 pub fn sync_nav_selection(s: &mut State) {

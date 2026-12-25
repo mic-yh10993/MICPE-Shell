@@ -158,6 +158,7 @@ IDI_MICPE_FOLDER_VIDEOS ICON                    "res/micpe-icons/folder-videos.i
 IDI_MICPE_FOLDER_DESKTOP ICON                   "res/micpe-icons/folder-desktop.ico"
 IDI_MICPE_TRANSPARENT   ICON                    "res/micpe-icons/transparent.ico"
 IDI_MICPE_SETTINGS      ICON                    "res/micpe-icons/settings.ico"
+IDI_MICPE_FOLDER_GALLERY ICON                   "res/micpe-icons/folder-gallery.ico"
 IDI_ARROW_SELECTED      ICON                    "res/arrowsel.ico"
 IDI_APPICON             ICON                    "res/appicon.ico"
 IDI_FLOATING            ICON                    "res/floating.ico"
