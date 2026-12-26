@@ -882,8 +882,29 @@ pub fn icon_force_fallback() -> bool {
 
 /// A registry string value, trimmed; None when missing or empty.
 /// `name` "" reads the key's default value.
+///
+/// v0.7.16: HKCR is not assumed complete in PE. An HKCR path is
+/// resolved by manually merging the classes hives, per-user
+/// first (the order HKCR itself uses), then the 32-bit classes
+/// view (PE tool registrations often live only there), and only
+/// then HKCR as the system presents it. Design reference only
+/// (no code copied): Wine shell32 classes.c HCR_GetDefaultIconW
+/// (LGPL-2.1-or-later), GLib gcontenttype-win32.c two-hop lookup
+/// (LGPL-2.1-or-later), ReactOS shell32 (GPL, design only).
 fn reg_text(path: &str, name: &str) -> Option<String> {
-    crate::reg::get_text(path, name).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(sub) = path.strip_prefix(r"HKCR\") {
+        for merged in [
+            format!(r"HKCU\Software\Classes\{sub}"),
+            format!(r"HKLM\Software\Classes\{sub}"),
+            format!(r"HKLM\Software\Wow6432Node\Classes\{sub}"),
+        ] {
+            if let Some(v) = clean(crate::reg::get_text(&merged, name)) {
+                return Some(v);
+            }
+        }
+    }
+    clean(crate::reg::get_text(path, name))
 }
 
 /// Expand %VAR% references from the process environment; unknown
