@@ -1219,13 +1219,16 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
     g_Globals.load_config();
     MicpeStartupMark(TEXT("theme-loaded"));
     g_Globals.get_systeminfo();
+    MicpeStartupMark(TEXT("systeminfo-done"));
 
     if (startup_desktop) {
         WaitCursor wait;
 
         //create a ApplicationManager_DesktopShellWindow window for ClassicShell startmenu
         AM_DesktopShellWindow::Create();
+        MicpeStartupMark(TEXT("am-window-done"));
         g_Globals._hwndDesktop = DesktopWindow::Create();
+        MicpeStartupMark(TEXT("desktop-create-done"));
 #ifdef _USE_HDESK
         g_Globals._desktops.get_current_Desktop()->_hwndDesktop = g_Globals._hwndDesktop;
 #endif
@@ -1237,6 +1240,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
         // placeholders the icon chain provides.
         if (g_Globals._hwndDesktop)
             UpdateWindow(g_Globals._hwndDesktop);
+        MicpeStartupMark(TEXT("desktop-update-done"));
         MicpeStartupMark(TEXT("desktop-first-frame"));
         if (g_Globals._hwndDesktopBar) {
             MicpeStartupMark(TEXT("taskbar-ready"));

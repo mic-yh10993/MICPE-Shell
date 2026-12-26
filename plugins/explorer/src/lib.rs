@@ -1171,7 +1171,7 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
 }
 
 /// How an item open was requested. Default is the double-click
-/// policy (folders open a new window, v0.7.8); SameWindow is the
+/// policy (folders navigate in place, v0.7.15); SameWindow is the
 /// explicit in-window navigation (nav pane, breadcrumbs, context
 /// "打开"); NewWindow is the explicit new-window/new-tab request
 /// (middle click, Ctrl+T, context menu entries — tabs map to a
@@ -1235,11 +1235,13 @@ fn open_pidl_depth(s: &mut State, p: Pidl, mode: OpenMode, depth: u32) {
     log(&format!("open-pidl known={} path='{path}' folder={} mode={} depth={depth}", known.unwrap_or("-"), is_folder as u8, match mode { OpenMode::Default => "default", OpenMode::SameWindow => "same", OpenMode::NewWindow => "new" }));
     if is_folder {
         match mode {
-            OpenMode::SameWindow => {
-                browser::navigate(s, p, true);
+            // v0.7.15: Default (double-click) navigates in place;
+            // only the explicit NewWindow request stacks a window.
+            OpenMode::NewWindow => {
+                browser::open_new_window(&p);
             }
             _ => {
-                browser::open_new_window(&p);
+                browser::navigate(s, p, true);
             }
         }
         return;
@@ -1360,10 +1362,19 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
                         SetBkMode(hdc, TRANSPARENT as i32);
                         SetTextColor(hdc, s.theme.text);
+                        // v0.7.15: repaint visible items only. The
+                        // all-items loop made large-icon view (and
+                        // every icon-ready repaint) walk the whole
+                        // folder on the UI thread.
+                        let mut lvrc: RECT = std::mem::zeroed();
+                        GetClientRect(lv, &mut lvrc);
                         for item in 0..count {
                             let mut lrc: RECT = std::mem::zeroed();
                             lrc.left = 2; // LVIR_LABEL
                             if SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut lrc as *mut _ as LPARAM) == 0 {
+                                continue;
+                            }
+                            if lrc.bottom < lvrc.top || lrc.top > lvrc.bottom {
                                 continue;
                             }
                             let mut irc: RECT = std::mem::zeroed();
@@ -1396,11 +1407,19 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                                 DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                             } else {
                                 // light theme: cover DefView's icon
-                                // with the async one on the item face
+                                // and label face (v0.7.15: the label
+                                // rect was left unfilled, so a view
+                                // -mode switch left ghost labels/icons
+                                // from the previous layout) with the
+                                // async icon on the item face.
                                 let brush = CreateSolidBrush(face);
+                                FillRect(hdc, &lrc, brush);
                                 FillRect(hdc, &irc, brush);
                                 DeleteObject(brush as _);
                                 draw_item_icon(hdc, s, item, &name, &irc);
+                                let mut tr = lrc;
+                                tr.left += 2;
+                                DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
                             }
                         }
                         if !of.is_null() {
@@ -2202,6 +2221,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     s.nav_scroll = (s.nav_scroll - delta / 120 * s.sc(chrome::NAV_ROW)).clamp(0, max_scroll);
                     s.invalidate();
                     return 0;
+                }
+                // v0.7.15: WM_MOUSEWHEEL goes to the focus window;
+                // when focus sits on the frame/search box the wheel
+                // over the file view was dropped by DefWindowProc
+                // (field: explorer wheel dead). Forward it to the
+                // listview, which scrolls natively. lp already
+                // carries screen coordinates, as the listview
+                // expects for WM_MOUSEWHEEL.
+                if !s.h_listview.is_null() && IsWindow(s.h_listview) != 0 {
+                    let vr = chrome::view_rect(s);
+                    if chrome::pt_in(&vr, pt) {
+                        return SendMessageW(s.h_listview, WM_MOUSEWHEEL, wp, lp);
+                    }
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }

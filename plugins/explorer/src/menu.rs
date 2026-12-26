@@ -137,6 +137,14 @@ fn verb_glyph(verb: &str) -> i32 {
         "includeinlibrary" | "library" => chrome::G_FOLDER_ADD,
         "personalize" => chrome::G_PERSONALIZE,
         "display" => chrome::G_DISPLAY,
+        // v0.7.15: view-mode verbs (context 查看 submenu) and the
+        // modern share verb fell through to the generic document
+        // glyph in the field; map the whole verb families.
+        v if v.starts_with("viewlogical") || v.starts_with("view") => chrome::G_VIEW,
+        v if v.contains("modernshare") || v.contains("share") => chrome::G_SHARE,
+        v if v.contains("sort") => chrome::G_SORT,
+        v if v.contains("group") => chrome::G_GROUP,
+        v if v.contains("open") => chrome::G_OPEN,
         _ => chrome::G_FILE,
     }
 }
@@ -165,8 +173,13 @@ fn text_glyph(text: &str) -> i32 {
     if has("排序") { return chrome::G_SORT; }
     if has("分组") { return chrome::G_GROUP; }
     if has("查看") { return chrome::G_VIEW; }
+    // v0.7.15: 查看 submenu entries carry no verb; their text is
+    // the only class signal (field: all generic document icons).
+    if has("图标") || has("列表") || has("详细信息") || has("平铺") || has("内容") { return chrome::G_VIEW; }
+    if has("自动排列") || has("对齐到网格") { return chrome::G_GROUP; }
     if has("打开") { return chrome::G_OPEN; }
     if has("设置") { return chrome::G_SETTINGS; }
+    if t.contains("(:)") || (t.contains("(") && t.contains(":)")) { return chrome::G_THISPC; }
     chrome::G_FILE
 }
 

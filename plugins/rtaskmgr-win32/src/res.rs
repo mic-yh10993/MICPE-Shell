@@ -50,12 +50,25 @@ fn load(path: &str) -> Res {
         // keeps icon == 0.
         if std::path::Path::new(path).exists() {
             let lower = path.to_lowercase();
-            let ic = if lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".cpl") || lower.ends_with(".scr") || lower.ends_with(".ocx") {
-                winrust_common::shell_icon::app_icon(path, 20)
-            } else {
-                winrust_common::shell_icon::file(path, 20)
-            };
-            r.icon = if ic != 0 && winrust_common::shell_icon::usable(ic, 20) { ic } else { 0 };
+            // v0.7.15: size ladder. A single 20px request left
+            // processes whose icon group has no usable 20px entry
+            // (our own MICPE-TaskMgr.exe included, field
+            // source=none) on the generic placeholder; 24/16/32
+            // are the sizes icon groups actually carry, and the
+            // row draw scales to 20.
+            let mut found = 0;
+            for px in [20, 24, 16, 32] {
+                let ic = if lower.ends_with(".exe") || lower.ends_with(".dll") || lower.ends_with(".cpl") || lower.ends_with(".scr") || lower.ends_with(".ocx") {
+                    winrust_common::shell_icon::app_icon(path, px)
+                } else {
+                    winrust_common::shell_icon::file(path, px)
+                };
+                if ic != 0 && winrust_common::shell_icon::usable(ic, px) {
+                    found = ic;
+                    break;
+                }
+            }
+            r.icon = found;
         }
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);

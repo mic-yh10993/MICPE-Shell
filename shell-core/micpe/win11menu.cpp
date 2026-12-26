@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Win11-style context menu surface; see win11menu.h.
 
 #include <precomp.h>
@@ -113,6 +113,13 @@ int VerbGlyph(LPCWSTR verb) {
     if (!_wcsicmp(verb, L"includeinlibrary") || !_wcsicmp(verb, L"library")) return GL_FOLDER_ADD;
     if (!_wcsicmp(verb, L"personalize")) return GL_PERSONALIZE;
     if (!_wcsicmp(verb, L"display")) return GL_DISPLAY;
+    // v0.7.15: verb families (view-mode submenu verbs, modern
+    // share) fell through to the generic document glyph.
+    if (!_wcsnicmp(verb, L"view", 4)) return GL_VIEW;
+    if (wcsstr(verb, L"ModernShare") || wcsstr(verb, L"share")) return GL_SHARE;
+    if (wcsstr(verb, L"sort")) return GL_SORT;
+    if (wcsstr(verb, L"group")) return GL_GROUP;
+    if (wcsstr(verb, L"open")) return GL_OPEN;
     return GL_FILE;
 }
 
@@ -138,6 +145,9 @@ int TextGlyph(const String &text) {
     if (has(TEXT("排序"))) return GL_SORT;
     if (has(TEXT("分组"))) return GL_GROUP;
     if (has(TEXT("查看"))) return GL_VIEW;
+    if (has(TEXT("图标")) || has(TEXT("列表")) || has(TEXT("详细信息")) ||
+        has(TEXT("平铺")) || has(TEXT("内容"))) return GL_VIEW;
+    if (has(TEXT("自动排列")) || has(TEXT("对齐到网格"))) return GL_GROUP;
     if (has(TEXT("打开"))) return GL_OPEN;
     if (has(TEXT("设置"))) return GL_SETTINGS;
     return GL_FILE;

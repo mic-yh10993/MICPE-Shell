@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows_sys::Win32::System::Ole::CF_HDROP;
-use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE};
 use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVIS_SELECTED};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
@@ -117,6 +117,13 @@ pub fn apply_view_mode(s: &State) {
             let mut sz = 0;
             let _ = fv.GetViewModeAndIconSize(&mut cur, &mut sz);
             crate::log(&format!("current viewmode={} iconsize={sz}", cur.0));
+            // v0.7.15: erase the whole view after a mode switch;
+            // without it the previous layout's icons/labels ghost
+            // through in the no-DWM PE (field large-icons ghost).
+            if !s.view_hwnd.is_null() {
+                RedrawWindow(s.view_hwnd, null_mut(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            }
+            s.invalidate();
         }
     }
 }

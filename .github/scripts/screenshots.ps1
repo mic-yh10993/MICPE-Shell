@@ -1440,6 +1440,12 @@ try {
   foreach ($stage in @('process-start','theme-loaded','desktop-first-frame','taskbar-ready','startmenu-ready')) {
     Assert ($bootLog -match "startup: $stage \d+") "startup mark present: $stage"
   }
+  # v0.7.15: segmented marks across the seed-fast -> taskbar
+  # segment (the PE 300s first-frame jump lives in there; each
+  # system call boundary is now attributable from the log).
+  foreach ($stage in @('systeminfo-done','am-window-done','seed-fast-done','desktop-view-object-done','desktop-view-window-begin','desktop-view-window-done','desktop-ui-activate-done','desktop-arrange-done','desktop-shell-window-done','desktop-notify-register-done','taskbar-create-begin','taskbar-win11-buttons-done','taskbar-child-done','taskbar-notify-area-done','taskbar-created-broadcast-done','taskbar-quicklaunch-done','taskbar-rebar-done','taskbar-startmenu-root-done','taskbar-create-done','desktop-hotkeys-done','desktop-create-done','desktop-update-done')) {
+    Assert ($bootLog -match "startup: $stage \d+") "v0715 startup segment mark present: $stage"
+  }
   # v0.7.9: the probe-driven icon seeds run on a worker thread
   # after the first frame. seed-done must land, and the
   # desktop-first-frame mark must precede it both in log
@@ -1485,6 +1491,11 @@ try {
     $hv = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$panel" -Name '{645FF040-5081-101B-9F08-00AA002F954E}' -ErrorAction SilentlyContinue).'{645FF040-5081-101B-9F08-00AA002F954E}'
     Log "HideDesktopIcons $panel recycle=$hv"
     Assert ($hv -eq 1) "seed: Recycle Bin hidden on desktop ($panel)"
+    # v0.7.15: This PC seeded visible (0) in the same panels
+    # (Win11 default hides it; field desktop had no This PC).
+    $tv = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\$panel" -Name '{20D04FE0-3AEA-1069-A2D8-08002B30309D}' -ErrorAction SilentlyContinue).'{20D04FE0-3AEA-1069-A2D8-08002B30309D}'
+    Log "HideDesktopIcons $panel thispc=$tv"
+    Assert ($tv -eq 0) "v0715 seed: This PC visible on desktop ($panel)"
   }
   # v0.7.2: the shortcut overlay icon (Shell Icons 29) must be the
   # built-in transparent icon in both hives the core seeds.

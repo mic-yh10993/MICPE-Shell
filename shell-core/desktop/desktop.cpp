@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright 2003, 2004, 2005 Martin Fuchs
  *
  * This library is free software; you can redistribute it and/or
@@ -328,6 +328,7 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     // running it here cost ~306 s under QEMU TCG and it ran
     // twice (builder run 367/368).
     MicpeSeedBuiltinIconsFast();
+    MicpeStartupMark(TEXT("seed-fast-done"));
 
     HRESULT hr = GetDesktopFolder()->CreateViewObject(_hwnd, IID_IShellView, (void **)&_pShellView);
     /* also possible:
@@ -340,6 +341,7 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
 
         HRESULT hr = SHCreateShellFolderView(&sfv_create, &_pShellView);
     */
+    MicpeStartupMark(TEXT("desktop-view-object-done"));
     HWND hWndView = 0;
 
     if (SUCCEEDED(hr)) {
@@ -371,7 +373,9 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             LOG(FmtString(TEXT("desktop view rect %d,%d-%d,%d"), rect.left, rect.top, rect.right, rect.bottom));
         }
 
+        MicpeStartupMark(TEXT("desktop-view-window-begin"));
         hr = _pShellView->CreateViewWindow(NULL, &fs, this, &rect, &hWndView);
+        MicpeStartupMark(TEXT("desktop-view-window-done"));
 
         ///@todo use IShellBrowser::GetViewStateStream() to restore previous view state -> see SHOpenRegStream()
 
@@ -391,11 +395,13 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             _pDesktopShellView = new DesktopShellView(hWndView, _pShellView);
 
             _pShellView->UIActivate(SVUIA_ACTIVATE_FOCUS);
+            MicpeStartupMark(TEXT("desktop-ui-activate-done"));
 
             // MICPE-Shell v0.5.1: view hosted and icon size set; pin the
             // grid spacing and arrange so icons land on the grid even
             // when the image has no saved desktop view state.
             _pDesktopShellView->ArrangeIcons();
+            MicpeStartupMark(TEXT("desktop-arrange-done"));
 
             /*
                 IShellView2* pShellView2;
@@ -423,6 +429,7 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             SetShellWindow(_hwnd);
     }
 
+    MicpeStartupMark(TEXT("desktop-shell-window-done"));
     SHChangeNotifyEntry ps;
     LPITEMIDLIST pidlDesktop;
     SHGetSpecialFolderLocation(NULL, CSIDL_DESKTOP, &pidlDesktop);
@@ -435,15 +442,19 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
     _hSHNotify = SHChangeNotifyRegister(_hwnd, fSources,
                                         SHCNE_CREATE | SHCNE_MKDIR, WM_SHNOTIFY, 1, &ps);
 
+    MicpeStartupMark(TEXT("desktop-notify-register-done"));
     // create the explorer bar
     if (JCFG_TB(2, "notaskbar").ToBool() == FALSE) {
+        MicpeStartupMark(TEXT("taskbar-create-begin"));
         _desktopBar = DesktopBar::Create();
+        MicpeStartupMark(TEXT("taskbar-create-done"));
         g_Globals._hwndDesktopBar = _desktopBar;
     } else {
         NotifySetWorkArea();
     }
 
     RegisterHotkeys();
+    MicpeStartupMark(TEXT("desktop-hotkeys-done"));
 
     // MICPE-Shell: best-effort Ctrl+Alt+Del capture hook.
     // Neither may block startup.

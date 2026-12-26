@@ -355,21 +355,26 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
     _hwndSearchWin11 = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SEARCH);
     _hwndShowDesktop = Win11BarButton::Create(_hwnd, Win11BarButton::KIND_SHOWDESKTOP);
     _hwndStatus = Win11StatusCluster::Create(_hwnd);
+    MicpeStartupMark(TEXT("taskbar-win11-buttons-done"));
 
     // create task bar
     _hwndTaskBar = TaskBar::Create(_hwnd);
+    MicpeStartupMark(TEXT("taskbar-child-done"));
 
     if (!g_Globals._SHRestricted || !SHRestricted(REST_NOTRAYITEMSDISPLAY))
         // create tray notification area
         _hwndNotify = NotifyArea::Create(_hwnd);
 
 
+    MicpeStartupMark(TEXT("taskbar-notify-area-done"));
     // notify all top level windows about the successfully created desktop bar
     SendNotifyMessage(HWND_BROADCAST, WM_TASKBARCREATED, 0, 0);
+    MicpeStartupMark(TEXT("taskbar-created-broadcast-done"));
 
     //LoadSSO(); /* load in main() by SSOThread */
 
     _hwndQuickLaunch = QuickLaunchBar::Create(_hwnd);
+    MicpeStartupMark(TEXT("taskbar-quicklaunch-done"));
 
     SetTimer(_hwnd, 0, 1000, NULL);
 
@@ -427,7 +432,9 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
     RegisterHotkeys();
 
     // prepare Startmenu, but hide it for now
+    MicpeStartupMark(TEXT("taskbar-rebar-done"));
     _startMenuRoot = GET_WINDOW(StartMenuRoot, StartMenuRoot::Create(_hwndStartButton, STARTMENUROOT_ICON_SIZE));
+    MicpeStartupMark(TEXT("taskbar-startmenu-root-done"));
     _startMenuRoot->_hwndStartButton = _hwndStartButton;
 
     // v0.7.0: apply JS_TASKBAR.style/alignment now that every child

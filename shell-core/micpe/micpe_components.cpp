@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // MICPE-Shell core component wiring. See micpe_components.h and
 // shell-core/README.md ("组件接线约定") for the shared conventions.
 //
@@ -1672,15 +1672,28 @@ static void MicpeSeedHideRecycleDesktop()
                 rc = RegCreateKeyEx(roots[i], keyPath, 0, NULL, REG_OPTION_BACKUP_RESTORE,
                                     KEY_WRITE, NULL, &key, NULL);
             }
+            LONG rcThisPc = rc;
             if (rc == ERROR_SUCCESS) {
                 DWORD one = 1;
                 rc = RegSetValueEx(key, TEXT("{645FF040-5081-101B-9F08-00AA002F954E}"),
                                    0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+                // v0.7.15: This PC is hidden by default on Win11
+                // (absent value = hidden for this CLSID), and the
+                // field PE desktop showed no This PC icon at all.
+                // Seed it visible (0) in the same panels/hives so
+                // the desktop namespace enumerates it; the Recycle
+                // Bin stays hidden per the v0.7.3 directive.
+                DWORD zero = 0;
+                rcThisPc = RegSetValueEx(key, TEXT("{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+                                         0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
                 RegCloseKey(key);
             }
             TCHAR msg[384];
             StringCchPrintf(msg, 384, TEXT("seed HideDesktopIcons %s %s recycle=1 rc=%ld"),
                             i == 0 ? TEXT("HKCU") : TEXT("HKLM"), panels[p], rc);
+            MicpeSeedLog(msg);
+            StringCchPrintf(msg, 384, TEXT("seed HideDesktopIcons %s %s thispc=0 rc=%ld"),
+                            i == 0 ? TEXT("HKCU") : TEXT("HKLM"), panels[p], rcThisPc);
             MicpeSeedLog(msg);
         }
     }
