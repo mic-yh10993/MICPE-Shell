@@ -1446,6 +1446,8 @@ try {
   foreach ($stage in @('systeminfo-done','am-window-done','seed-fast-done','desktop-view-object-done','desktop-view-window-begin','desktop-view-window-done','desktop-ui-activate-done','desktop-arrange-done','desktop-shell-window-done','desktop-notify-register-done','taskbar-create-begin','taskbar-win11-buttons-done','taskbar-child-done','taskbar-notify-area-done','taskbar-created-broadcast-done','taskbar-quicklaunch-done','taskbar-rebar-done','taskbar-startmenu-root-done','taskbar-create-done','desktop-hotkeys-done','desktop-create-done','desktop-update-done')) {
     Assert ($bootLog -match "startup: $stage \d+") "v0715 startup segment mark present: $stage"
   }
+  # v0.7.16: desktop enumeration census inside the 300s segment.
+  Assert ($bootLog -match 'startup: desktop-enum-done-n-?\d+ \d+') 'v0716 desktop enum census mark present'
   # v0.7.9: the probe-driven icon seeds run on a worker thread
   # after the first frame. seed-done must land, and the
   # desktop-first-frame mark must precede it both in log
@@ -1911,11 +1913,12 @@ public static class IconLoc {
   $cmdIconPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 92 560 120
   Log "command bar strip non-bg pixels: $cmdIconPx"
   Assert ($cmdIconPx -gt 400) 'Fluent command-bar icons render (non-blank strip)'
-  # v0.7.12: tab strip (active tab icon/title/close + new-window
-  # button) renders in the caption row, not blank chrome.
-  $tabPx = NonBgPixels (Join-Path $shots 'explorer.png') 12 12 262 40
-  Log "tab strip non-bg pixels: $tabPx"
-  Assert ($tabPx -gt 200) 'v0712: tab strip renders (non-blank caption tab)'
+  # v0.7.16: multi-tab removed; the caption row carries the
+  # place icon + title only (non-blank), and no tab strip.
+  $capPx = NonBgPixels (Join-Path $shots 'explorer.png') 12 12 262 40
+  Log "caption title non-bg pixels: $capPx"
+  Assert ($capPx -gt 100) 'v0716: caption icon/title renders (tabs removed)'
+  Assert (WaitLogMatch 'window cascade count=\d+ off=\d+' 6) 'v0716: new windows cascade (log)'
   Start-Sleep -Milliseconds 1200
   if (Test-Path $openLog) { Log '--- open log after explorer capture ---'; Get-Content $openLog -Tail 40 | ForEach-Object { Log $_ } }
   [U32]::PostMessage($fw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

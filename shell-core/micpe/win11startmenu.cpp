@@ -548,7 +548,9 @@ HICON DirectReadIcon(LPCTSTR path, int index, int size)
     if (!icon || !IconHasVisiblePixels(icon)) {
         if (icon)
             DestroyIcon(icon);
-        cache[key] = NULL;
+        // v0.7.16: no negative caching (see micpe_components):
+        // a target missing at first scan must not stay unknown
+        // for the whole session.
         return NULL;
     }
     cache[key] = icon;
@@ -629,7 +631,9 @@ HICON BuiltinIconForPath(LPCTSTR path, int size)
         if (ext == TEXT("jpg") || ext == TEXT("jpeg") || ext == TEXT("png") || ext == TEXT("bmp") ||
             ext == TEXT("gif") || ext == TEXT("webp") || ext == TEXT("tif") || ext == TEXT("tiff"))
             resId = IDI_MICPE_IMAGE;
-        else if (ext == TEXT("txt") || ext == TEXT("md") || ext == TEXT("log") || ext == TEXT("ini") || ext == TEXT("rtf"))
+        else if (ext == TEXT("txt") || ext == TEXT("md") || ext == TEXT("log") || ext == TEXT("ini") || ext == TEXT("rtf") ||
+                 ext == TEXT("doc") || ext == TEXT("docx") || ext == TEXT("xls") || ext == TEXT("xlsx") ||
+                 ext == TEXT("ppt") || ext == TEXT("pptx") || ext == TEXT("pdf") || ext == TEXT("odt"))
             resId = IDI_MICPE_TEXT;
         else if (ext == TEXT("zip") || ext == TEXT("7z") || ext == TEXT("rar") || ext == TEXT("tar") ||
                  ext == TEXT("gz") || ext == TEXT("iso"))
@@ -4338,12 +4342,22 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                           low.compare(low.size() - 4, 4, TEXT(".ico")) == 0));
                     if (direct) {
                         String target = fh.path;
+                        int iconIndex = 0;
                         if (low.compare(low.size() - 4, 4, TEXT(".lnk")) == 0) {
-                            String resolved = ResolveLinkTargetPath(fh.path.c_str());
-                            if (!resolved.empty())
-                                target = resolved;
+                            // v0.7.16: the shortcut's own icon
+                            // location first (PECMD tool shortcuts
+                            // point it at the tool exe), then the
+                            // resolved target.
+                            String iconLoc = ResolveLinkIconLocation(fh.path.c_str(), &iconIndex);
+                            if (!iconLoc.empty())
+                                target = iconLoc;
+                            else {
+                                String resolved = ResolveLinkTargetPath(fh.path.c_str());
+                                if (!resolved.empty())
+                                    target = resolved;
+                            }
                         }
-                        fh.icon24 = DirectReadIcon(target.c_str(), 0, iconSize);
+                        fh.icon24 = DirectReadIcon(target.c_str(), iconIndex, iconSize);
                     }
                 }
                 if (!fh.icon24)

@@ -599,6 +599,14 @@ static HICON MicpeDirectResourceShared(LPCTSTR path, int index, int size)
         result = MicpeDirectResourceFromModule(mod, index, size);
         FreeLibrary(mod);
     }
+    // v0.7.16: negative results are NOT cached. The first scan
+    // can run before PECMD has created the shortcuts / tool
+    // targets exist; caching the miss poisoned the whole session
+    // (field: search results all unknown icons). A miss retries
+    // on the next surface open; the file-exists check keeps the
+    // retry cheap.
+    if (!result)
+        return NULL;
     MicpeIconCacheStore(key, result);
     HICON canonical = NULL;
     MicpeIconCacheLookup(key, canonical);
@@ -2063,6 +2071,8 @@ void MicpeSeedBuiltinIconsFast()
 // The caller posts the completion back to the desktop window,
 // which broadcasts the association change, refreshes the view
 // and marks seed-done.
+void MicpeFixDesktopShortcutIcons(); // defined below the probe stage
+
 void MicpeSeedBuiltinIconsProbe()
 {
     TCHAR exePath[MAX_PATH];
@@ -2084,6 +2094,86 @@ void MicpeSeedBuiltinIconsProbe()
             MicpeSeedDefaultIconSmart(e.key, e.valueName, exePath, e.resId);
     }
     MicpeLog(TEXT("icon seeds done (system-first, built-in gap-fill)"));
+    MicpeFixDesktopShortcutIcons();
+}
+
+// v0.7.16: desktop shortcut icon locations. The desktop view is
+// the system DefView; a PECMD tool shortcut without an explicit
+// icon location leaves DefView to resolve the target through the
+// shell icon chain, which in PE hands back the generic white
+// document (field: WinNTSetup desktop icon). When the shortcut
+// carries no icon location and the target's own icon resource
+// direct-reads cleanly, write the location explicitly
+// (target,0) so DefView reads the exe resource directly. Runs
+// on the post-first-frame seed worker; the completion path
+// broadcasts SHCNE_ASSOCCHANGED + Refresh, so the corrected
+// icons appear without a restart. Every verdict is logged.
+static void MicpeFixOneDesktopShortcut(LPCTSTR linkPath)
+{
+    IShellLink *link = NULL;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                IID_IShellLink, (void **)&link)) || !link)
+        return;
+    IPersistFile *persist = NULL;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, (void **)&persist)) && persist) {
+        if (SUCCEEDED(persist->Load(linkPath, STGM_READWRITE))) {
+            TCHAR iconPath[MAX_PATH] = TEXT("");
+            int iconIndex = 0;
+            link->GetIconLocation(iconPath, MAX_PATH, &iconIndex);
+            if (!iconPath[0]) {
+                TCHAR target[MAX_PATH] = TEXT("");
+                WIN32_FIND_DATA fd;
+                if (SUCCEEDED(link->GetPath(target, MAX_PATH, &fd, SLGP_RAWPATH)) && target[0]) {
+                    TCHAR expanded[MAX_PATH];
+                    DWORD len = ExpandEnvironmentStrings(target, expanded, MAX_PATH);
+                    LPCTSTR tgt = (len > 0 && len <= MAX_PATH) ? expanded : target;
+                    HICON probe = MicpeDirectResourceIcon(tgt, 0, 32);
+                    TCHAR msg[512];
+                    if (probe) {
+                        DestroyIcon(probe);
+                        if (SUCCEEDED(link->SetIconLocation(tgt, 0)) &&
+                            SUCCEEDED(persist->Save(linkPath, TRUE))) {
+                            StringCchPrintf(msg, 512, TEXT("desktop-lnk-icon fixed link=%s target=%s"), linkPath, tgt);
+                        } else {
+                            StringCchPrintf(msg, 512, TEXT("desktop-lnk-icon save-failed link=%s target=%s"), linkPath, tgt);
+                        }
+                    } else {
+                        StringCchPrintf(msg, 512, TEXT("desktop-lnk-icon no-direct-icon link=%s target=%s"), linkPath, tgt);
+                    }
+                    MicpeSeedLog(msg);
+                }
+            }
+        }
+        persist->Release();
+    }
+    link->Release();
+}
+
+void MicpeFixDesktopShortcutIcons()
+{
+    HRESULT hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    const int csidls[2] = { CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY };
+    for (int c = 0; c < 2; ++c) {
+        TCHAR dir[MAX_PATH] = TEXT("");
+        if (FAILED(SHGetFolderPath(NULL, csidls[c], NULL, SHGFP_TYPE_CURRENT, dir)) || !dir[0])
+            continue;
+        TCHAR pattern[MAX_PATH];
+        StringCchPrintf(pattern, MAX_PATH, TEXT("%s\\*.lnk"), dir);
+        WIN32_FIND_DATA fd;
+        HANDLE find = FindFirstFile(pattern, &fd);
+        if (find == INVALID_HANDLE_VALUE)
+            continue;
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            TCHAR linkPath[MAX_PATH];
+            StringCchPrintf(linkPath, MAX_PATH, TEXT("%s\\%s"), dir, fd.cFileName);
+            MicpeFixOneDesktopShortcut(linkPath);
+        } while (FindNextFile(find, &fd));
+        FindClose(find);
+    }
+    if (SUCCEEDED(hrInit))
+        CoUninitialize();
 }
 
 void MicpeSeedFirstRun()

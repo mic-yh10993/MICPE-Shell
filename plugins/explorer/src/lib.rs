@@ -337,9 +337,7 @@ pub struct State {
     pub scale: f32,
     // layout
     pub rc_caption: RECT,
-    pub rc_tab: RECT,
-    pub rc_tab_close: RECT,
-    pub rc_tab_new: RECT,
+    pub rc_caption_title: RECT,
     pub rc_btn_min: RECT,
     pub rc_btn_max: RECT,
     pub rc_btn_close: RECT,
@@ -470,7 +468,25 @@ fn default_window_rect() -> (i32, i32, i32, i32) {
     let (ww, wh) = ((wa.right - wa.left).max(320), (wa.bottom - wa.top).max(240));
     let w = ((1100.0 * scale).round() as i32).min(ww * 85 / 100).max(320);
     let h = ((720.0 * scale).round() as i32).min(wh * 85 / 100).max(240);
-    (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
+    // v0.7.16 cascade: every window used to open at the exact
+    // centred rect, so closing/minimising a child revealed an
+    // identical-looking parent and read as "navigate back"
+    // (field report). Offset by the number of explorer windows
+    // already open so parent and child are visibly two windows.
+    let mut count = 0i32;
+    unsafe {
+        let mut hwnd = FindWindowExW(null_mut(), null_mut(), wide("MicpeExplorerWindowClass").as_ptr(), null_mut());
+        while !hwnd.is_null() {
+            count += 1;
+            hwnd = FindWindowExW(null_mut(), hwnd, wide("MicpeExplorerWindowClass").as_ptr(), null_mut());
+        }
+    }
+    let step = (28.0 * scale).round() as i32;
+    let off = step * (count % 8);
+    let x = (wa.left + (ww - w) / 2 + off).min((wa.right - w).max(wa.left));
+    let y = (wa.top + (wh - h) / 2 + off).min((wa.bottom - h).max(wa.top));
+    log(&format!("window cascade count={count} off={off}"));
+    (x, y, w, h)
 }
 
 /// Force the non-client frame plus client area to repaint now.
@@ -586,9 +602,7 @@ pub fn run() {
             font_semi: null_mut(),
             scale: 1.0,
             rc_caption: RECT::default(),
-            rc_tab: RECT::default(),
-            rc_tab_close: RECT::default(),
-            rc_tab_new: RECT::default(),
+            rc_caption_title: RECT::default(),
             rc_btn_min: RECT::default(),
             rc_btn_max: RECT::default(),
             rc_btn_close: RECT::default(),
@@ -829,15 +843,8 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
             }
             return true;
         }
-        if ctrl && vk == b'T' as u16 {
-            // New-tab request: tabs map to a new window until a
-            // tab strip exists (logged for CI).
-            log("tab-open via=ctrl+t fallback=new-window");
-            if let Some(p) = &s.pidl {
-                browser::open_new_window(p);
-            }
-            return true;
-        }
+        // v0.7.16: Ctrl+T removed with multi-tab (Ctrl+N opens a
+        // new window).
         if vk == VK_F5 {
             if let Some(v) = &s.view { unsafe { let _ = v.Refresh(); } }
             commands::update_status(s);
@@ -1171,11 +1178,10 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
 }
 
 /// How an item open was requested. Default is the double-click
-/// policy (folders navigate in place, v0.7.15); SameWindow is the
-/// explicit in-window navigation (nav pane, breadcrumbs, context
-/// "打开"); NewWindow is the explicit new-window/new-tab request
-/// (middle click, Ctrl+T, context menu entries — tabs map to a
-/// new window until a tab strip exists, logged as such).
+/// policy (folders open a new window, v0.7.16 user ruling);
+/// SameWindow is the explicit in-window navigation (nav pane,
+/// breadcrumbs, context "打开"); NewWindow is the explicit
+/// new-window request (middle click, context menu entry).
 #[derive(Clone, Copy, PartialEq)]
 pub enum OpenMode {
     Default,
@@ -1235,13 +1241,13 @@ fn open_pidl_depth(s: &mut State, p: Pidl, mode: OpenMode, depth: u32) {
     log(&format!("open-pidl known={} path='{path}' folder={} mode={} depth={depth}", known.unwrap_or("-"), is_folder as u8, match mode { OpenMode::Default => "default", OpenMode::SameWindow => "same", OpenMode::NewWindow => "new" }));
     if is_folder {
         match mode {
-            // v0.7.15: Default (double-click) navigates in place;
-            // only the explicit NewWindow request stacks a window.
-            OpenMode::NewWindow => {
-                browser::open_new_window(&p);
+            // v0.7.16: Default (double-click) opens a new window;
+            // only the explicit SameWindow request navigates here.
+            OpenMode::SameWindow => {
+                browser::navigate(s, p, true);
             }
             _ => {
-                browser::navigate(s, p, true);
+                browser::open_new_window(&p);
             }
         }
         return;
@@ -1541,7 +1547,7 @@ pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             if item >= 0 {
                 let s = &mut *(refdata as *mut State);
                 let (path, is_folder) = cached_item_path(s, item);
-                log(&format!("lv middleclick item={item} path='{path}' folder={} (tab request -> new window)", is_folder as u8));
+                log(&format!("lv middleclick item={item} path='{path}' folder={} (new-window request)", is_folder as u8));
                 open_item_index(s, item, if is_folder { OpenMode::NewWindow } else { OpenMode::Default });
                 return 0;
             }
@@ -1652,18 +1658,17 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
             DestroyMenu(hmenu);
             return false;
         }
-        // v0.7.8: explicit new-window / new-tab entries for folder
-        // items (the PE shell32 menu may not offer them). IDs sit
+        // v0.7.8/v0.7.16: explicit new-window entry for folder
+        // items (the PE shell32 menu may not offer it; the
+        // new-tab entry was removed with multi-tab). ID sits
         // above the QueryContextMenu range; the invoke intercept
-        // below handles them.
+        // below handles it.
         const ID_OPEN_NEW_WINDOW: u32 = 0x8001;
-        const ID_OPEN_NEW_TAB: u32 = 0x8002;
         if let Some(sel) = &sel_open {
             if sel.is_folder_like() {
                 AppendMenuW(hmenu, MF_SEPARATOR, 0, null_mut());
                 AppendMenuW(hmenu, MF_STRING, ID_OPEN_NEW_WINDOW as usize, wide("在新窗口打开").as_ptr());
-                AppendMenuW(hmenu, MF_STRING, ID_OPEN_NEW_TAB as usize, wide("在新标签页打开").as_ptr());
-                log("context menu: appended new-window/new-tab entries");
+                log("context menu: appended new-window entry");
             }
         }
         // Guard the whole menu chain: a panic or a faulting shell
@@ -1695,10 +1700,7 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                     String::new()
                 }
             };
-            if id == ID_OPEN_NEW_WINDOW || id == ID_OPEN_NEW_TAB {
-                if id == ID_OPEN_NEW_TAB {
-                    log("tab-open via=context-menu fallback=new-window");
-                }
+            if id == ID_OPEN_NEW_WINDOW {
                 if let Some(sel) = sel_open.take() {
                     open_pidl(s, sel, OpenMode::NewWindow);
                 }
@@ -1711,7 +1713,7 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                     OpenMode::SameWindow
                 } else {
                     if verb_pre.eq_ignore_ascii_case("opennewtab") {
-                        log("tab-open via=verb fallback=new-window");
+                        log("opennewtab verb -> new-window");
                     }
                     OpenMode::NewWindow
                 };
@@ -1946,20 +1948,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if msg == WM_MBUTTONDOWN {
             // Middle-click on a nav entry or breadcrumb segment:
-            // explicit new-window (tab) open.
+            // explicit new-window open.
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             let (zone, sub) = chrome::hit_test(s, pt);
             match zone {
                 chrome::ZONE_NAV if sub >= 0 && (sub as usize) < s.nav.len() => {
                     if let Some(p) = s.nav[sub as usize].pidl.as_ref().and_then(|p| p.clone_pidl()) {
-                        log(&format!("middleclick nav idx={sub} (tab request -> new window)"));
+                        log(&format!("middleclick nav idx={sub} (new-window request)"));
                         browser::open_new_window(&p);
                     }
                     return 0;
                 }
                 chrome::ZONE_CRUMB if sub >= 0 && (sub as usize) < s.crumbs.len() => {
                     if let Some(p) = s.crumbs[sub as usize].pidl.clone_pidl() {
-                        log(&format!("middleclick crumb idx={sub} (tab request -> new window)"));
+                        log(&format!("middleclick crumb idx={sub} (new-window request)"));
                         browser::open_new_window(&p);
                     }
                     return 0;

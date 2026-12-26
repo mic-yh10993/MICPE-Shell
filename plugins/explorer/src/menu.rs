@@ -145,6 +145,8 @@ fn verb_glyph(verb: &str) -> i32 {
         v if v.contains("sort") => chrome::G_SORT,
         v if v.contains("group") => chrome::G_GROUP,
         v if v.contains("open") => chrome::G_OPEN,
+        v if v.contains("new") => chrome::G_NEW,
+        v if v.contains("folder") => chrome::G_FOLDER,
         _ => chrome::G_FILE,
     }
 }
@@ -179,6 +181,29 @@ fn text_glyph(text: &str) -> i32 {
     if has("自动排列") || has("对齐到网格") { return chrome::G_GROUP; }
     if has("打开") { return chrome::G_OPEN; }
     if has("设置") { return chrome::G_SETTINGS; }
+    // v0.7.16: submenu entries carry no verb and fell through to
+    // the generic document glyph (field: right-click submenus all
+    // unknown icons). Class keywords for the standard submenus:
+    // 新建 (folder/shortcut/document/image/archive), 排序方式 /
+    // 分组依据 (name/date/size/type, ascending/descending),
+    // 发送到 (desktop/documents/mail), 查看 (already above).
+    if has("文件夹") { return chrome::G_FOLDER; }
+    if has("文本文档") || has("文档") || has("公文包") { return chrome::G_DOC; }
+    if has("图像") || has("图片") || has("位图") { return chrome::G_PICTURE; }
+    if has("压缩") { return chrome::G_FOLDER; }
+    if has("名称") || has("修改日期") || has("创建日期") || has("大小") ||
+       has("项目类型") || has("类型") || has("递增") || has("递减") ||
+       has("升序") || has("降序") { return chrome::G_SORT; }
+    if has("桌面") { return chrome::G_DESKTOP; }
+    if has("邮件") || has("传真") { return chrome::G_SHARE; }
+    if has("音乐") || has("音频") { return chrome::G_MUSIC; }
+    if has("视频") { return chrome::G_VIDEO; }
+    if has("下载") { return chrome::G_DOWNLOAD; }
+    if has("回收站") { return chrome::G_RECYCLE; }
+    if has("此电脑") || has("计算机") { return chrome::G_THISPC; }
+    if has("驱动器") || has("磁盘") { return chrome::G_DRIVE; }
+    if has("选择") || has("浏览") { return chrome::G_VIEW; }
+    if has("全部") || has("更多") { return chrome::G_MORE; }
     if t.contains("(:)") || (t.contains("(") && t.contains(":)")) { return chrome::G_THISPC; }
     chrome::G_FILE
 }

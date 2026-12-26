@@ -29,6 +29,7 @@
 
 #include <precomp.h>
 #include <olectl.h>
+#include <strsafe.h>
 #include <ole2.h>
 #include "../resource.h"
 
@@ -373,8 +374,61 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             LOG(FmtString(TEXT("desktop view rect %d,%d-%d,%d"), rect.left, rect.top, rect.right, rect.bottom));
         }
 
+        // v0.7.16 fine marks inside the 300 s segment: the whole
+        // wait sits in the single CreateViewWindow call below
+        // (field/QEMU: begin->done ~= 300750 ms = one 300 s
+        // timeout + real work). A heartbeat thread marks every
+        // 15 s while the call runs, so the next field log shows
+        // the wait is inside this call (not before/after it) and
+        // how it ends; a desktop-folder enumeration census runs
+        // first so enumeration cost is separated from view
+        // creation. No behaviour change: the call itself is the
+        // system DefView's and cannot be split from outside.
+        {
+            IEnumIDList *en = NULL;
+            MicpeStartupMark(TEXT("desktop-enum-begin"));
+            int enumCount = -1;
+            if (SUCCEEDED(GetDesktopFolder()->EnumObjects(_hwnd,
+                    SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN, &en)) && en) {
+                enumCount = 0;
+                LPITEMIDLIST pidl = NULL;
+                while (en->Next(1, &pidl, NULL) == S_OK) {
+                    ++enumCount;
+                    CoTaskMemFree(pidl);
+                    pidl = NULL;
+                }
+                en->Release();
+            }
+            TCHAR stage[64];
+            StringCchPrintf(stage, 64, TEXT("desktop-enum-done-n%d"), enumCount);
+            MicpeStartupMark(stage);
+        }
         MicpeStartupMark(TEXT("desktop-view-window-begin"));
-        hr = _pShellView->CreateViewWindow(NULL, &fs, this, &rect, &hWndView);
+        {
+            struct Heartbeat { volatile LONG stop; };
+            Heartbeat hb = { 0 };
+            HANDLE th = CreateThread(NULL, 0,
+                [](LPVOID param) -> DWORD {
+                    Heartbeat *h = (Heartbeat *)param;
+                    for (int i = 1; i <= 40; ++i) {
+                        for (int w = 0; w < 150; ++w) {
+                            if (InterlockedCompareExchange(&h->stop, 0, 0))
+                                return 0;
+                            Sleep(100);
+                        }
+                        TCHAR stage[64];
+                        StringCchPrintf(stage, 64, TEXT("desktop-view-window-wait-%ds"), i * 15);
+                        MicpeStartupMark(stage);
+                    }
+                    return 0;
+                }, &hb, 0, NULL);
+            hr = _pShellView->CreateViewWindow(NULL, &fs, this, &rect, &hWndView);
+            InterlockedExchange(&hb.stop, 1);
+            if (th) {
+                WaitForSingleObject(th, 2000);
+                CloseHandle(th);
+            }
+        }
         MicpeStartupMark(TEXT("desktop-view-window-done"));
 
         ///@todo use IShellBrowser::GetViewStateStream() to restore previous view state -> see SHOpenRegStream()

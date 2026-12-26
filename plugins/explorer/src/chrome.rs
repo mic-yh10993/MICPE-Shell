@@ -1,7 +1,7 @@
-//! Win11 chrome: tab strip/caption, address row, command bar,
+//! Win11 chrome: caption, address row, command bar,
 //! navigation pane, status bar, dropdown menus. All glyphs are
 //! drawn with GDI strokes (no system image list, no icon font
-//! dependency), following the Win11 23H2 metrics: caption/tab row
+//! dependency), following the Win11 23H2 metrics: caption row
 //! 44, caption buttons 46 wide, address row 40 with 32px fields,
 //! command bar 48, nav pane 240 with 38px rows. v0.7.12 absorbed
 //! the tab strip, nav grouping and surface layering from the
@@ -23,8 +23,6 @@ use crate::{browser, commands, wide, CmdBtn, State};
 
 // layout (logical px at 96 dpi)
 pub const CAPTION_H: i32 = 44;
-pub const TAB_MAX_W: i32 = 230;
-pub const TAB_H: i32 = 36;
 pub const CAPBTN_W: i32 = 46;
 pub const ADDR_H: i32 = 40;
 pub const NAVBTN: i32 = 32;
@@ -55,9 +53,6 @@ pub const ZONE_CRUMB_OVERFLOW: i32 = 11;
 pub const ZONE_SEARCH: i32 = 12;
 pub const ZONE_NAV: i32 = 13;
 pub const ZONE_NAV_CHEVRON: i32 = 14;
-pub const ZONE_TAB: i32 = 15;
-pub const ZONE_TAB_CLOSE: i32 = 16;
-pub const ZONE_TAB_NEW: i32 = 17;
 pub const ZONE_NAV_HEADER: i32 = 18;
 
 // command ids
@@ -179,13 +174,11 @@ pub fn layout(s: &mut State) {
         s.rc_btn_close = rect(x1 - sc(CAPBTN_W), y0, sc(CAPBTN_W), sc(CAPTION_H));
         s.rc_btn_max = rect(x1 - sc(CAPBTN_W) * 2, y0, sc(CAPBTN_W), sc(CAPTION_H));
         s.rc_btn_min = rect(x1 - sc(CAPBTN_W) * 3, y0, sc(CAPBTN_W), sc(CAPTION_H));
-        // v0.7.12 tab strip: one active tab (this window) plus the
-        // new-window button; default-open stays new-window, so the
-        // strip is the Win11 presentation of the same model.
-        let tab_w = sc(TAB_MAX_W).min((s.rc_btn_min.left - x0 - sc(64)).max(sc(80)));
-        s.rc_tab = rect(x0 + sc(8), y0 + sc(CAPTION_H - TAB_H), tab_w, sc(TAB_H));
-        s.rc_tab_close = rect(s.rc_tab.right - sc(32), s.rc_tab.top + sc(4), sc(28), sc(28));
-        s.rc_tab_new = rect(s.rc_tab.right + sc(4), y0 + sc(CAPTION_H - TAB_H) + sc(2), sc(32), sc(32));
+        // v0.7.16: multi-tab removed (user ruling 2026-12-27).
+        // The caption row carries the place icon + title only;
+        // the former tab rects stay zeroed so no hit zone or
+        // paint path can resurrect the strip.
+        s.rc_caption_title = rect(x0 + sc(8), y0, (s.rc_btn_min.left - x0 - sc(16)).max(sc(80)), sc(CAPTION_H));
 
         let addr_y = y0 + sc(CAPTION_H);
         let btn_y = addr_y + (sc(ADDR_H) - sc(NAVBTN)) / 2;
@@ -353,8 +346,7 @@ pub fn nc_hit_test(s: &State, lp: LPARAM) -> LRESULT {
         let cap_h = s.sc(CAPTION_H) + frame_inset(s);
         if pt.y < cap_h {
             let (zone, _) = hit_test(s, pt);
-            if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE
-                || zone == ZONE_TAB_CLOSE || zone == ZONE_TAB_NEW {
+            if zone == ZONE_BTN_MIN || zone == ZONE_BTN_MAX || zone == ZONE_BTN_CLOSE {
                 return HTCLIENT as LRESULT;
             }
             return HTCAPTION as LRESULT;
@@ -374,9 +366,6 @@ pub fn nav_total_h(s: &State) -> i32 {
 }
 
 pub fn hit_test(s: &State, pt: POINT) -> (i32, i32) {
-    if pt_in(&s.rc_tab_close, pt) { return (ZONE_TAB_CLOSE, -1); }
-    if pt_in(&s.rc_tab_new, pt) { return (ZONE_TAB_NEW, -1); }
-    if pt_in(&s.rc_tab, pt) { return (ZONE_TAB, -1); }
     if pt_in(&s.rc_btn_close, pt) { return (ZONE_BTN_CLOSE, -1); }
     if pt_in(&s.rc_btn_max, pt) { return (ZONE_BTN_MAX, -1); }
     if pt_in(&s.rc_btn_min, pt) { return (ZONE_BTN_MIN, -1); }
@@ -424,16 +413,6 @@ pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
             ZONE_BTN_MIN => { ShowWindow(s.hwnd, SW_MINIMIZE); }
             ZONE_BTN_MAX => { ShowWindow(s.hwnd, if IsZoomed(s.hwnd) != 0 { SW_RESTORE } else { SW_MAXIMIZE }); }
             ZONE_BTN_CLOSE => { PostMessageW(s.hwnd, WM_CLOSE, 0, 0); }
-            ZONE_TAB_CLOSE => { PostMessageW(s.hwnd, WM_CLOSE, 0, 0); }
-            ZONE_TAB_NEW => {
-                // Default-open is new-window (user ruling): the tab
-                // strip's + opens the current folder in a new
-                // window until real multi-tab hosting exists.
-                crate::log("tab-new fallback=new-window");
-                if let Some(p) = s.pidl.as_ref().and_then(|p| p.clone_pidl()) {
-                    browser::open_new_window(&p);
-                }
-            }
             ZONE_NAV_HEADER => {
                 s.qa_expanded = !s.qa_expanded;
                 commands::rebuild_nav(s);
@@ -502,8 +481,6 @@ pub fn update_tooltip(s: &State, pt: POINT) {
         // v0.7.1: every chrome button carries a Chinese tooltip
         // (navigation keys and the icon-only command buttons).
         let tip: Option<&str> = match s.hover_zone {
-            ZONE_TAB_NEW => Some("新窗口"),
-            ZONE_TAB_CLOSE => Some("关闭"),
             ZONE_BACK => Some("后退 (Alt+←)"),
             ZONE_FORWARD => Some("前进 (Alt+→)"),
             ZONE_UP => Some("上移 (Alt+↑)"),
@@ -878,40 +855,21 @@ pub fn paint(s: &State, hdc: HDC) {
         let scale = s.scale;
         let sc = |v: i32| (v as f32 * scale).round() as i32;
 
-        // caption / tab strip (v0.7.12): the active tab is a
-        // field-surface pill merged into the caption row bottom,
-        // with the place icon, title and close button; the +
-        // button opens a new window (default-open model).
+        // caption (v0.7.16, tabs removed): place icon + title on
+        // the plain caption row, Win11 single-window presentation.
         {
             let cap_text = if s.active { s.theme.text } else { s.theme.text2 };
             {
-                // rounded top corners only: extend the round rect
-                // below the caption and clip at its bottom edge
-                let saved = SaveDC(hdc);
-                IntersectClipRect(hdc, s.rc_caption.left, s.rc_caption.top, s.rc_caption.right, s.rc_caption.bottom);
-                let ext = rect(s.rc_tab.left, s.rc_tab.top, s.rc_tab.right - s.rc_tab.left, sc(TAB_H) + sc(8));
-                fill_round(hdc, &ext, sc(8), s.theme.field_bg, s.theme.border);
-                RestoreDC(hdc, saved);
-                let icon_rc = rect(s.rc_tab.left + sc(12), s.rc_tab.top + sc(8), sc(20), sc(20));
-                let tab_glyph = if s.nav_sel >= 0 && (s.nav_sel as usize) < s.nav.len() {
+                let icon_rc = rect(s.rc_caption_title.left + sc(4), s.rc_caption_title.top + sc(10), sc(20), sc(20));
+                let cap_glyph = if s.nav_sel >= 0 && (s.nav_sel as usize) < s.nav.len() {
                     s.nav[s.nav_sel as usize].icon
                 } else { G_FOLDER };
-                draw_glyph(hdc, tab_glyph, icon_rc, s.theme.accent_glyph);
+                draw_glyph(hdc, cap_glyph, icon_rc, s.theme.accent_glyph);
                 let of = SelectObject(hdc, s.font_title);
                 SetTextColor(hdc, cap_text);
-                let tr = rect(s.rc_tab.left + sc(40), s.rc_tab.top, (s.rc_tab_close.left - s.rc_tab.left) - sc(44), sc(TAB_H));
+                let tr = rect(s.rc_caption_title.left + sc(32), s.rc_caption_title.top, (s.rc_caption_title.right - s.rc_caption_title.left) - sc(36), sc(CAPTION_H));
                 draw_text(hdc, &s.title, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 SelectObject(hdc, of);
-                if s.hover_zone == ZONE_TAB_CLOSE {
-                    btn_back(hdc, &s.rc_tab_close, sc(4), if s.press_zone == ZONE_TAB_CLOSE { s.theme.pressed } else { s.theme.hover });
-                }
-                let cr = rect(s.rc_tab_close.left + sc(6), s.rc_tab_close.top + sc(6), sc(16), sc(16));
-                draw_glyph(hdc, G_CLOSE, cr, cap_text);
-                if s.hover_zone == ZONE_TAB_NEW {
-                    btn_back(hdc, &s.rc_tab_new, sc(4), if s.press_zone == ZONE_TAB_NEW { s.theme.pressed } else { s.theme.hover });
-                }
-                let nr = rect(s.rc_tab_new.left + sc(8), s.rc_tab_new.top + sc(8), sc(16), sc(16));
-                draw_glyph(hdc, G_PLUS, nr, cap_text);
             }
             let zoomed = IsZoomed(s.hwnd) != 0;
             let btns = [

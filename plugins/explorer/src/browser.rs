@@ -3,13 +3,13 @@
 //! command navigates folders and ShellExecuteEx-opens files, everything
 //! else is E_NOTIMPL so the system view keeps its own behaviour.
 //!
-//! v0.7.15: the default open policy navigates folders in the
-//! same window (double-click / BrowseObject from DefView, the
-//! Win11 behaviour; the v0.7.8 new-window-per-folder stacking
-//! read in the field as "close/minimise navigates back", since
-//! closing a child window revealed its parent). Explicit new
-//! windows stay: SBSP_NEWBROWSER, middle-click, tab-strip +.
-//! Files open through
+//! v0.7.16: the default open policy is a new window for folders
+//! (double-click / BrowseObject from DefView), per the user's
+//! 2026-12-27 ruling (multi-tab removed, same-window navigation
+//! reverted). The v0.7.15 same-window experiment is gone; the
+//! "close/minimise reads as back" field issue is addressed by
+//! cascading new windows (lib.rs default_window_rect) so a child
+//! window never exactly covers its parent. Files open through
 //! the token-free association chain (crate::open_pidl), and
 //! namespace targets are recognised by CLSID directly — no
 //! synchronous GetAttributesOf anywhere on these paths.
@@ -114,15 +114,16 @@ impl IShellBrowser_Impl for Browser_Impl {
         };
         match target {
             Some(t) => {
-                // v0.7.15 default policy: a DefView folder browse
-                // (double-click, Enter) navigates this window
-                // (history-backed, so back/forward work and close
-                // really closes); SBSP_NEWBROWSER above is the
-                // explicit new-window route. Folder detection is
-                // CLSID/path based, never GetAttributesOf.
+                // v0.7.16 default policy: a DefView folder browse
+                // (double-click, Enter) opens a new window; the
+                // in-window navigation surfaces (nav pane,
+                // breadcrumbs, address bar, back/forward/up) call
+                // navigate() directly and stay in this window.
+                // Folder detection is CLSID/path based, never
+                // GetAttributesOf.
                 if t.is_folder_like() {
-                    log(&format!("BrowseObject -> same-window known={}", t.known_clsid().unwrap_or("-")));
-                    navigate(s, t, true);
+                    log(&format!("BrowseObject -> new-window known={}", t.known_clsid().unwrap_or("-")));
+                    open_new_window(&t);
                     return Ok(());
                 }
                 // A file target browsed by DefView opens through

@@ -82,7 +82,8 @@ enum Glyph {
     GL_PROPS, GL_NEW, GL_REFRESH, GL_VIEW, GL_SORT, GL_BACK, GL_LINK,
     GL_DOC, GL_FWD, GL_CHECK, GL_CHEVRON,
     GL_OPEN, GL_SHARE, GL_PIN, GL_PERSONALIZE, GL_GROUP, GL_SETTINGS,
-    GL_DISPLAY, GL_FOLDER_ADD
+    GL_DISPLAY, GL_FOLDER_ADD, GL_PICTURE, GL_DESKTOP, GL_MUSIC,
+    GL_VIDEO, GL_DOWNLOAD, GL_RECYCLE, GL_THISPC, GL_DRIVE, GL_MORE
 };
 
 int VerbGlyph(LPCWSTR verb) {
@@ -120,6 +121,8 @@ int VerbGlyph(LPCWSTR verb) {
     if (wcsstr(verb, L"sort")) return GL_SORT;
     if (wcsstr(verb, L"group")) return GL_GROUP;
     if (wcsstr(verb, L"open")) return GL_OPEN;
+    if (wcsstr(verb, L"new")) return GL_NEW;
+    if (wcsstr(verb, L"folder")) return GL_FOLDER;
     return GL_FILE;
 }
 
@@ -150,6 +153,27 @@ int TextGlyph(const String &text) {
     if (has(TEXT("自动排列")) || has(TEXT("对齐到网格"))) return GL_GROUP;
     if (has(TEXT("打开"))) return GL_OPEN;
     if (has(TEXT("设置"))) return GL_SETTINGS;
+    // v0.7.16: standard submenu entries (新建/排序方式/分组依据/
+    // 发送到) carry no verb; class keywords keep them off the
+    // generic document glyph (field: submenus all unknown icons).
+    if (has(TEXT("文件夹"))) return GL_FOLDER;
+    if (has(TEXT("文本文档")) || has(TEXT("文档")) || has(TEXT("公文包"))) return GL_DOC;
+    if (has(TEXT("图像")) || has(TEXT("图片")) || has(TEXT("位图"))) return GL_PICTURE;
+    if (has(TEXT("压缩"))) return GL_FOLDER;
+    if (has(TEXT("名称")) || has(TEXT("修改日期")) || has(TEXT("创建日期")) ||
+        has(TEXT("大小")) || has(TEXT("项目类型")) || has(TEXT("类型")) ||
+        has(TEXT("递增")) || has(TEXT("递减")) || has(TEXT("升序")) ||
+        has(TEXT("降序"))) return GL_SORT;
+    if (has(TEXT("桌面"))) return GL_DESKTOP;
+    if (has(TEXT("邮件")) || has(TEXT("传真"))) return GL_SHARE;
+    if (has(TEXT("音乐")) || has(TEXT("音频"))) return GL_MUSIC;
+    if (has(TEXT("视频"))) return GL_VIDEO;
+    if (has(TEXT("下载"))) return GL_DOWNLOAD;
+    if (has(TEXT("回收站"))) return GL_RECYCLE;
+    if (has(TEXT("此电脑")) || has(TEXT("计算机"))) return GL_THISPC;
+    if (has(TEXT("驱动器")) || has(TEXT("磁盘"))) return GL_DRIVE;
+    if (has(TEXT("选择")) || has(TEXT("浏览"))) return GL_VIEW;
+    if (has(TEXT("全部")) || has(TEXT("更多"))) return GL_MORE;
     return GL_FILE;
 }
 
@@ -181,6 +205,15 @@ int GlyphFluent(int glyph) {
     case GL_SETTINGS: return MICPE_FLUENT_SETTINGS;
     case GL_DISPLAY: return MICPE_FLUENT_DISPLAY;
     case GL_FOLDER_ADD: return MICPE_FLUENT_FOLDER_ADD;
+    case GL_PICTURE: return MICPE_FLUENT_VIEW;
+    case GL_DESKTOP: return MICPE_FLUENT_FOLDER;
+    case GL_MUSIC: return MICPE_FLUENT_FILE;
+    case GL_VIDEO: return MICPE_FLUENT_VIEW;
+    case GL_DOWNLOAD: return MICPE_FLUENT_FOLDER;
+    case GL_RECYCLE: return MICPE_FLUENT_DELETE;
+    case GL_THISPC: return MICPE_FLUENT_FOLDER;
+    case GL_DRIVE: return MICPE_FLUENT_FOLDER;
+    case GL_MORE: return MICPE_FLUENT_CHEVRON_RIGHT;
     default: return MICPE_FLUENT_FILE;
     }
 }
