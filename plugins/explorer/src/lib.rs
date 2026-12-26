@@ -957,6 +957,13 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
     static ITEM_PATHS: std::cell::RefCell<(String, Vec<(String, bool)>)> =
         std::cell::RefCell::new((String::new(), Vec::new()));
+    // v0.7.16 lag fix: (folder hex, count, last count check tick).
+    // cached_item_path runs per visible item per paint; it used to
+    // make an ItemCount COM call and re-hex the folder PIDL every
+    // time, which made view switches (details -> large icons,
+    // a full repaint storm) stutter item by item.
+    static ITEM_PATHS_META: std::cell::RefCell<(String, i32, Option<std::time::Instant>)> =
+        std::cell::RefCell::new((String::new(), -1, None));
 }
 
 /// One list item's (path, is_folder) from the per-folder cache.
@@ -968,10 +975,21 @@ fn cached_item_path(s: &State, item: i32) -> (String, bool) {
     if item < 0 {
         return (String::new(), false);
     }
-    let count = commands::folder_view2(s)
-        .and_then(|fv| unsafe { fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).ok() })
-        .unwrap_or(0);
-    let key = format!("{}|{count}", s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default());
+    let folder_hex = s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default();
+    let count = ITEM_PATHS_META.with_borrow_mut(|(hex, count, tick)| {
+        // Re-check the item count at most twice a second, and
+        // immediately on a folder change; paint reads the cache.
+        let stale = tick.map(|t| t.elapsed().as_millis() >= 500).unwrap_or(true);
+        if *hex != folder_hex || stale {
+            *hex = folder_hex.clone();
+            *tick = Some(std::time::Instant::now());
+            *count = commands::folder_view2(s)
+                .and_then(|fv| unsafe { fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).ok() })
+                .unwrap_or(0);
+        }
+        *count
+    });
+    let key = format!("{folder_hex}|{count}");
     ITEM_PATHS.with_borrow_mut(|(k, v)| {
         if *k != key {
             *k = key;
@@ -1102,7 +1120,6 @@ fn async_icon(s: &State, path: &str, px: i32) -> isize {
         c.insert(key, IconSlot::Pending(ph));
     });
     note_fallback_icon(path, px);
-    log(&format!("icon-request path='{path}' px={px} placeholder={ph}"));
     ph
 }
 
@@ -1111,7 +1128,11 @@ fn async_icon(s: &State, path: &str, px: i32) -> isize {
 unsafe fn draw_item_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) {
     let w = (rc.right - rc.left).max(1);
     let h = (rc.bottom - rc.top).max(1);
-    let px = w.min(h).clamp(12, 64);
+    // v0.7.16: quantize to the standard icon sizes so a view
+    // switch reuses cached extractions instead of re-extracting
+    // at every rect size the layout happens to produce.
+    let raw = w.min(h).clamp(12, 64);
+    let px = [16, 24, 32, 48, 64].into_iter().find(|&q| q >= raw).unwrap_or(64);
     let (path, _) = cached_item_path(s, item);
     let icon = if !path.is_empty() {
         async_icon(s, &path, px)
@@ -1152,25 +1173,15 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
     if changed.is_empty() {
         return;
     }
+    // v0.7.16 lag fix: one coalesced invalidate of the listview
+    // client area. The old code scanned every item's path for
+    // every icon that resolved (O(items x icons) on the UI
+    // thread during a view switch); the postpaint only redraws
+    // visible items, so a single invalidate is cheaper and the
+    // first frame (placeholders) is already on screen.
     unsafe {
         if !s.h_listview.is_null() && IsWindow(s.h_listview) != 0 {
-            let count = SendMessageW(s.h_listview, 0x1004, 0, 0) as i32; // LVM_GETITEMCOUNT
-            let mut repainted = 0;
-            for item in 0..count {
-                let (path, _) = cached_item_path(s, item);
-                if changed.iter().any(|c| c.eq_ignore_ascii_case(&path)) {
-                    let mut irc: RECT = std::mem::zeroed();
-                    irc.left = 1; // LVIR_ICON
-                    if SendMessageW(s.h_listview, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM) != 0 {
-                        InvalidateRect(s.h_listview, &irc, 0);
-                        repainted += 1;
-                    }
-                }
-            }
-            log(&format!("icon-ready repainted={repainted}"));
-            if repainted == 0 {
-                s.invalidate();
-            }
+            InvalidateRect(s.h_listview, null_mut(), 0);
         } else {
             s.invalidate();
         }
