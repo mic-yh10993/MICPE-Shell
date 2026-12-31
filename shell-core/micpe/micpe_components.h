@@ -51,6 +51,26 @@ UINT MicpeReloadConfigMessage();
 // taskbar-ready -> startmenu-ready -> seed-done.
 void MicpeStartupMark(LPCTSTR stage);
 
+// Milliseconds since the process-start mark (the same tick base
+// MicpeStartupMark prints), or 0 when no mark has been made yet.
+// Lets other diagnostics timestamp their lines on the startup
+// timeline so they line up with the "startup:" marks.
+ULONGLONG MicpeStartupElapsedMs();
+
+// Append one formatted diagnostic line to %TEMP%\micpe-open.log
+// (the same log MicpeStartupMark writes; UTF-8, newline added).
+// For diagnostics that do not fit the fixed "startup: <stage>
+// <ms>" shape. Best-effort; never blocks the caller on failure.
+// Lines are truncated at 1023 characters.
+void MicpeLogLine(LPCTSTR fmt, ...);
+
+// Append a verbatim (possibly multi-line) diagnostic block to
+// %TEMP%\micpe-open.log in a single write, so a block such as a
+// stack dump or a registry census stays contiguous in the log
+// even while other threads mark stages. A trailing newline is
+// added when missing. Best-effort.
+void MicpeLogText(LPCTSTR text);
+
 // First-run seeding, run once during desktop startup (before the
 // taskbar is created). Idempotent and best-effort: every step is
 // independent, failures are ignored, and the shell keeps starting

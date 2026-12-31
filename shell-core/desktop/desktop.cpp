@@ -35,6 +35,7 @@
 
 #include "../taskbar/desktopbar.h"
 #include "../micpe/micpe_components.h"
+#include "../micpe/stack_watchdog.h"
 #include "../micpe/win11menu.h"
 #include "../taskbar/taskbar.h" // for PM_GET_LAST_ACTIVE
 
@@ -403,6 +404,15 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
             StringCchPrintf(stage, 64, TEXT("desktop-enum-done-n%d"), enumCount);
             MicpeStartupMark(stage);
         }
+        // Stack watchdog round: census the desktop namespace
+        // extensions the view is about to instantiate (read-only,
+        // for the slimming A/B), then arm a watcher that dumps
+        // this thread's stack (module+offset per frame) into
+        // micpe-open.log if CreateViewWindow is still running at
+        // 15 s / 60 s / 180 s. The heartbeat marks stay as the
+        // coarse timeline; the dumps name the actual wait point.
+        // Diagnostics only - a fast return captures nothing.
+        MicpeLogDesktopNamespaceCensus();
         MicpeStartupMark(TEXT("desktop-view-window-begin"));
         {
             struct Heartbeat { volatile LONG stop; };
@@ -422,7 +432,10 @@ LRESULT DesktopWindow::Init(LPCREATESTRUCT pcs)
                     }
                     return 0;
                 }, &hb, 0, NULL);
+            MicpeStackWatchdog *watchdog =
+                MicpeStackWatchdogStart(TEXT("desktop-view-window"));
             hr = _pShellView->CreateViewWindow(NULL, &fs, this, &rect, &hWndView);
+            MicpeStackWatchdogStop(watchdog);
             InterlockedExchange(&hb.stop, 1);
             if (th) {
                 WaitForSingleObject(th, 2000);

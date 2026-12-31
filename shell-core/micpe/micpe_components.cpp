@@ -16,6 +16,7 @@
 #include <shellapi.h>
 #include <tchar.h>
 #include <strsafe.h>
+#include <cstdarg>
 #include <map>
 #include <mutex>
 #include <string>
@@ -61,12 +62,25 @@ void MicpeStartupMark(LPCTSTR stage)
     CloseHandle(file);
 }
 
-// Append one diagnostic line to %TEMP%\micpe-open.log (the same log
-// the open chain uses; CI reads it, and it survives in PE for
-// post-mortem). Best-effort only.
-static void MicpeSeedLog(LPCTSTR text)
+ULONGLONG MicpeStartupElapsedMs()
 {
-    MicpeLog(text);
+    if (g_startupTick0 == 0)
+        return 0;
+    return GetTickCount64() - g_startupTick0;
+}
+
+// Append verbatim text to %TEMP%\micpe-open.log (the same log
+// the open chain uses; CI reads it, and it survives in PE for
+// post-mortem) as one UTF-8 write, adding a trailing newline
+// when missing. Best-effort only. The conversion buffer is
+// heap-sized to the text so multi-line blocks (stack dumps,
+// censuses) are not truncated; callers must therefore not call
+// this while another thread that might hold the heap lock is
+// suspended (the stack watchdog logs only after resuming).
+static void MicpeAppendLogText(LPCTSTR text)
+{
+    if (!text || !*text)
+        return;
     TCHAR path[MAX_PATH];
     if (GetTempPath(MAX_PATH, path) == 0)
         return;
@@ -76,14 +90,49 @@ static void MicpeSeedLog(LPCTSTR text)
                              NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE)
         return;
-    char line[512];
-    int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, line, sizeof(line) - 2, NULL, NULL);
-    if (n > 1) {
-        line[n - 1] = '\n';
-        DWORD written = 0;
-        WriteFile(file, line, (DWORD)n, &written, NULL);
+    int need = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL);
+    if (need > 1) {
+        std::vector<char> utf8((size_t)need + 1);
+        int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, &utf8[0], need, NULL, NULL);
+        if (n > 1) {
+            // n includes the NUL; write the text plus exactly
+            // one trailing newline.
+            DWORD len = (DWORD)(n - 1);
+            if (utf8[len - 1] != '\n')
+                utf8[len++] = '\n';
+            DWORD written = 0;
+            WriteFile(file, &utf8[0], len, &written, NULL);
+        }
     }
     CloseHandle(file);
+}
+
+void MicpeLogText(LPCTSTR text)
+{
+    MicpeAppendLogText(text);
+}
+
+void MicpeLogLine(LPCTSTR fmt, ...)
+{
+    if (!fmt)
+        return;
+    TCHAR line[1024];
+    va_list args;
+    va_start(args, fmt);
+    HRESULT hr = StringCchVPrintf(line, 1024, fmt, args);
+    va_end(args);
+    if (FAILED(hr) && hr != STRSAFE_E_INSUFFICIENT_BUFFER)
+        return;
+    MicpeLog(line);
+    MicpeAppendLogText(line);
+}
+
+// Append one diagnostic line to %TEMP%\micpe-open.log.
+// Best-effort only.
+static void MicpeSeedLog(LPCTSTR text)
+{
+    MicpeLog(text);
+    MicpeAppendLogText(text);
 }
 
 // Enable SeBackup/SeRestore so REG_OPTION_BACKUP_RESTORE can bypass
