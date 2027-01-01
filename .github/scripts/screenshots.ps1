@@ -2576,9 +2576,15 @@ public static class U32C {
   # resolve to an identity icon (registry/system, or the seeded
   # built-in ICO), never the fluent-mask outline fallback the
   # user reported as auto-fallback; and no Network nav row.
-  foreach ($navName in @('gallery','documents','pictures','music')) {
+  foreach ($navName in @('documents','pictures','music')) {
     Assert ($logNow -match "icon known:${navName}:\d+:(light|dark) source=(registry|system|builtin) detail=(?!fluent-mask)") "v0714: nav $navName icon identity route (log)"
   }
+  # icon-identity-503: Gallery identity is the built-in Fluent
+  # photo mask (Libraries CLSID / imageres -1002 are folder artwork,
+  # the 503 field defect); Home is the shell32.mun 51380 house or
+  # the built-in Fluent home mask, never the UserFiles folder.
+  Assert ($logNow -match 'icon known:gallery:\d+:(light|dark) source=builtin detail=fluent-mask') '503: nav gallery icon is built-in photo identity (log)'
+  Assert ($logNow -match 'icon known:home:\d+:(light|dark) source=(system detail=direct shell32 -51380|builtin detail=fluent-mask)') '503: nav home icon is house identity (log)'
   Assert ($logNow -match 'nav rows=[^\r\n]*图库') 'v0714: nav rows include Gallery (log)'
   Assert ($logNow -notmatch 'nav rows=[^\r\n]*网络') 'v0714: no Network nav row (log)'
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
