@@ -3107,6 +3107,12 @@ public static class U32D {
   }
   function SmPt($x, $y) { @{ x = $smRect.Left + [int]($x * $scale); y = $smRect.Top + [int]($y * $scale) } }
   function SmClick($x, $y) { $p = SmPt $x $y; [U32]::ClickAt($p.x, $p.y) }
+  # The translucent menu composites over whatever is behind it;
+  # explorer windows left by earlier gates shift icon pixels
+  # below the identity threshold. Minimise them for a clean
+  # desktop backdrop (same helper the desktop gates use).
+  [U32]::MinimizeByClass('MicpeExplorerWindowClass')
+  Start-Sleep -Milliseconds 800
   $sc = GetStartCentre
   [U32]::ClickAt($sc.x, $sc.y)
   $sm = WaitWindow 'win11 start menu (sections)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
