@@ -137,6 +137,19 @@ impl IconSource {
 /// One diagnostic line per icon resolution into %TEMP%\micpe-open.log
 /// (the log the core's seed and open chains already write; CI greps
 /// it). Best-effort only.
+/// Process-instance discriminator for icon log lines: PIDs are
+/// reused by later component processes in CI, so key+pid alone
+/// false-positives the once-per-process cache gate.
+fn proc_tag() -> u128 {
+    static TAG: OnceLock<u128> = OnceLock::new();
+    *TAG.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    })
+}
+
 fn icon_log(line: &str) {
     use std::io::Write;
     let path = std::env::temp_dir().join("micpe-open.log");
@@ -183,9 +196,10 @@ fn cached_with_source(
     lock(sources()).insert(key.clone(), src);
     lock(details()).insert(key.clone(), detail.clone());
     icon_log(&format!(
-        "icon {key} source={} detail={detail} pid={}",
+        "icon {key} source={} detail={detail} pid={} proc={}",
         src.name(),
-        std::process::id()
+        std::process::id(),
+        proc_tag()
     ));
     (v, src)
 }
@@ -2093,8 +2107,9 @@ fn cache_system_chain(key: &str, ic: isize, detail: String) {
     lock(sources()).insert(key.to_string(), IconSource::System);
     lock(details()).insert(key.to_string(), detail.clone());
     icon_log(&format!(
-        "icon {key} source=system detail={detail} pid={}",
-        std::process::id()
+        "icon {key} source=system detail={detail} pid={} proc={}",
+        std::process::id(),
+        proc_tag()
     ));
 }
 

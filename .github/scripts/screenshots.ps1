@@ -4405,7 +4405,9 @@ public static class U32D {
   # upgrade line (detail=shgetfileinfo+imagelist ...); that is the
   # cache replacement, not a re-resolution. Exclude upgrade lines
   # from the once-per-process count.
-  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=(?!shgetfileinfo).* pid=(\d+)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)" }
+  # proc= discriminates process instances: PIDs get reused by
+  # later component processes, key+pid alone false-positives
+  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=(?!shgetfileinfo).* pid=(\d+)(?: proc=(\d+))?') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)|$($_.Groups[4].Value)" }
   $dupKeys = @($iconKeys | Group-Object | Where-Object { $_.Count -gt 1 })
   Log "v078 icon log keys=$($iconKeys.Count) dup=$($dupKeys.Count)"
   foreach ($d in $dupKeys) { Log "v078 dup icon key $($d.Name) x$($d.Count)" }
