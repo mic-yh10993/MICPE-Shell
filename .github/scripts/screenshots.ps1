@@ -2270,14 +2270,22 @@ public static class U32C {
   Keys '^v'
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'gate-renamed\ctx-renamed.txt')) 'context cut + paste moves file'
-  [U32]::SetForegroundWindow($rw) | Out-Null
+  # double-click opened a NEW window/process; its undo stack owns
+  # the move, so Ctrl+Z must go to that window, not $rw
+  $rw2 = [U32]::FindTitleContains('gate-renamed', 0)
+  Log "fileops undo target window=$rw2 rw=$rw"
+  if ($rw2 -ne [IntPtr]::Zero) { [U32]::SetForegroundWindow($rw2) | Out-Null }
+  Start-Sleep -Milliseconds 600
   Keys '^z'
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'Ctrl+Z undoes context-cut move'
+  if ($rw2 -ne [IntPtr]::Zero -and $rw2 -ne $rw) {
+    [U32]::PostMessage($rw2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Seconds 1
+  }
   [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '%d'
-  Keys "$testDir{ENTER}"
-  WaitTitle $rw 'micpe-test' 'back to test folder after ctx cut/undo'
+  Keys '{F5}'
+  Start-Sleep -Milliseconds 600
   # context properties (own surface)
   $idx = ClickLvItem 'ctx-renamed'
   $c = [U32B]::LvItemCenter($rwLv, $idx)
@@ -2347,9 +2355,12 @@ public static class U32C {
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')) 'cut/paste moves file into folder'
   Assert (-not (Test-Path (Join-Path $testDir 'move-src.txt'))) 'move leaves no source behind'
-  # undo: Ctrl+Z should restore the move (shell undo stack);
-  # log-only: the stack lives in the system view, PE behaviour
-  # is what this gate records, not assumes
+  # undo: Ctrl+Z restores the move (own undo stack in the new
+  # window that received the paste)
+  $rw3 = [U32]::FindTitleContains('gate-renamed', 0)
+  Log "fileops seven-item undo target window=$rw3 rw=$rw"
+  if ($rw3 -ne [IntPtr]::Zero) { [U32]::SetForegroundWindow($rw3) | Out-Null }
+  Start-Sleep -Milliseconds 600
   Keys '^z'
   Start-Sleep -Seconds 2
   $undoOk = (Test-Path (Join-Path $testDir 'move-src.txt')) -and (-not (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')))
@@ -2361,10 +2372,13 @@ public static class U32C {
       Move-Item (Join-Path $testDir 'gate-renamed\move-src.txt') (Join-Path $testDir 'move-src.txt') -Force
     }
   }
+  if ($rw3 -ne [IntPtr]::Zero -and $rw3 -ne $rw) {
+    [U32]::PostMessage($rw3, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Seconds 1
+  }
   [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '%d'
-  Keys "$testDir{ENTER}"
-  WaitTitle $rw 'micpe-test' 'back to test folder after move/undo'
+  Keys '{F5}'
+  Start-Sleep -Milliseconds 600
   # properties: Alt+Enter opens the system property sheet
   $idx = ClickLvItem 'hello'
   Assert ($idx -ge 0) 'properties target visible in view'
