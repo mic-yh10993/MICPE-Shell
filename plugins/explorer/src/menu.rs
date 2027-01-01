@@ -158,6 +158,8 @@ fn verb_glyph(verb: &str) -> i32 {
 fn text_glyph(text: &str) -> i32 {
     let t = text;
     let has = |k: &str| t.contains(k);
+    if has("任务管理器") { return chrome::G_TASKMGR; }
+    if has("关闭") { return chrome::G_CLOSE; }
     if has("固定") { return chrome::G_PIN; }
     if has("共享") || has("授予") || has("发送到") { return chrome::G_SHARE; }
     if has("包含到库") { return chrome::G_FOLDER_ADD; }

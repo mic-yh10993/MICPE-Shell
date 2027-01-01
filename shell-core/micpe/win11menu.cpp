@@ -83,7 +83,8 @@ enum Glyph {
     GL_DOC, GL_FWD, GL_CHECK, GL_CHEVRON,
     GL_OPEN, GL_SHARE, GL_PIN, GL_PERSONALIZE, GL_GROUP, GL_SETTINGS,
     GL_DISPLAY, GL_FOLDER_ADD, GL_PICTURE, GL_DESKTOP, GL_MUSIC,
-    GL_VIDEO, GL_DOWNLOAD, GL_RECYCLE, GL_THISPC, GL_DRIVE, GL_MORE
+    GL_VIDEO, GL_DOWNLOAD, GL_RECYCLE, GL_THISPC, GL_DRIVE, GL_MORE,
+    GL_CLOSE, GL_TASKMGR
 };
 
 int VerbGlyph(LPCWSTR verb) {
@@ -131,6 +132,8 @@ int VerbGlyph(LPCWSTR verb) {
 // only, mirroring VerbGlyph's classes.
 int TextGlyph(const String &text) {
     auto has = [&](LPCTSTR k) { return text.find(k) != String::npos; };
+    if (has(TEXT("任务管理器"))) return GL_TASKMGR;
+    if (has(TEXT("关闭"))) return GL_CLOSE;
     if (has(TEXT("固定"))) return GL_PIN;
     if (has(TEXT("共享")) || has(TEXT("授予")) || has(TEXT("发送到"))) return GL_SHARE;
     if (has(TEXT("包含到库"))) return GL_FOLDER_ADD;
@@ -214,6 +217,8 @@ int GlyphFluent(int glyph) {
     case GL_THISPC: return MICPE_FLUENT_FOLDER;
     case GL_DRIVE: return MICPE_FLUENT_FOLDER;
     case GL_MORE: return MICPE_FLUENT_CHEVRON_RIGHT;
+    case GL_CLOSE: return MICPE_FLUENT_CLOSE;
+    case GL_TASKMGR: return MICPE_FLUENT_TASKMGR;
     default: return MICPE_FLUENT_FILE;
     }
 }
@@ -724,6 +729,12 @@ void DrawGlyph(HDC dc, int glyph, const RECT &rc, COLORREF color) {
         break;
     case GL_FOLDER_ADD:
         rectO(2, 6, 18, 16); line(2, 9, 18, 9); line(14, 11, 14, 15); line(12, 13, 16, 13);
+        break;
+    case GL_CLOSE:
+        line(5, 5, 15, 15); line(15, 5, 5, 15);
+        break;
+    case GL_TASKMGR:
+        rectO(3, 4, 17, 16); line(5, 12, 8, 12); line(10, 7, 12, 13); line(13, 10, 15, 10);
         break;
     default:
         rectO(5, 3, 15, 17);

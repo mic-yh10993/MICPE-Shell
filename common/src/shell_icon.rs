@@ -2158,32 +2158,23 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                     sys(shell_folder("My Video", px), "Videos folder"),
                 ),
             ),
-            "home" => or(
-                reg(
-                    reject_generic(clsid_icon("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", None, px)),
-                    "CLSID UserFiles DefaultIcon",
-                ),
-                or(
-                    sys(
-                        first(dll(&shell32, -51380, px), dll(&imageres, -123, px)),
-                        "direct shell32 -51380 / imageres -123",
-                    ),
-                    sys(
-                        first(shell_folder("Profile", px), dll(&imageres, -3, px)),
-                        "Profile folder / imageres -3",
-                    ),
-                ),
+            // Home identity is the house (shell32.mun group 51380,
+            // reached through direct_resource's SystemResources
+            // candidate), never the UserFiles folder artwork the
+            // CLSID registration / imageres -123 resolve to (503
+            // field: nav Home was a plain yellow folder). No house
+            // resource -> built-in Fluent home mask, still a house.
+            "home" => sys(
+                dll(&shell32, -51380, px),
+                "direct shell32 -51380 (home house)",
             ),
-            // Gallery (Win11 nav entry, v0.7.14): the Libraries
-            // CLSID registration first; the direct imageres table
-            // is the fallback when no registration resolves.
-            "gallery" => or(
-                reg(
-                    reject_generic(clsid_icon("{031E4825-7B94-4DC3-B131-E946B44C8DD5}", None, px)),
-                    "CLSID Libraries DefaultIcon",
-                ),
-                sys(dll(&imageres, -1002, px), "direct imageres -1002"),
-            ),
+            // Gallery (Win11 nav entry): neither the Libraries
+            // CLSID registration nor imageres -1002 (the Documents
+            // library folder) is the Gallery photo identity (503
+            // field: nav Gallery was a library folder). No direct
+            // system resource is known for it, so the built-in
+            // Fluent photo mask carries the identity.
+            "gallery" => (0, IconSource::None, String::new()),
             "folder" => or(
                 reg(reject_generic(classes_icon("Folder", px)), r"HKCR\Folder\DefaultIcon"),
                 or(

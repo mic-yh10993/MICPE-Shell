@@ -390,6 +390,7 @@ CPP_MENU_ICONS = [
     "folder_open", "shortcut", "checkmark", "file", "folder", "info",
     "star", "view_grid", "view_list", "view_details", "open", "link",
     "share", "pin", "personalize", "chevron_right", "back", "forward",
+    "close", "taskmgr",
 ]
 
 

@@ -92,6 +92,13 @@ jobs:
             throw "upstream project name in a file name"
           }
           Write-Host "brand gate: file names clean"
+          # icon-identity-503: Chinese menu keywords in the C++ core
+          # only match runtime text when sources compile as UTF-8;
+          # a stripped BOM silently turned every menu glyph into the
+          # generic document. The project must carry /utf-8.
+          $vcx = Get-Content shell-core/MICPE-Shell.vcxproj -Raw
+          if (([regex]::Matches($vcx, '/utf-8')).Count -lt 4) { throw "MICPE-Shell.vcxproj lost /utf-8 (Chinese literals would mojibake)" }
+          Write-Host "utf-8 gate: core project compiles sources as UTF-8"
           # v0.5.1: wallpaper must be the new 1920x1080 artwork, not the
           # old 44,482-byte blue-gradient placeholder.
           $wp = Get-Item packaging/wallpaper.jpg

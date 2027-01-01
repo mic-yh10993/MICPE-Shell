@@ -116,6 +116,7 @@ pub const G_THISPC: i32 = 45;
 pub const G_GALLERY: i32 = 46;
 pub const G_NETWORK: i32 = 47;
 pub const G_PLUS: i32 = 48;
+pub const G_TASKMGR: i32 = 49;
 
 pub fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
@@ -663,6 +664,7 @@ fn glyph_fluent(glyph: i32) -> Option<u16> {
         G_THISPC => ICON_THISPC,
         G_GALLERY => ICON_PHOTO,
         G_PLUS => ICON_ADD,
+        G_TASKMGR => ICON_TASKMGR,
         _ => return None,
     })
 }
@@ -833,6 +835,7 @@ pub fn draw_glyph(hdc: HDC, glyph: i32, rc: RECT, color: u32) {
             G_PLUS => { line(10.0, 4.0, 10.0, 16.0); line(4.0, 10.0, 16.0, 10.0); }
             G_GALLERY => { rect_o(3.0, 4.0, 17.0, 16.0); ell_f(6.5, 6.5, 9.0, 9.0); poly(&[(4.0, 15.0), (9.0, 9.5), (12.0, 12.5), (14.0, 10.5), (16.0, 15.0)]); }
             G_NETWORK => { ell_o(3.0, 3.0, 17.0, 17.0); line(3.0, 10.0, 17.0, 10.0); line(10.0, 3.0, 10.0, 17.0); }
+            G_TASKMGR => { rect_o(2.5, 4.0, 17.5, 16.0); line(5.0, 12.0, 8.0, 12.0); line(10.0, 7.0, 12.0, 13.0); line(13.0, 10.0, 15.0, 10.0); }
             _ => {}
         }
         SelectObject(hdc, op);
