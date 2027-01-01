@@ -423,6 +423,16 @@ pub struct State {
     pub nav_drives_gen: u64,
     pub nav_drives_pending: bool,
     pub nav_drives_done: bool,
+    // 503 flicker/freeze fix: change notifications are coalesced
+    // into one deferred Refresh (timer 78) instead of a synchronous
+    // full re-enumeration per event. refresh_gen invalidates the
+    // per-index item-path cache after a refresh reorders items;
+    // pidl_hex caches the folder identity paint used to re-hex
+    // per visible item per frame.
+    pub refresh_pending_since: Option<std::time::Instant>,
+    pub refresh_coalesced: u32,
+    pub refresh_gen: u64,
+    pub pidl_hex: String,
 }
 
 impl State {
@@ -669,6 +679,10 @@ pub fn run() {
             nav_drives_gen: 0,
             nav_drives_pending: false,
             nav_drives_done: false,
+            refresh_pending_since: None,
+            refresh_coalesced: 0,
+            refresh_gen: 0,
+            pidl_hex: String::new(),
         });
         let state_ptr = Box::into_raw(state);
 
@@ -880,7 +894,9 @@ fn on_timer77(s: &mut State, hwnd: HWND) {
         if let Some(fv) = commands::folder_view2(s) {
             count = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
         }
-        log(&format!("timer77 tick tries={} count={count} pending={:?}", s.status_tries, s.pending_rename));
+        if s.status_tries == 1 || s.pending_rename.is_some() || s.pending_new_rename {
+            log(&format!("timer77 tick tries={} count={count} pending={:?}", s.status_tries, s.pending_rename));
+        }
         if !s.probed800 && (count > 0 || s.status_tries >= 6) {
             s.probed800 = true;
             log(&format!("timer800 itemcount={count} tries={}", s.status_tries));
@@ -966,27 +982,32 @@ enum IconSlot {
 thread_local! {
     static ICON_SLOTS: std::cell::RefCell<std::collections::HashMap<(String, i32), IconSlot>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
-    static ITEM_PATHS: std::cell::RefCell<(String, Vec<(String, bool)>)> =
-        std::cell::RefCell::new((String::new(), Vec::new()));
-    // v0.7.16 lag fix: (folder hex, count, last count check tick).
-    // cached_item_path runs per visible item per paint; it used to
-    // make an ItemCount COM call and re-hex the folder PIDL every
-    // time, which made view switches (details -> large icons,
-    // a full repaint storm) stutter item by item.
+    // 503 fix: per-index item paths, filled incrementally for the
+    // items paint actually asks about. The old cache rebuilt the
+    // whole folder (one COM Item(i) + ILCombine + is_dir per item,
+    // thousands in System32) synchronously inside paint whenever
+    // the count changed, and stayed stale by position when a
+    // refresh reordered items at the same count. Key is
+    // (folder hex, item count, refresh generation).
+    static ITEM_PATHS: std::cell::RefCell<((String, i32, u64), std::collections::HashMap<i32, (String, bool)>)> =
+        std::cell::RefCell::new(((String::new(), -1, 0), std::collections::HashMap::new()));
     static ITEM_PATHS_META: std::cell::RefCell<(String, i32, Option<std::time::Instant>)> =
         std::cell::RefCell::new((String::new(), -1, None));
 }
 
-/// One list item's (path, is_folder) from the per-folder cache.
-/// The path is the filesystem path when the item has one, else its
-/// desktop parsing name ("::{CLSID}" for namespace items), which
-/// request_file_icon resolves through the registry CLSID route.
-/// Rebuilt only when the folder or the item count changes.
+/// One list item's (path, is_folder), resolved lazily per index
+/// and cached until the folder, count, or refresh generation
+/// changes. Paint therefore never enumerates the whole folder:
+/// a 4000-item System32 costs only the visible rows' lookups.
 fn cached_item_path(s: &State, item: i32) -> (String, bool) {
     if item < 0 {
         return (String::new(), false);
     }
-    let folder_hex = s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default();
+    let folder_hex = if !s.pidl_hex.is_empty() {
+        s.pidl_hex.clone()
+    } else {
+        s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default()
+    };
     let count = ITEM_PATHS_META.with_borrow_mut(|(hex, count, tick)| {
         // Re-check the item count at most twice a second, and
         // immediately on a folder change; paint reads the cache.
@@ -1000,45 +1021,55 @@ fn cached_item_path(s: &State, item: i32) -> (String, bool) {
         }
         *count
     });
-    let key = format!("{folder_hex}|{count}");
-    ITEM_PATHS.with_borrow_mut(|(k, v)| {
-        if *k != key {
-            *k = key;
-            v.clear();
-            if let Some(fv) = commands::folder_view2(s) {
-                unsafe {
-                    // Paths are indexed by listview position, so
-                    // they must come from IFolderView::Item(i);
-                    // Items(SVGIO_ALLVIEW) order differs (run 287).
-                    use windows::core::Interface as _;
-                    if let Ok(fv1) = fv.cast::<windows::Win32::UI::Shell::IFolderView>() {
-                        for i in 0..count {
-                            let mut path = String::new();
-                            if let Ok(rel) = fv1.Item(i) {
-                                if let Some(folder) = s.pidl.as_ref() {
-                                    if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
-                                        path = abs.file_path();
-                                        if path.is_empty() {
-                                            path = abs.name(SIGDN_DESKTOPABSOLUTEPARSING);
-                                        }
-                                    }
-                                }
+    let key = (folder_hex, count, s.refresh_gen);
+    if let Some(hit) = ITEM_PATHS.with_borrow(|(k, v)| {
+        if *k == key { v.get(&item).cloned() } else { None }
+    }) {
+        return hit;
+    }
+    // Cache miss for this index only: one Item(i) lookup.
+    // Paths are indexed by listview position, so they must come
+    // from IFolderView::Item(i); Items(SVGIO_ALLVIEW) order
+    // differs (run 287).
+    let mut path = String::new();
+    if let Some(fv) = commands::folder_view2(s) {
+        unsafe {
+            use windows::core::Interface as _;
+            if let Ok(fv1) = fv.cast::<windows::Win32::UI::Shell::IFolderView>() {
+                if let Ok(rel) = fv1.Item(item) {
+                    if let Some(folder) = s.pidl.as_ref() {
+                        if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                            path = abs.file_path();
+                            if path.is_empty() {
+                                path = abs.name(SIGDN_DESKTOPABSOLUTEPARSING);
                             }
-                            let is_folder = if path.starts_with("::{") {
-                                true
-                            } else if !path.is_empty() {
-                                std::path::Path::new(&path).is_dir()
-                            } else {
-                                false
-                            };
-                            v.push((path, is_folder));
                         }
                     }
                 }
             }
         }
-        v.get(item as usize).cloned().unwrap_or_default()
-    })
+    }
+    let is_folder = if path.starts_with("::{") {
+        true
+    } else if !path.is_empty() {
+        std::path::Path::new(&path).is_dir()
+    } else {
+        false
+    };
+    let out = (path, is_folder);
+    ITEM_PATHS.with_borrow_mut(|(k, v)| {
+        if *k != key {
+            *k = key;
+            v.clear();
+        }
+        // Bound the cache: visible-window lookups only in
+        // practice; a scroll through a huge folder must not
+        // grow it without limit.
+        if v.len() < 4096 {
+            v.insert(item, out.clone());
+        }
+    });
+    out
 }
 
 /// Built-in icon kind for one list item (folder / drive / by extension).
@@ -1160,7 +1191,7 @@ unsafe fn draw_item_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) 
 /// icon), mark the changed ones Ready, and repaint only their
 /// icon rects in the listview.
 fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
-    log(&format!("icon-ready icon={} seq={}", wp as isize, lp));
+    let _ = (wp, lp);
     let pending: Vec<((String, i32), isize)> = ICON_SLOTS.with_borrow(|c| {
         c.iter()
             .filter_map(|(k, v)| match v {
@@ -1180,7 +1211,6 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
             changed.push(path);
         }
     }
-    log(&format!("icon-ready applied={}", changed.len()));
     if changed.is_empty() {
         return;
     }
@@ -1919,7 +1949,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             create_controls(s);
             return 0;
         }
-        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_TIMER {
+        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
             log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
         }
         if msg == WM_SYSCOMMAND {
@@ -2021,9 +2051,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // observed never to execute in CI (108 timer entries, no arm
             // logs, timer never killed), so the status/pending-rename
             // retry runs here where execution is proven.
-            log(&format!("TIMER pre-match wp={wp} tries={} pending={:?}", s.status_tries, s.pending_rename));
             if wp == 77 {
                 on_timer77(s, hwnd);
+            } else if wp == 78 {
+                browser::on_refresh_timer(s);
             }
             return 0;
         }

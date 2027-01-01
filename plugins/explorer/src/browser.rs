@@ -984,9 +984,14 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
             log("listview not found");
         }
         commands::apply_view_mode(s);
-        if s.sort_custom {
-            commands::set_sort(s, s.sort_field, s.sort_asc, false);
-        }
+        // 503: always pin the sort (default name ascending), not
+        // only a user-chosen one. Without an explicit sort column
+        // DefView presents items in raw enumeration order, so a
+        // refresh of a large folder visibly reshuffled rows.
+        commands::set_sort(s, s.sort_field, s.sort_asc, false);
+        s.pidl_hex = s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default();
+        s.refresh_gen = s.refresh_gen.wrapping_add(1);
+        cancel_pending_refresh(s);
         register_notify(s);
         start_watcher(s);
         commands::update_title(s);
@@ -1005,6 +1010,7 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
 }
 
 pub fn destroy_view(s: &mut State) {
+    cancel_pending_refresh(s);
     unregister_notify(s);
     if let Some(v) = s.view.take() {
         unsafe {
@@ -1021,15 +1027,101 @@ pub fn destroy_view(s: &mut State) {
 // ---------------------------------------------------------------------------
 // shell change notifications
 // ---------------------------------------------------------------------------
+/// Structural item events worth a view refresh (create/delete/
+/// rename/mkdir/rmdir/update). Content-write notifications are
+/// deliberately excluded (see start_watcher).
+const ITEM_EVENTS: i32 = (SHCNE_RENAMEFOLDER | SHCNE_RENAMEITEM | SHCNE_MKDIR | SHCNE_RMDIR
+    | SHCNE_CREATE | SHCNE_DELETE | SHCNE_UPDATEITEM | SHCNE_UPDATEDIR) as i32;
+/// Quiet period before a coalesced refresh runs, and the cap on
+/// how long a continuous stream of changes can defer it.
+const REFRESH_DEBOUNCE_MS: u64 = 350;
+const REFRESH_MAX_WAIT_MS: u64 = 1500;
+const TIMER_REFRESH: usize = 78;
+
+/// Delay for the next coalesced refresh given how long the first
+/// pending change has already waited.
+fn refresh_delay_ms(waited_ms: u64) -> u64 {
+    REFRESH_DEBOUNCE_MS.min(REFRESH_MAX_WAIT_MS.saturating_sub(waited_ms))
+}
+
+pub fn cancel_pending_refresh(s: &mut State) {
+    s.refresh_pending_since = None;
+    s.refresh_coalesced = 0;
+    unsafe { KillTimer(s.hwnd, TIMER_REFRESH) };
+}
+
+/// Queue one deferred Refresh for a burst of change events.
+/// Design reference only (async/debounced enumeration in modern
+/// file managers); implementation is ours.
+fn schedule_refresh(s: &mut State) {
+    let now = std::time::Instant::now();
+    let since = *s.refresh_pending_since.get_or_insert(now);
+    s.refresh_coalesced = s.refresh_coalesced.saturating_add(1);
+    let delay = refresh_delay_ms(now.duration_since(since).as_millis() as u64);
+    unsafe { SetTimer(s.hwnd, TIMER_REFRESH, delay.max(1) as u32, None) };
+}
+
+/// Timer 78: run the single coalesced Refresh. Redraw is frozen
+/// across the re-enumeration and the pinned sort is re-applied
+/// before the one repaint, so rows never present in raw
+/// enumeration order mid-refresh.
+pub fn on_refresh_timer(s: &mut State) {
+    unsafe { KillTimer(s.hwnd, TIMER_REFRESH) };
+    if s.refresh_pending_since.take().is_none() {
+        return;
+    }
+    let coalesced = std::mem::take(&mut s.refresh_coalesced);
+    unsafe {
+        let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
+        if editing {
+            // Never cancel a label edit; retry after the quiet period.
+            s.refresh_pending_since = Some(std::time::Instant::now());
+            s.refresh_coalesced = coalesced;
+            SetTimer(s.hwnd, TIMER_REFRESH, REFRESH_DEBOUNCE_MS as u32, None);
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        if !s.h_listview.is_null() {
+            SendMessageW(s.h_listview, WM_SETREDRAW, 0, 0);
+        }
+        if let Some(v) = &s.view {
+            let _ = v.Refresh();
+        }
+        commands::set_sort(s, s.sort_field, s.sort_asc, false);
+        s.refresh_gen = s.refresh_gen.wrapping_add(1);
+        chrome::apply_listview_colors(s);
+        if !s.h_listview.is_null() {
+            SendMessageW(s.h_listview, WM_SETREDRAW, 1, 0);
+            InvalidateRect(s.h_listview, null_mut(), 0);
+        }
+        commands::update_status(s);
+        commands::update_command_states(s);
+        s.invalidate();
+        // One log line per executed refresh (never per event: the
+        // log file may live in the watched folder).
+        log(&format!(
+            "refresh coalesced={coalesced} ms={} gen={}",
+            t0.elapsed().as_millis(),
+            s.refresh_gen
+        ));
+    }
+}
+
 pub fn register_notify(s: &mut State) {
     unregister_notify(s);
     unsafe {
         if let Some(p) = &s.pidl {
-            let entry = SHChangeNotifyEntry { pidl: p.as_ptr(), fRecursive: 1 };
+            // 503: non-recursive, structural events only. The old
+            // recursive ALLEVENTS registration reported every
+            // change anywhere under e.g. System32, and the handler
+            // answered each with a full synchronous Refresh of the
+            // current folder -- rows flickered/reshuffled and the
+            // UI thread never drained its queue.
+            let entry = SHChangeNotifyEntry { pidl: p.as_ptr(), fRecursive: 0 };
             s.notify_reg = SHChangeNotifyRegister(
                 s.hwnd,
                 SHCNRF_ShellLevel | SHCNRF_NewDelivery | SHCNRF_InterruptLevel,
-                SHCNE_ALLEVENTS as i32,
+                ITEM_EVENTS,
                 crate::WM_FE_SHELLNOTIFY,
                 1,
                 &entry,
@@ -1042,7 +1134,7 @@ pub fn register_notify(s: &mut State) {
                 s.notify_reg = SHChangeNotifyRegister(
                     s.hwnd,
                     SHCNRF_ShellLevel | SHCNRF_InterruptLevel,
-                    SHCNE_ALLEVENTS as i32,
+                    ITEM_EVENTS,
                     crate::WM_FE_SHELLNOTIFY,
                     1,
                     &entry,
@@ -1053,7 +1145,7 @@ pub fn register_notify(s: &mut State) {
         }
         let mut desk: *mut ITEMIDLIST = null_mut();
         if SHGetSpecialFolderLocation(null_mut(), CSIDL_DESKTOP as i32, &mut desk) == 0 && !desk.is_null() {
-            let entry = SHChangeNotifyEntry { pidl: desk, fRecursive: 1 };
+            let entry = SHChangeNotifyEntry { pidl: desk, fRecursive: 0 };
             s.notify_reg_drives = SHChangeNotifyRegister(
                 s.hwnd,
                 SHCNRF_ShellLevel | SHCNRF_NewDelivery | SHCNRF_InterruptLevel,
@@ -1132,7 +1224,14 @@ pub fn start_watcher(s: &mut State) {
         }
         log(&format!("watcher started dir={dir}"));
         let mut buf = vec![0u8; 8192];
-        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_CREATION;
+        // 503: structural changes only. LAST_WRITE/SIZE/CREATION
+        // fired for every append to a log file in the opened
+        // folder (and for our own %TEMP% log when it lived there),
+        // each one triggering a full Refresh -- opening the logs
+        // folder froze the window and starved the shell. Content
+        // writes do not change the listing; size/date columns
+        // refresh on the next structural change or manual F5.
+        let filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
         while !stop.load(std::sync::atomic::Ordering::Relaxed) {
             let mut ov: OVERLAPPED = std::mem::zeroed();
             ov.hEvent = ev;
@@ -1171,28 +1270,38 @@ pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM
             // Old-style delivery: lParam carries the event code.
             event = lp as i32;
         }
+        // No per-event log write (503): events can arrive in a
+        // storm, and the log file itself may be in this folder.
         let drive_events = (SHCNE_DRIVEADD as i32 | SHCNE_DRIVEREMOVED as i32 | SHCNE_MEDIAINSERTED as i32 | SHCNE_MEDIAREMOVED as i32);
-        log(&format!("shell notify event=0x{:08X}", event as u32));
         if event & drive_events != 0 {
             commands::invalidate_nav_drives(s);
             commands::rebuild_nav(s);
             chrome::layout(s);
+            commands::update_status(s);
+            commands::update_command_states(s);
+            s.invalidate();
         }
-        // Item-level changes (rename/create/delete/update): refresh the
-        // view so labels never go stale even if DefView's own notify
-        // handling lags. Skip while a label edit is open (Refresh would
-        // cancel it); the rename event fires after commit, so this is
-        // just belt-and-braces.
-        let item_events = (SHCNE_RENAMEFOLDER as i32 | SHCNE_RENAMEITEM as i32 | SHCNE_MKDIR as i32 | SHCNE_RMDIR as i32 | SHCNE_CREATE as i32 | SHCNE_DELETE as i32 | SHCNE_UPDATEITEM as i32 | SHCNE_UPDATEDIR as i32);
-        if event & item_events != 0 {
-            let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
-            if !editing {
-                if let Some(v) = &s.view { let _ = v.Refresh(); }
-                chrome::apply_listview_colors(s);
-            }
+        // Item-level changes: coalesce into one deferred Refresh
+        // (timer 78) instead of re-enumerating synchronously per
+        // event on the UI thread.
+        if event & ITEM_EVENTS != 0 {
+            schedule_refresh(s);
         }
-        commands::update_status(s);
-        commands::update_command_states(s);
-        s.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::{refresh_delay_ms, REFRESH_DEBOUNCE_MS, REFRESH_MAX_WAIT_MS};
+
+    #[test]
+    fn debounce_quiet_period_then_cap() {
+        assert_eq!(refresh_delay_ms(0), REFRESH_DEBOUNCE_MS);
+        assert_eq!(refresh_delay_ms(1000), REFRESH_DEBOUNCE_MS);
+        // Near the cap the remaining wait shrinks so a continuous
+        // stream cannot defer the refresh forever.
+        assert_eq!(refresh_delay_ms(REFRESH_MAX_WAIT_MS - 100), 100);
+        assert_eq!(refresh_delay_ms(REFRESH_MAX_WAIT_MS), 0);
+        assert_eq!(refresh_delay_ms(REFRESH_MAX_WAIT_MS + 5000), 0);
     }
 }
