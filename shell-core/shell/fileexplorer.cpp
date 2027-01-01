@@ -302,14 +302,41 @@ LRESULT WINAPI MinButtonHooker(int code, WPARAM wParam, LPARAM lParam)
 // the primary shell surface; the core IShellView host window
 // below is the fallback when the Rust window cannot start. Protocol:
 // --pidl-hex (exact PIDL) or --path, plus a named ready event the
-// Rust window signals after its first successful navigation. The
-// base waits up to 5 s; on timeout/exit it falls back and logs why.
+// Rust window signals once its first view window exists.
+//
+// 503 field fix: the old handshake waited a flat 5 s for ready and
+// killed the Rust process on timeout. Ready used to be signalled
+// only after the whole first navigation finished (This PC drive
+// enumeration inside DefView CreateViewWindow, notify/watcher/
+// status tail included), so a slow-but-healthy first navigation in
+// VMware PE intermittently blew the 5 s budget and the user got
+// the classic host window (Win7 caption, back/forward/up buttons)
+// even though the Rust window was fine. Now: ready fires as soon
+// as the first view window is created, the core polls for up to
+// 20 s, and a timeout with the Rust window already on screen keeps
+// that window instead of killing it and falling back. Every actual
+// fallback logs one reason-coded line:
+//   explorer-fallback reason=<code> ... FALLBACK
+// codes: disabled | exe-missing | event-create-failed |
+// createprocess-failed | exited | wait-failed | timeout-no-window.
 // MICPE_EXPLORER_DISABLE=1 skips the Rust window (debug/CI).
+static HWND MicpeFindRustExplorerWindow(DWORD pid)
+{
+    HWND hwnd = NULL;
+    while ((hwnd = FindWindowEx(NULL, hwnd, TEXT("MicpeExplorerWindowClass"), NULL)) != NULL) {
+        DWORD wpid = 0;
+        GetWindowThreadProcessId(hwnd, &wpid);
+        if (wpid == pid)
+            return hwnd;
+    }
+    return NULL;
+}
+
 static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
 {
     TCHAR env[8] = {0};
     if (GetEnvironmentVariable(TEXT("MICPE_EXPLORER_DISABLE"), env, COUNTOF(env)) && env[0] == TEXT('1')) {
-        MicpeOpenLog(TEXT("rust-explorer skipped (MICPE_EXPLORER_DISABLE=1)"));
+        MicpeOpenLog(TEXT("explorer-fallback reason=disabled target=%s; FALLBACK to host window"), path);
         return FALSE;
     }
     TCHAR exeDir[MAX_PATH] = {0};
@@ -317,14 +344,37 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
     PathRemoveFileSpec(exeDir);
     String rustExe = String(exeDir) + TEXT("\\MICPE-Explorer.exe");
     if (!PathFileExists(rustExe.c_str())) {
-        MicpeOpenLog(TEXT("rust-explorer exe missing: %s; FALLBACK"), rustExe.c_str());
+        MicpeOpenLog(TEXT("explorer-fallback reason=exe-missing exe=%s target=%s; FALLBACK to host window"),
+                     rustExe.c_str(), path);
         return FALSE;
     }
     LPITEMIDLIST pidl = NULL;
     MicpePidlFromPath(path, &pidl);
-    FmtString eventName(TEXT("MICPE-Explorer-Ready-%lu-%lu"),
-                        (unsigned long)GetCurrentProcessId(), (unsigned long)GetTickCount());
-    HANDLE hEvent = CreateEvent(NULL, TRUE, FALSE, eventName.c_str());
+    // Unique per launch (pid + tick + counter): two opens in the
+    // same tick must not share one manual-reset event, or the
+    // second launch could read the first one's signalled state.
+    static volatile LONG s_eventCounter = 0;
+    String eventName;
+    HANDLE hEvent = NULL;
+    DWORD eventErr = 0;
+    for (int attempt = 0; attempt < 3 && !hEvent; ++attempt) {
+        eventName = FmtString(TEXT("MICPE-Explorer-Ready-%lu-%lu-%ld"),
+                              (unsigned long)GetCurrentProcessId(),
+                              (unsigned long)GetTickCount(),
+                              (long)InterlockedIncrement(&s_eventCounter));
+        hEvent = CreateEvent(NULL, TRUE, FALSE, eventName.c_str());
+        eventErr = GetLastError();
+        if (hEvent && eventErr == ERROR_ALREADY_EXISTS) {
+            CloseHandle(hEvent);
+            hEvent = NULL;
+        }
+    }
+    if (!hEvent) {
+        MicpeOpenLog(TEXT("explorer-fallback reason=event-create-failed err=%lu target=%s; FALLBACK to host window"),
+                     (unsigned long)eventErr, path);
+        if (pidl) ILFree(pidl);
+        return FALSE;
+    }
     String cmd;
     if (pidl) {
         UINT size = ILGetSize(pidl);
@@ -347,28 +397,64 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
     cmdBuf.push_back(0);
     BOOL ok = CreateProcess(NULL, cmdBuf.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
     if (!ok) {
-        MicpeOpenLog(TEXT("rust-explorer CreateProcess failed err=%lu; FALLBACK"), GetLastError());
-        if (hEvent) CloseHandle(hEvent);
+        MicpeOpenLog(TEXT("explorer-fallback reason=createprocess-failed err=%lu target=%s; FALLBACK to host window"),
+                     (unsigned long)GetLastError(), path);
+        CloseHandle(hEvent);
         if (pidl) ILFree(pidl);
         return FALSE;
     }
-    MicpeOpenLog(TEXT("rust-explorer launched pid=%lu target=%s"), (unsigned long)pi.dwProcessId, path);
+    const DWORD budgetMs = 20000;
+    MicpeOpenLog(TEXT("rust-explorer launched pid=%lu target=%s budget_ms=%lu"),
+                 (unsigned long)pi.dwProcessId, path, (unsigned long)budgetMs);
     HANDLE waits[2] = {hEvent, pi.hProcess};
-    DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 5000);
-    BOOL ready = (wr == WAIT_OBJECT_0);
-    if (ready) {
-        MicpeOpenLog(TEXT("rust-explorer READY pid=%lu"), (unsigned long)pi.dwProcessId);
-    } else {
-        DWORD exitCode = 0;
-        GetExitCodeProcess(pi.hProcess, &exitCode);
-        MicpeOpenLog(TEXT("rust-explorer not ready wait=%lu exit=%lu; FALLBACK to host window"),
-                     (unsigned long)wr, (unsigned long)exitCode);
-        if (wr == WAIT_TIMEOUT)
+    DWORD startTick = GetTickCount();
+    BOOL ready = FALSE;
+    for (;;) {
+        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 250);
+        DWORD elapsed = GetTickCount() - startTick;
+        if (wr == WAIT_OBJECT_0) {
+            MicpeOpenLog(TEXT("rust-explorer READY pid=%lu elapsed_ms=%lu"),
+                         (unsigned long)pi.dwProcessId, (unsigned long)elapsed);
+            ready = TRUE;
+            break;
+        }
+        if (wr == WAIT_OBJECT_0 + 1) {
+            DWORD exitCode = 0;
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+            MicpeOpenLog(TEXT("explorer-fallback reason=exited pid=%lu exit=%lu elapsed_ms=%lu target=%s; FALLBACK to host window"),
+                         (unsigned long)pi.dwProcessId, (unsigned long)exitCode,
+                         (unsigned long)elapsed, path);
+            break;
+        }
+        if (wr == WAIT_FAILED) {
+            MicpeOpenLog(TEXT("explorer-fallback reason=wait-failed pid=%lu err=%lu elapsed_ms=%lu target=%s; FALLBACK to host window"),
+                         (unsigned long)pi.dwProcessId, (unsigned long)GetLastError(),
+                         (unsigned long)elapsed, path);
             TerminateProcess(pi.hProcess, 3);
+            break;
+        }
+        if (elapsed >= budgetMs) {
+            HWND rustWnd = MicpeFindRustExplorerWindow(pi.dwProcessId);
+            if (rustWnd) {
+                // The window is already on screen; only the first
+                // navigation (drive enumeration) is still running.
+                // Killing it here is exactly the 503 classic-window
+                // symptom, and the host window would re-run the
+                // same enumeration. Keep the Rust window.
+                MicpeOpenLog(TEXT("rust-explorer ready-timeout window-present pid=%lu elapsed_ms=%lu target=%s; keeping Rust window, no fallback"),
+                             (unsigned long)pi.dwProcessId, (unsigned long)elapsed, path);
+                ready = TRUE;
+            } else {
+                MicpeOpenLog(TEXT("explorer-fallback reason=timeout-no-window pid=%lu elapsed_ms=%lu target=%s; FALLBACK to host window"),
+                             (unsigned long)pi.dwProcessId, (unsigned long)elapsed, path);
+                TerminateProcess(pi.hProcess, 3);
+            }
+            break;
+        }
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    if (hEvent) CloseHandle(hEvent);
+    CloseHandle(hEvent);
     if (pidl) ILFree(pidl);
     return ready;
 }
