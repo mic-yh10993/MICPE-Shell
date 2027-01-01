@@ -153,11 +153,15 @@ fn tidy(v: Vec<Net>) -> Vec<Net> {
 /// Asks the adapter for a fresh scan; the result comes later as `wlan_notification_acm_scan_complete`.
 /// Not on every refresh: a scan makes a connected adapter leave its channel for a moment (ping spikes).
 pub fn scan() {
-    if let Some((c, guids)) = open_all() {
-        for g in guids {
-            unsafe { WlanScan(c.0, &g, null(), null(), null()) };
+    // In a thread: WlanOpenHandle against an absent/stalled WLAN
+    // service must not block the UI thread (goto / the 30 s timer).
+    std::thread::spawn(move || {
+        if let Some((c, guids)) = open_all() {
+            for g in guids {
+                unsafe { WlanScan(c.0, &g, null(), null(), null()) };
+            }
         }
-    }
+    });
 }
 
 /// Windows 11 24H2 hides the networks while location access is off for desktop apps (#279).

@@ -162,7 +162,6 @@ struct App {
     arr: Option<ArrDrag>,   // a display of the arrangement picture is being dragged
     layout: Vec<display::Mon>, // the displays as the picture shows them
     armed: Option<String>,  // the row (by label) whose destructive action waits for a second click
-    apps: Option<Vec<ext::App>>, // the installed programs, read when the page opens
 }
 
 /// A display being dragged in the arrangement picture (desktop pixels).
@@ -401,7 +400,21 @@ fn orient_names() -> [&'static str; 4] {
 /// Rows whose value is picked from a list (the others act on a click). Screen modes need a second screen.
 fn listed(op: Op) -> bool {
     matches!(op, Op::Res | Op::Hz | Op::Orient | Op::Scale | Op::Monitor | Op::Plan | Op::Screen | Op::Sleep | Op::OutDev | Op::InDev | Op::Night | Op::UiLang | Op::Theme | Op::Accent | Op::WallStyle | Op::BarHeight | Op::BarAlign | Op::BarStyle | Op::StartStyle | Op::IconSize | Op::DeskView)
-        || (matches!(op, Op::Topology) && display::connected() > 1)
+        || (matches!(op, Op::Topology) && connected_cached() > 1)
+}
+
+/// display::connected() behind a 2 s cache: paint asks it for the
+/// topology row's chevron on every frame.
+fn connected_cached() -> usize {
+    thread_local! { static AT: std::cell::Cell<Option<(std::time::Instant, usize)>> = const { std::cell::Cell::new(None) }; }
+    if let Some((at, n)) = AT.get() {
+        if at.elapsed() < std::time::Duration::from_secs(2) {
+            return n;
+        }
+    }
+    let n = display::connected();
+    AT.set(Some((std::time::Instant::now(), n)));
+    n
 }
 
 /// The values a list offers and the index of the current one. None when there is nothing to choose.
@@ -480,9 +493,11 @@ unsafe fn choose(hwnd: HWND, op: Op, i: usize) {
             if let Some(&l) = LANGS.get(i) {
                 if l != lang!() {
                     let written = winrust_common::set_lang(l);
-                    // the titles and rows of this window are read again right away; the other programs follow the broadcast
-                    APP.with_borrow_mut(|a| a.pages = pages());
-                    unsafe { refresh_page(hwnd) };
+                    // the titles and the current page's rows are read again right away
+                    // (the other pages rebuild lazily on goto, in the new language);
+                    // the other programs follow the broadcast
+                    let cur = APP.with_borrow_mut(|a| { a.pages = page_skeleton(); a.page });
+                    unsafe { goto(hwnd, cur) };
                     note(if written {
                         t!(
                             "Язык изменён во всех программах MICPE-Shell.",
@@ -646,12 +661,19 @@ fn sleep_text() -> String {
 const NET_PAGE: usize = 2;
 const BT_PAGE: usize = 3;
 
-thread_local! { static EXPANDED: RefCell<Option<String>> = const { RefCell::new(None) } } // the adapter whose details show
-thread_local! { static RADIO: std::cell::Cell<Option<(bool, bool)>> = const { std::cell::Cell::new(None) } }
+// Process-wide, not thread-local: the 4 s refresh rebuilds dynamic
+// pages on a worker thread (see refresh_async), and it must see the
+// expanded adapter / write the radio state the UI thread paints.
+static EXPANDED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None); // the adapter whose details show
+static RADIO: std::sync::Mutex<Option<(bool, bool)>> = std::sync::Mutex::new(None);
+
+fn radio_state() -> Option<(bool, bool)> {
+    RADIO.lock().ok().and_then(|r| *r)
+}
 
 /// The Wi-Fi switch: None (drawn disabled) without an adapter or with the hardware switch off.
 fn radio_on() -> Option<bool> {
-    RADIO.get().filter(|r| r.1).map(|r| r.0)
+    radio_state().filter(|r| r.1).map(|r| r.0)
 }
 
 fn sound_muted() -> Option<bool> {
@@ -700,13 +722,13 @@ fn network_rows() -> Vec<Row> {
         rows.push(Row::Header(t!("Подключения", "Connections", ja: "接続", pt: "Conexões", zh: "连接").into()));
     }
     for a in adapters {
-        let open = EXPANDED.with_borrow(|e| e.as_deref() == Some(a.name.as_str()));
+        let open = EXPANDED.lock().map(|e| e.as_deref() == Some(a.name.as_str())).unwrap_or(false);
         let details = if open { a.details() } else { vec![] };
         rows.push(Row::Adapter(a, open));
         rows.extend(details.into_iter().map(|(l, v)| Row::Info(l, v)));
     }
     let radio = wifi::radio();
-    RADIO.set(radio);
+    if let Ok(mut r) = RADIO.lock() { *r = radio; }
     if let Some((_, hw)) = radio {
         rows.push(Row::Header("Wi-Fi".into()));
         let label = if hw { "Wi-Fi".into() } else { t!("Wi-Fi выключен кнопкой на устройстве", "Wi-Fi is off by the hardware switch", ja: "Wi-Fi がハードウェア スイッチでオフになっています", pt: "O Wi-Fi está desligado pela chave de hardware", zh: "Wi-Fi 已被硬件开关关闭").into() };
@@ -855,7 +877,7 @@ fn apps_rows(list: &[ext::App]) -> Vec<Row> {
 
 
 /// The rows of the pages that change by themselves; the others are built once.
-fn dynamic(page: usize, apps: &mut Option<Vec<ext::App>>) -> Option<Vec<Row>> {
+fn dynamic(page: usize) -> Option<Vec<Row>> {
     match page {
         // The power rows live on the Display page; they used to be keyed to page 2, which
         // shadowed NET_PAGE and replaced the Network page's rows with power rows on refresh.
@@ -1031,24 +1053,49 @@ fn desktop_rows() -> Vec<Row> {
     ]
 }
 
-fn pages() -> Vec<Page> {
-    let reg = |n| sys::string(HKEY_LOCAL_MACHINE, NT, n).unwrap_or_default();
-    let build: u32 = reg("CurrentBuild").parse().unwrap_or(0);
-    let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-    let ram = if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 { gb(mem.ullTotalPhys) } else { "?".into() };
-    let head = |s: &str| Row::Header(s.into());
-    vec![
-        Page { title: t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器").into(), rows: display_rows().into_iter().chain(power_rows()).collect() },
-        Page { title: t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音").into(), rows: sound_rows() },
-        Page { title: t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络").into(), rows: network_rows() },
-        Page { title: t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙").into(), rows: bt_rows() },
-        Page { title: t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化").into(), rows: personalization_rows() },
-        Page { title: t!("Панель задач и Пуск", "Taskbar & Start", ja: "タスク バーとスタート", pt: "Barra de tarefas e Iniciar", zh: "任务栏和开始菜单").into(), rows: taskbar_rows() },
-        Page { title: t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面").into(), rows: desktop_rows() },
-        Page {
-            title: t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于").into(),
-            rows: vec![
+/// Page titles only, no rows. Opening Settings used to build all
+/// eight pages synchronously before the window existed: the Sound
+/// page enumerates Core Audio sessions, Network asks the WLAN
+/// service, the Network List Manager COM class and RasEnum, Display
+/// walks the recycle bin -- in a PE image several of those services
+/// are absent and each activation can stall for seconds, all of it
+/// paid before the first frame whichever page was asked for (the
+/// 503 VMware report: Settings opens/closes "especially laggy"
+/// while the desktop itself presents in ~5 s). Rows now build
+/// lazily: the start page in goto(), the rest on first visit.
+fn page_skeleton() -> Vec<Page> {
+    let titles = [
+        t!("Экран", "Display", ja: "ディスプレイ", pt: "Tela", zh: "显示器"),
+        t!("Звук", "Sound", ja: "サウンド", pt: "Som", zh: "声音"),
+        t!("Сеть", "Network", ja: "ネットワーク", pt: "Rede", zh: "网络"),
+        t!("Bluetooth", "Bluetooth", ja: "Bluetooth", pt: "Bluetooth", zh: "蓝牙"),
+        t!("Персонализация", "Personalization", ja: "個人用設定", pt: "Personalização", zh: "个性化"),
+        t!("Панель задач и Пуск", "Taskbar & Start", ja: "タスク バーとスタート", pt: "Barra de tarefas e Iniciar", zh: "任务栏和开始菜单"),
+        t!("Рабочий стол", "Desktop", ja: "デスクトップ", pt: "Área de trabalho", zh: "桌面"),
+        t!("О системе", "About", ja: "バージョン情報", pt: "Sobre", zh: "关于"),
+    ];
+    titles.into_iter().map(|title| Page { title: title.into(), rows: vec![] }).collect()
+}
+
+/// The rows of one page, built on first visit (dynamic pages are
+/// then kept fresh by refresh_page / refresh_async).
+fn build_page(page: usize) -> Vec<Row> {
+    match page {
+        0 => display_rows().into_iter().chain(power_rows()).collect(),
+        1 => sound_rows(),
+        NET_PAGE => network_rows(),
+        BT_PAGE => bt_rows(),
+        4 => personalization_rows(),
+        5 => taskbar_rows(),
+        6 => desktop_rows(),
+        _ => {
+            let reg = |n| sys::string(HKEY_LOCAL_MACHINE, NT, n).unwrap_or_default();
+            let build: u32 = reg("CurrentBuild").parse().unwrap_or(0);
+            let mut mem: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+            mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+            let ram = if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 { gb(mem.ullTotalPhys) } else { "?".into() };
+            let head = |s: &str| Row::Header(s.into());
+            vec![
                 head(t!("Устройство", "Device", ja: "デバイス", pt: "Dispositivo", zh: "设备")),
                 // the system computer name (the builder sets MIC-PE);
                 // read-only display, the env var alone is unreliable in PE
@@ -1058,9 +1105,16 @@ fn pages() -> Vec<Page> {
                 Row::Info(t!("Выпуск", "Edition", ja: "エディション", pt: "Edição", zh: "发行版").into(), os_name(&reg("ProductName"), &reg("EditionID"), build)),
                 Row::Info(t!("Версия", "Version", ja: "バージョン", pt: "Versão", zh: "版本").into(), os_version(&reg("DisplayVersion"), build)),
                 Row::Info(t!("Сборка", "Build", ja: "ビルド", pt: "Compilação", zh: "内部版本").into(), reg("CurrentBuild")),
-            ],
-        },
-    ]
+            ]
+        }
+    }
+}
+
+/// All pages with their rows (tests; the window itself opens on
+/// page_skeleton() and builds rows lazily).
+#[cfg(test)]
+fn pages() -> Vec<Page> {
+    page_skeleton().into_iter().enumerate().map(|(i, mut pg)| { pg.rows = build_page(i); pg }).collect()
 }
 
 /// The colours of the shared WinRust style (the topbar gear menu picks it), derived once per paint: quiet surfaces a few
@@ -1286,8 +1340,76 @@ fn refresh_fonts() {
     });
 }
 
+
+/// Paint-time row values, cached for a blink. A paint used to call
+/// every row's live getter synchronously: DisplayConfig queries
+/// per display row, a jcfg file read+JSON parse per theme/taskbar
+/// row, Bluetooth/hotspot state clones, registry reads per toggle
+/// -- and hover changes invalidate the whole window, so moving the
+/// mouse repainted (and re-queried) everything, with WM_CLOSE
+/// queued behind the slowest getter. Values now re-read at most
+/// every 750 ms, and every user action / refresh / broadcast drops
+/// the cache so the next paint is exact. (Audio rows have their
+/// own snapshot in audio.rs.)
+thread_local! {
+    static PAINT_CYCLE: RefCell<std::collections::HashMap<usize, (std::time::Instant, String)>> = RefCell::new(std::collections::HashMap::new());
+    static PAINT_SWITCH: RefCell<std::collections::HashMap<usize, (std::time::Instant, Option<bool>)>> = RefCell::new(std::collections::HashMap::new());
+    static PAINT_TOGGLE: RefCell<std::collections::HashMap<(usize, usize), (std::time::Instant, Option<u32>)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+fn paint_fresh(at: std::time::Instant) -> bool {
+    at.elapsed() < std::time::Duration::from_millis(750)
+}
+
+fn cached_cycle(value: fn() -> String) -> String {
+    let key = value as usize;
+    if let Some(v) = PAINT_CYCLE.with_borrow(|c| c.get(&key).filter(|(at, _)| paint_fresh(*at)).map(|(_, v)| v.clone())) {
+        return v;
+    }
+    let v = value();
+    PAINT_CYCLE.with_borrow_mut(|c| { c.insert(key, (std::time::Instant::now(), v.clone())); });
+    v
+}
+
+fn cached_switch(value: fn() -> Option<bool>) -> Option<bool> {
+    let key = value as usize;
+    if let Some(v) = PAINT_SWITCH.with_borrow(|c| c.get(&key).filter(|(at, _)| paint_fresh(*at)).map(|(_, v)| *v)) {
+        return v;
+    }
+    let v = value();
+    PAINT_SWITCH.with_borrow_mut(|c| { c.insert(key, (std::time::Instant::now(), v)); });
+    v
+}
+
+fn cached_dword(key: &'static str, name: &'static str) -> Option<u32> {
+    let k = (key.as_ptr() as usize, name.as_ptr() as usize);
+    if let Some(v) = PAINT_TOGGLE.with_borrow(|c| c.get(&k).filter(|(at, _)| paint_fresh(*at)).map(|(_, v)| *v)) {
+        return v;
+    }
+    let v = sys::dword(HKEY_CURRENT_USER, key, name);
+    PAINT_TOGGLE.with_borrow_mut(|c| { c.insert(k, (std::time::Instant::now(), v)); });
+    v
+}
+
+fn invalidate_paint_cache() {
+    PAINT_CYCLE.with_borrow_mut(|c| c.clear());
+    PAINT_SWITCH.with_borrow_mut(|c| c.clear());
+    PAINT_TOGGLE.with_borrow_mut(|c| c.clear());
+    jcfg::invalidate_cache();
+}
+
+thread_local! { static OPEN_STARTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) }; }
+
 unsafe fn paint(hwnd: HWND) {
     unsafe {
+        // first-frame evidence for the open-lag fix (once)
+        if let Some(t0) = OPEN_STARTED.take() {
+            use std::io::Write;
+            let path = std::env::temp_dir().join("micpe-open.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "settings first-paint ms={}", t0.elapsed().as_millis());
+            }
+        }
         refresh_fonts();
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
         let dc = BeginPaint(hwnd, &mut ps);
@@ -1383,10 +1505,10 @@ unsafe fn paint(hwnd: HWND) {
                     Row::Header(_) => {}
                     Row::Toggle { label, key, name, on_when, default } => {
                         text(mem, body, label, inner, t.fg, DT_LEFT);
-                        switch(inner, r, Some(is_on(sys::dword(HKEY_CURRENT_USER, key, name), *on_when, *default)));
+                        switch(inner, r, Some(is_on(cached_dword(key, name), *on_when, *default)));
                     }
                     Row::Switch(label, value, _) => {
-                        let v = value();
+                        let v = cached_switch(*value);
                         text(mem, body, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
                         switch(inner, r, v);
                     }
@@ -1416,7 +1538,7 @@ unsafe fn paint(hwnd: HWND) {
                         let chev = !matches!(op, Op::Nop | Op::Hidden) && (listed(*op) || !matches!(op, Op::Topology));
                         let vr = RECT { right: inner.right - if chev { p(22) } else { 0 }, ..inner };
                         let open = a.pick.as_ref().is_some_and(|pk| pk.row == i);
-                        text(mem, body, &value(), vr, if open { t.accent_glyph } else { t.dim }, DT_RIGHT);
+                        text(mem, body, &cached_cycle(*value), vr, if open { t.accent_glyph } else { t.dim }, DT_RIGHT);
                         if chev {
                             // a list opens (chevron down, up while open); other rows act on a click
                             let g = if !listed(*op) { "\u{E76C}" } else if open { "\u{E70E}" } else { "\u{E70D}" };
@@ -1740,10 +1862,10 @@ fn note(s: String) {
 /// outside the borrow of the state: the Win32/COM calls that read them can run the window procedure (STA message pumping).
 unsafe fn refresh_page(hwnd: HWND) {
     unsafe {
-        let (page, busy, mut apps) = APP.with_borrow_mut(|a| (a.page, a.pick.is_some() || a.drag.is_some() || a.arr.is_some(), a.apps.take()));
-        let (rows, layout) = if busy { (None, None) } else { (dynamic(page, &mut apps), (page == 0).then(display::layout)) };
+        invalidate_paint_cache();
+        let (page, busy) = APP.with_borrow(|a| (a.page, a.pick.is_some() || a.drag.is_some() || a.arr.is_some()));
+        let (rows, layout) = if busy { (None, None) } else { (dynamic(page), (page == 0).then(display::layout)) };
         APP.with_borrow_mut(|a| {
-            a.apps = apps;
             if let Some(l) = layout {
                 a.layout = l;
             }
@@ -1759,32 +1881,128 @@ unsafe fn refresh_page(hwnd: HWND) {
     }
 }
 
+const WM_ASYNC_ROWS: u32 = 0x8000 + 5; // WM_APP + 5: lParam is a Box<(generation, page, rows, layout)> from refresh_async
+static REFRESH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static REFRESH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The 4 s timer refresh, off the UI thread. Rebuilding a dynamic
+/// page synchronously (Network: NLM COM + WLAN + RasEnum; Display:
+/// recycle-bin query + drive walk; Sound: session enumeration)
+/// froze the window every 4 s and queued clicks -- including the
+/// close button -- behind whichever service was slowest in the PE
+/// image. The worker rebuilds the rows and posts them back; a
+/// generation counter drops results for a page the user has left
+/// or a refresh a newer one superseded. User-initiated refreshes
+/// (goto, clicks, Wi-Fi events) stay synchronous via refresh_page.
+unsafe fn refresh_async(hwnd: HWND) {
+    let (page, busy) = APP.with_borrow(|a| (a.page, a.pick.is_some() || a.drag.is_some() || a.arr.is_some()));
+    if busy || dynamic_is_static(page) {
+        return;
+    }
+    if REFRESH_BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return; // the previous rebuild is still running; skip this tick
+    }
+    let generation = REFRESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let target = hwnd as isize;
+    std::thread::spawn(move || {
+        audio::init_worker(); // COM (Core Audio / NLM) on this thread
+        let rows = dynamic(page);
+        let layout = (page == 0).then(display::layout);
+        REFRESH_BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Some(rows) = rows {
+            let b = Box::into_raw(Box::new((generation, page, rows, layout)));
+            if unsafe { PostMessageW(target as HWND, WM_ASYNC_ROWS, 0, b as isize) } == 0 {
+                drop(unsafe { Box::from_raw(b) }); // the window is gone
+            }
+        }
+    });
+}
+
+fn dynamic_is_static(page: usize) -> bool {
+    !matches!(page, 0 | 1 | NET_PAGE | BT_PAGE)
+}
+
+/// Applies rows from refresh_async when they are still current.
+unsafe fn apply_async_rows(hwnd: HWND, generation: u64, page: usize, rows: Vec<Row>, layout: Option<Vec<display::Mon>>) {
+    unsafe {
+        if generation != REFRESH_GEN.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let applied = APP.with_borrow_mut(|a| {
+            if a.page != page || a.pick.is_some() || a.drag.is_some() || a.arr.is_some() {
+                return false;
+            }
+            if let Some(l) = layout {
+                a.layout = l;
+            }
+            if let Some(p) = a.pages.get_mut(page) {
+                p.rows = rows;
+            }
+            a.hover = a.hover.filter(|&i| a.pages.get(a.page).is_some_and(|p| i < p.rows.len()));
+            true
+        });
+        if applied {
+            invalidate_paint_cache();
+            clamp_scroll(hwnd, 0);
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+}
+
 /// Opens page `i` (the pages that change by themselves are read fresh).
 unsafe fn goto(hwnd: HWND, i: usize) {
     unsafe {
+        let t0 = std::time::Instant::now();
         close_prompt(hwnd);
+        // a pending async refresh belongs to the old page now
+        REFRESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        invalidate_paint_cache();
         APP.with_borrow_mut(|a| {
             (a.pick, a.armed) = (None, None);
             (a.page, a.scroll, a.hover) = (i, 0, None);
         });
-        // v0.7.8 CI evidence: page switches land in the open log
-        // so gates can prove the About page actually opened.
-        {
-            use std::io::Write;
-            let path = std::env::temp_dir().join("micpe-open.log");
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                let _ = writeln!(f, "settings page={i}");
-            }
-        }
         match i {
             NET_PAGE => {
+                // WLAN event watch starts with the first Network
+                // visit, not at process start: WlanOpenHandle
+                // against an absent WLAN service must not delay
+                // the first frame of an unrelated page.
+                static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !WATCHING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    wifi::watch(hwnd);
+                }
                 wifi::scan();
                 hotspot::refresh(ping);
             }
             BT_PAGE => bt::refresh(ping),
             _ => {}
         }
-        refresh_page(hwnd);
+        if dynamic_is_static(i) {
+            // static pages build once, on first visit
+            let need = APP.with_borrow(|a| a.pages.get(i).is_some_and(|p| p.rows.is_empty()));
+            if need {
+                let rows = build_page(i);
+                APP.with_borrow_mut(|a| {
+                    if let Some(p) = a.pages.get_mut(i) {
+                        p.rows = rows;
+                    }
+                });
+            }
+            clamp_scroll(hwnd, 0);
+            InvalidateRect(hwnd, null(), 0);
+        } else {
+            refresh_page(hwnd);
+        }
+        // v0.7.8 CI evidence: page switches land in the open log
+        // so gates can prove the About page actually opened;
+        // build_ms is the lazy-build cost of this visit.
+        {
+            use std::io::Write;
+            let path = std::env::temp_dir().join("micpe-open.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "settings page={i} build_ms={}", t0.elapsed().as_millis());
+            }
+        }
     }
 }
 
@@ -2124,9 +2342,25 @@ unsafe fn wifi_menu(hwnd: HWND, x: i32, y: i32) {
     }
 }
 
+/// Close at once: stop the timers, hide, then destroy. There is
+/// no synchronous save on the close path (settings write through
+/// on each change); hiding first makes the close read as instant
+/// even when teardown or the process exit waits on a service.
+unsafe fn close_window(hwnd: HWND) {
+    unsafe {
+        REFRESH_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        KillTimer(hwnd, 2);
+        KillTimer(hwnd, 4);
+        KillTimer(hwnd, 9);
+        ShowWindow(hwnd, SW_HIDE);
+        DestroyWindow(hwnd);
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         if msg == winrust_common::style::msg() || msg == jcfg::reload_msg() {
+            invalidate_paint_cache();
             winrust_common::style::reload(); // the unified theme changed: repaint in it
             frame(hwnd);
             InvalidateRect(hwnd, null(), 0);
@@ -2223,6 +2457,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 refresh_page(hwnd);
                 0
             }
+            WM_ASYNC_ROWS => {
+                let (generation, page, rows, layout) = *Box::from_raw(lp as *mut (u64, usize, Vec<Row>, Option<Vec<display::Mon>>));
+                apply_async_rows(hwnd, generation, page, rows, layout);
+                0
+            }
             WM_TIMER if wp == 9 => {
                 KillTimer(hwnd, 9);
                 winrust_common::style::reload(); // the delayed theme re-read (see the broadcast handler)
@@ -2273,7 +2512,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 if page == BT_PAGE {
                     bt::refresh(ping);
                 }
-                refresh_page(hwnd); // the pages whose values change by themselves
+                // dynamic pages rebuild on a worker (refresh_async);
+                // static pages keep their rows and do not repaint --
+                // a full repaint every 4 s on a static page was pure
+                // getter/GDI+ churn the close click queued behind.
+                refresh_async(hwnd);
                 SetTimer(hwnd, 2, 4000, None);
                 0
             }
@@ -2378,6 +2621,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     if let Some((op, i)) = picked {
                         choose(hwnd, op, i);
                     }
+                    invalidate_paint_cache();
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -2389,7 +2633,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 });
                 match click((lp & 0xFFFF) as i16 as i32, (lp >> 16) as i16 as i32, rc.right) {
                     Some(Act::Do(Op::Radio)) => {
-                        wifi::set_radio(!RADIO.get().is_some_and(|r| r.0));
+                        wifi::set_radio(!radio_state().is_some_and(|r| r.0));
                         SetTimer(hwnd, 2, 1500, None);
                     }
                     Some(Act::Do(Op::Hidden)) => open_prompt(hwnd, Prompt::Ssid),
@@ -2432,12 +2676,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     Some(Act::Wifi(n)) => wifi_click(hwnd, n),
                     Some(Act::Adapter(name)) => {
-                        EXPANDED.with_borrow_mut(|e| *e = if e.as_deref() == Some(name.as_str()) { None } else { Some(name) });
+                        if let Ok(mut e) = EXPANDED.lock() { *e = if e.as_deref() == Some(name.as_str()) { None } else { Some(name) }; }
                         refresh_page(hwnd);
                     }
                     Some(Act::AppMute(pid)) => audio::set_app_mute(pid, !audio::app_muted(pid).unwrap_or(false)),
                     None => {}
                 }
+                invalidate_paint_cache();
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
@@ -2470,6 +2715,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         if let Some((op, i)) = go {
                             choose(hwnd, op, i);
                         }
+                        invalidate_paint_cache();
                         InvalidateRect(hwnd, null(), 0);
                     }
                     VK_ESCAPE => {
@@ -2479,7 +2725,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                             close_prompt(hwnd);
                             InvalidateRect(hwnd, null(), 0);
                         } else {
-                            DestroyWindow(hwnd);
+                            close_window(hwnd);
                         }
                     }
                     VK_RETURN if APP.with_borrow(|a| a.pending > 0) => finish_confirm(hwnd, true),
@@ -2490,6 +2736,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                     }
                     _ => {}
                 }
+                0
+            }
+            WM_CLOSE => {
+                close_window(hwnd);
                 0
             }
             WM_DESTROY => {
@@ -2512,6 +2762,8 @@ pub fn run_with_args(args: Vec<String>) {
     if let [_, cmd, k] = &winrust_common::host::argv()[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
     }
+    let started = std::time::Instant::now();
+    OPEN_STARTED.set(Some(started));
     audio::init();
     unsafe {
         let (mut token, mut input): (usize, winrust_common::dynapi::gdip::GdiplusStartupInput) = (0, std::mem::zeroed());
@@ -2521,8 +2773,10 @@ pub fn run_with_args(args: Vec<String>) {
         let dpi = GetDpiForSystem() as i32;
         let argv: Vec<String> = winrust_common::host::argv().into_iter().collect();
         let start = page_arg(&argv).map_or(0, |a| page_for(&a));
-        let (pg, lay) = (pages(), display::layout()); // read before the borrow: COM calls inside can run the window procedure
-        APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi, a.layout) = (pg, start, dpi, lay));
+        // titles only: rows build lazily in goto() for the start
+        // page alone (see page_skeleton). Nothing service-backed
+        // runs before the window exists.
+        APP.with_borrow_mut(|a| (a.pages, a.page, a.dpi) = (page_skeleton(), start, dpi));
         refresh_fonts();
         let (inst, class) = (GetModuleHandleW(null()), wide("MicpeSettings"));
         let wc = WNDCLASSW { style: 0, lpfnWndProc: Some(proc), cbClsExtra: 0, cbWndExtra: 0, hInstance: inst, hIcon: LoadIconW(inst, 1 as _), hCursor: LoadCursorW(null_mut(), IDC_ARROW), hbrBackground: null_mut(), lpszMenuName: null(), lpszClassName: class.as_ptr() };
@@ -2535,8 +2789,7 @@ pub fn run_with_args(args: Vec<String>) {
         winrust_common::style::caption::apply(hwnd as isize);
         frame(hwnd);
         MAIN.store(hwnd as isize, std::sync::atomic::Ordering::Relaxed);
-        wifi::watch(hwnd);
-        goto(hwnd, start); // reads the page fresh and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
+        goto(hwnd, start); // builds the start page and starts what it needs (a Wi-Fi scan, the Bluetooth lists)
         SetTimer(hwnd, 2, 4000, None);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
@@ -2570,6 +2823,17 @@ mod tests {
     fn short_pages_do_not_scroll_and_long_ones_stop_at_the_end() {
         assert_eq!(max_scroll(3, 620), 0);
         assert_eq!(max_scroll(20, 620), ROWS_TOP + ROW_H * 20 + 24 - 620);
+    }
+
+    #[test]
+    fn skeleton_opens_without_building_rows() {
+        // the open path must not pay for service-backed rows of
+        // pages the user may never visit (see page_skeleton)
+        let pg = page_skeleton();
+        assert_eq!(pg.len(), PAGE_KEYS.len());
+        assert!(pg.iter().all(|p| p.rows.is_empty() && !p.title.is_empty()));
+        assert!(!dynamic_is_static(0) && !dynamic_is_static(1) && !dynamic_is_static(NET_PAGE) && !dynamic_is_static(BT_PAGE));
+        assert!(dynamic_is_static(4) && dynamic_is_static(7));
     }
 
     #[test]

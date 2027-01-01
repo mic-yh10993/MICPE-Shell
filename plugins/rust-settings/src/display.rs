@@ -3,8 +3,8 @@
 //! A change is applied as a temporary mode first (CDS_FULLSCREEN: not saved, undone when the process ends); the caller keeps it
 //! with `apply(.., true)` after the user confirms, or goes back with `revert()` (which also undoes a screen-mode change).
 use std::{
-    cell::Cell,
     ptr::{null, null_mut},
+    sync::atomic::{AtomicI32, AtomicUsize, Ordering::Relaxed},
 };
 use windows_sys::Win32::Graphics::Gdi::*;
 
@@ -15,10 +15,10 @@ pub struct Mode {
     pub hz: u32,
 }
 
-thread_local! {
-    static SEL: Cell<usize> = const { Cell::new(0) }; // which attached display the rows act on
-    static PREV_TOPO: Cell<Option<i32>> = const { Cell::new(None) }; // the screen mode before a change that is not confirmed yet
-}
+// Process-wide, not thread-local: the async refresh worker rebuilds
+// the Display rows and must act on the same selected display.
+static SEL: AtomicUsize = AtomicUsize::new(0); // which attached display the rows act on
+static PREV_TOPO: AtomicI32 = AtomicI32::new(i32::MIN); // screen mode before an unconfirmed change (MIN = none)
 
 type Name = [u16; 32];
 
@@ -42,7 +42,7 @@ fn attached() -> Vec<(Name, bool)> {
 fn selected() -> Option<(Name, bool)> {
     let a = attached();
     let n = a.len();
-    a.into_iter().nth(SEL.get() % n.max(1))
+    a.into_iter().nth(SEL.load(Relaxed) % n.max(1))
 }
 
 /// Name for the Win32 calls: None (= the main display) for the main one, so a single-display PC behaves exactly as before.
@@ -65,27 +65,27 @@ pub fn monitor_info() -> Option<(usize, usize, String, bool)> {
     let label = selected_path().and_then(|p| friendly_name(&p)).unwrap_or_default();
     // no EDID name (a laptop's own panel often has none): a plain name instead of "\\.\DISPLAY1"
     let fallback = || if primary && total == 1 { winrust_common::t!("Встроенный экран", "Built-in display", ja: "内蔵ディスプレイ", pt: "Tela integrada", zh: "内置显示器").to_string() } else { winrust_common::tf!("Дисплей {}", "Display {}", ja: "ディスプレイ {}", pt: "Tela {}", zh: "显示器 {}", name_text(&name).trim_start_matches(r"\\.\DISPLAY")) };
-    Some((SEL.get() % total.max(1) + 1, total, if label.is_empty() { fallback() } else { label }, primary))
+    Some((SEL.load(Relaxed) % total.max(1) + 1, total, if label.is_empty() { fallback() } else { label }, primary))
 }
 
 /// "1 · DELL U2720Q" for each attached display, for a picker.
 pub fn monitor_names() -> Vec<String> {
-    let keep = SEL.get();
+    let keep = SEL.load(Relaxed);
     let v = (0..attached().len()).map(|i| {
-        SEL.set(i);
+        SEL.store(i, Relaxed);
         monitor_info().map_or(format!("{}", i + 1), |m| format!("{} · {}", i + 1, m.2))
     }).collect();
-    SEL.set(keep);
+    SEL.store(keep, Relaxed);
     v
 }
 
 /// Index of the display the rows act on.
 pub fn selected_index() -> usize {
-    SEL.get() % attached().len().max(1)
+    SEL.load(Relaxed) % attached().len().max(1)
 }
 
 pub fn select_monitor(i: usize) {
-    SEL.set(i);
+    SEL.store(i, Relaxed);
 }
 
 fn blank() -> DEVMODEW {
@@ -182,7 +182,7 @@ fn change(d: &DEVMODEW, save: bool) -> bool {
 /// The orientation and the position stay as they are now.
 pub fn apply(m: Mode, save: bool) -> bool {
     if save {
-        PREV_TOPO.set(None);
+        PREV_TOPO.store(i32::MIN, Relaxed);
     }
     let Some(mut d) = current_dm() else { return false };
     (d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency, d.dmFields) = (m.w, m.h, m.hz, DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY | DM_DISPLAYORIENTATION | DM_POSITION);
@@ -192,7 +192,9 @@ pub fn apply(m: Mode, save: bool) -> bool {
 /// Back to the saved mode (and the screen mode from before an unconfirmed change).
 pub fn revert() {
     unsafe { ChangeDisplaySettingsExW(null(), null(), null_mut(), 0, null()) };
-    if let Some(t) = PREV_TOPO.take() {
+    let prev = PREV_TOPO.swap(i32::MIN, Relaxed);
+    if prev != i32::MIN {
+        let t = prev;
         set_topology(t);
     }
 }
@@ -346,7 +348,7 @@ pub fn set_topology_to(t: Topo) -> bool {
     }
     let ok = set_topology(t.id());
     if ok {
-        PREV_TOPO.set(Some(cur.id()));
+        PREV_TOPO.store(cur.id(), Relaxed);
     }
     ok
 }

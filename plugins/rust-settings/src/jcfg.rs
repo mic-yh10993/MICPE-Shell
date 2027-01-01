@@ -141,11 +141,28 @@ impl Jcfg {
     }
 }
 
-/// The current jcfg for display purposes; a missing or unreadable file reads as the minimal one.
-pub fn read() -> Jcfg {
+thread_local! {
+    static READ_CACHE: std::cell::RefCell<Option<(std::time::Instant, std::rc::Rc<Jcfg>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Drops the read cache (our own update, or a reload broadcast).
+pub fn invalidate_cache() {
+    READ_CACHE.with_borrow_mut(|c| *c = None);
+}
+
+/// The current jcfg for display purposes; a missing or unreadable
+/// file reads as the minimal one. Cached for 500 ms: paint asks
+/// several theme/taskbar/desktop rows per frame, and each ask used
+/// to re-read and re-parse MICPEShellthemes.mic from disk.
+pub fn read() -> std::rc::Rc<Jcfg> {
+    if let Some(j) = READ_CACHE.with_borrow(|c| c.as_ref().filter(|(at, _)| at.elapsed() < std::time::Duration::from_millis(500)).map(|(_, j)| j.clone())) {
+        return j;
+    }
     let root = load().unwrap_or_else(|_| minimal());
     let aliases = alias_map(&root);
-    Jcfg { root, aliases }
+    let j = std::rc::Rc::new(Jcfg { root, aliases });
+    READ_CACHE.with_borrow_mut(|c| *c = Some((std::time::Instant::now(), j.clone())));
+    j
 }
 
 /// Applies `f` to the jcfg, writes it back atomically, and tells the core to reload.
@@ -160,6 +177,7 @@ pub fn update(f: impl FnOnce(&mut Jcfg)) -> Result<(), String> {
     let tmp = p.with_extension("jcfg.tmp");
     std::fs::write(&tmp, text).map_err(|e| format!("无法写入 {}：{e}", tmp.display()))?;
     std::fs::rename(&tmp, &p).map_err(|e| format!("无法保存 {}：{e}", p.display()))?;
+    invalidate_cache();
     broadcast_reload();
     Ok(())
 }
@@ -226,6 +244,18 @@ mod tests {
         set_value(&mut root, "JS_DESKTOP", "iconsize", Value::from(64), &aliases);
         assert_eq!(root["JS_DESKTOP"]["iconsize"], Value::from(64));
         assert_eq!(root["JS_TASKBAR"]["theme"], Value::from("dark"));
+    }
+
+    #[test]
+    fn read_cache_holds_until_invalidated() {
+        invalidate_cache();
+        let a = read();
+        let b = read();
+        assert!(std::rc::Rc::ptr_eq(&a, &b), "second read inside the TTL is the cached parse");
+        invalidate_cache();
+        let c = read();
+        assert!(!std::rc::Rc::ptr_eq(&a, &c), "invalidate forces a re-read");
+        invalidate_cache();
     }
 
     #[test]
