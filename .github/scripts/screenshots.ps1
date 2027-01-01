@@ -2260,12 +2260,14 @@ public static class U32C {
   for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'hello'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  [U32]::SetForegroundWindow($rw) | Out-Null
   Keys '%{ENTER}'
   $propDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
   while ((Get-Date) -lt $deadline -and $propDlg -eq [IntPtr]::Zero) {
     foreach ($h in [U32]::FindAllByClass('#32770')) {
-      if ([U32]::TitleOf($h) -match 'hello') { $propDlg = $h; break }
+      Log "fileops properties candidate hwnd=$h title='$([U32]::TitleOf($h))'"
+      if ([U32]::TitleOf($h) -match 'hello|Properties|属性') { $propDlg = $h; break }
     }
     if ($propDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
   }

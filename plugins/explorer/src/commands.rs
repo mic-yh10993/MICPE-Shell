@@ -270,6 +270,7 @@ pub fn do_rename(s: &mut State) {
 }
 
 pub fn do_properties(s: &mut State) {
+    log(&format!("do_properties sel={}", selection_count(s)));
     if selection_count(s) > 0 {
         invoke_verb(s, "properties");
     } else if let Some(p) = &s.pidl {
