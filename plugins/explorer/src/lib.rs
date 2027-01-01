@@ -408,6 +408,7 @@ pub struct State {
     // refreshes status/command states and retries rename-entry until
     // the fill lands.
     pub pending_rename: Option<String>,
+    pub label_edit_active: bool,
     pub pending_new_rename: bool,
     pub status_tries: i32,
     pub probed800: bool,
@@ -661,6 +662,7 @@ pub fn run() {
             ready_event,
             ready_signaled: false,
             pending_rename: None,
+            label_edit_active: false,
             pending_new_rename: false,
             status_tries: 0,
             probed800: false,
@@ -830,21 +832,14 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
     }
 }
 
-/// True only while a label edit is actually on screen. DefView
-/// keeps the edit control created (hidden) after the first
-/// rename, so LVM_GETEDITCONTROL != 0 alone would disable
-/// F2/Delete/Ctrl+C/X/V/Z forever after one rename (503/CI).
+/// True only while a label edit is actually open, tracked from
+/// LVN_BEGINLABELEDIT/ENDLABELEDIT in the view subclass. DefView
+/// keeps the edit control created (visible-styled, focusable)
+/// after the first rename, so LVM_GETEDITCONTROL/visibility/
+/// focus all lie - and every file-operation key died after one
+/// rename when they were trusted (503/CI evidence).
 pub fn label_editing(s: &State) -> bool {
-    unsafe {
-        if s.h_listview.is_null() {
-            return false;
-        }
-        let edit = SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0);
-        // the leftover edit control even keeps WS_VISIBLE; only
-        // focus distinguishes a live label edit (it holds focus
-        // for the whole edit)
-        edit != 0 && GetFocus() == edit as HWND
-    }
+    s.label_edit_active
 }
 
 fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
@@ -1383,7 +1378,14 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
         if msg == WM_NOTIFY && lp != 0 {
             let code = *(lp as *const i32).add(4); // NMHDR.code
             let from_lv = *(lp as *const HWND) == (*(refdata as *const State)).h_listview;
+            if code == -75 && from_lv {
+                // LVN_BEGINLABELEDITW
+                (*(refdata as *mut State)).label_edit_active = true;
+                log("fileops label-edit begin");
+            }
             if code == -76 && from_lv {
+                (*(refdata as *mut State)).label_edit_active = false;
+                log("fileops label-edit end");
                 // LVN_ENDLABELEDITW: record the rename for our
                 // undo stack (DefView still commits it). Layout:
                 // NMHDR(24) + LVITEMW{iItem@28, pszText@48}.
