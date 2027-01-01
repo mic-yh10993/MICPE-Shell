@@ -2163,6 +2163,10 @@ public static class U32C {
     # Navigation refresh can move items under a stale centre;
     # re-find and re-click until the item is hit.
     for ($t = 0; $t -lt 10; $t++) {
+      # navigation recreates the shell view; never trust a
+      # listview handle captured before it
+      $lvNow = [U32]::FindChildByClass($rw, 'SysListView32')
+      if ($lvNow -ne [IntPtr]::Zero) { $script:rwLv = $lvNow }
       $i2 = [U32B]::LvFind($rwLv, $name)
       if ($i2 -ge 0) {
         $c2 = [U32B]::LvItemCenter($rwLv, $i2)
