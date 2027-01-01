@@ -434,6 +434,18 @@ impl State {
     }
     pub fn signal_ready(&mut self) {
         if !self.ready_signaled && !self.ready_event.is_null() {
+            // CI gate (503 classic-fallback): artificially delay the
+            // ready signal past the old flat 5 s core budget to prove
+            // a slow-but-healthy first navigation no longer falls
+            // back to the classic host window.
+            if let Ok(v) = std::env::var("MICPE_EXPLORER_READY_DELAY_MS") {
+                if let Ok(ms) = v.trim().parse::<u64>() {
+                    if ms > 0 {
+                        log(&format!("ready delay hook: sleeping {ms} ms before signal"));
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
+                }
+            }
             unsafe { SetEvent(self.ready_event) };
             self.ready_signaled = true;
             log("ready event signaled");

@@ -936,7 +936,7 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         // old EnumObjects walk ran on the UI thread before the
         // view existed; for This PC it enumerated (and probed)
         // every drive inline, stalling the first navigation past
-        // the core's 5 s ready-event budget. DefView enumerates
+        // the core's ready-event budget. DefView enumerates
         // into the view itself; the item count is logged after
         // UIActivate below.
         let is_pc = target.is_my_computer();
@@ -956,6 +956,15 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         };
         log("CreateViewWindow hr=0x00000000");
         let _ = view.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32);
+        // 503 classic-fallback fix: signal ready as soon as the
+        // first view window exists. The old signal point (after the
+        // whole first navigation plus notify/watcher/status tail in
+        // run()) let a slow This PC drive enumeration blow the
+        // core's ready budget, which killed this process and fell
+        // back to the classic host window. A first-navigation
+        // failure before this point still exits without signalling,
+        // so the core fallback still covers real start failures.
+        s.signal_ready();
         if let Ok(fv) = view.cast::<IFolderView2>() {
             let n = fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).unwrap_or(-1);
             log(&format!("after UIActivate itemcount={n}"));

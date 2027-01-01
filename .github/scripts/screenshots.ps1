@@ -2497,9 +2497,32 @@ public static class U32C {
   Assert (([U32]::FindChildByClass($fb, 'SysListView32')) -ne [IntPtr]::Zero) 'fallback hosts shell view'
   $logText = Get-Content $openLog -Raw
   Assert ($logText -match 'FALLBACK') 'open log records fallback'
+  Assert ($logText -match 'explorer-fallback reason=exited .*exit=3') 'fallback log carries reason code (exited, exit=3)'
   CaptureWindow $fb 'explorer-fallback.png'
   [U32]::PostMessage($fb, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Remove-Item Env:MICPE_EXPLORER_FORCE_FAIL
+  Start-Sleep -Seconds 1
+
+  # slow-ready: ready signal delayed 7 s (past the old flat 5 s core
+  # budget that killed the Rust window and fell back to the classic
+  # host in VMware PE, 503). The Rust window must survive: process
+  # is MICPE-Explorer, READY elapsed >= 7000 ms, and no fallback
+  # line is logged for this launch.
+  $env:MICPE_EXPLORER_READY_DELAY_MS = '7000'
+  $logLinesBefore = (Get-Content $openLog).Count
+  Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
+  $slow = WaitWindow 'slow-ready Rust window' 30 { [U32]::FindTitleContains('micpe-test', 0) }
+  Assert ($slow -ne [IntPtr]::Zero) 'slow-ready file window opens'
+  Start-Sleep -Seconds 1
+  $slowProc = (Get-Process -Id ([U32]::PidOf($slow))).ProcessName
+  Assert ($slowProc -eq 'MICPE-Explorer') 'slow-ready window stays the Rust window (no classic fallback)'
+  $logTail = (Get-Content $openLog | Select-Object -Skip $logLinesBefore) -join "`n"
+  Log "slow-ready log tail:`n$logTail"
+  Assert ($logTail -match 'rust-explorer READY pid=\d+ elapsed_ms=(7\d{3}|[89]\d{3}|\d{5,})') 'slow-ready READY elapsed beyond old 5 s budget'
+  Assert ($logTail -notmatch 'explorer-fallback') 'slow-ready launch logs no fallback'
+  CaptureWindow $slow 'explorer-slow-ready.png'
+  [U32]::PostMessage($slow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Remove-Item Env:MICPE_EXPLORER_READY_DELAY_MS
   Start-Sleep -Seconds 1
 
   # ---- This PC (acceptance 2) ----
