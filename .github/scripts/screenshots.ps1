@@ -2312,22 +2312,16 @@ public static class U32C {
   $confDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
   while ((Get-Date) -lt $deadline -and $confDlg -eq [IntPtr]::Zero) {
-    foreach ($h in [U32]::FindAllByClass('#32770')) {
-      Log "fileops conflict candidate hwnd=$h title='$([U32]::TitleOf($h))'"
-      if ([U32]::TitleOf($h) -match 'Replace|Skip|conflict|冲突|同名|替换') { $confDlg = $h; break }
-    }
+    $confDlg = [U32]::FindTitleContains('Replace or Skip', 0)
     if ($confDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
   }
   Log "fileops conflict dialog hwnd=$confDlg title='$([U32]::TitleOf($confDlg))'"
+  Assert ($confDlg -ne [IntPtr]::Zero) 'same-name paste opens Replace or Skip conflict dialog'
   CaptureScreen 'fileops-conflict.png'
-  if ($confDlg -ne [IntPtr]::Zero) {
-    [U32]::PostMessage($confDlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    Start-Sleep -Seconds 1
-  }
-  # The modern conflict surface is not a #32770 dialog; Esc
-  # cancels it either way so navigation is not modal-blocked.
-  [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '{ESC}'
+  $cdr = New-Object U32+RECT
+  [U32]::GetWindowRect($confDlg, [ref]$cdr) | Out-Null
+  # close (cancel) via the dialog X; destination must survive
+  [U32]::ClickAt($cdr.Right - 20, $cdr.Top + 20)
   Start-Sleep -Seconds 1
   Assert ((Get-Content (Join-Path $testDir 'gate-renamed\conflict.txt') -Raw).Trim() -eq 'dest-version') 'cancelled conflict keeps destination content'
   # progress: a 64MB copy must complete; record whether a
