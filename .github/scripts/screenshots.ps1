@@ -2307,10 +2307,7 @@ public static class U32C {
   Keys '%d'
   Keys "$testDir\gate-renamed{ENTER}"
   WaitTitle $rw 'gate-renamed' 'into folder for conflict paste'
-  $lvR2 = New-Object U32B+RECT
-  [U32B]::GetWindowRect($rwLv, [ref]$lvR2) | Out-Null
-  [U32]::ClickAt($lvR2.Left + 220, $lvR2.Top + 320)
-  Start-Sleep -Milliseconds 500
+  Start-Sleep -Seconds 1
   Keys '^v'
   $confDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
@@ -2337,13 +2334,11 @@ public static class U32C {
   }
   Start-Sleep -Seconds 1
   [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '%d'
-  Keys "$testDir{ENTER}"
+  Keys '%{UP}'
   Start-Sleep -Seconds 1
   if (-not ([U32]::TitleOf($rw)).Contains('micpe-test')) {
-    [U32]::SetForegroundWindow($rw) | Out-Null
-    Keys '%d'
-    Keys "$testDir{ENTER}"
+    Keys '%{UP}'
+    Start-Sleep -Seconds 1
   }
   WaitTitle $rw 'micpe-test' 'back to test folder for progress copy'
   $idx = ClickLvItem 'big'
