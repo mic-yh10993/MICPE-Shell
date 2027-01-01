@@ -840,7 +840,10 @@ pub fn label_editing(s: &State) -> bool {
             return false;
         }
         let edit = SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0);
-        edit != 0 && IsWindowVisible(edit as HWND) != 0
+        // the leftover edit control even keeps WS_VISIBLE; only
+        // focus distinguishes a live label edit (it holds focus
+        // for the whole edit)
+        edit != 0 && GetFocus() == edit as HWND
     }
 }
 

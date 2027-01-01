@@ -837,7 +837,7 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
             if (lpmsg->message == WM_KEYDOWN && _pDesktopShellView) {
                 HWND lv = FindWindowEx(_hwnd, NULL, TEXT("SysListView32"), NULL);
                 HWND editCtl = lv ? (HWND)SendMessage(lv, LVM_GETEDITCONTROL, 0, 0) : NULL;
-                bool editing = editCtl && IsWindowVisible(editCtl);
+                bool editing = editCtl && GetFocus() == editCtl;
                 bool ctrl = GetKeyState(VK_CONTROL) < 0;
                 bool shift = GetKeyState(VK_SHIFT) < 0;
                 WPARAM vk = lpmsg->wParam;
