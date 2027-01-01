@@ -1092,7 +1092,7 @@ pub fn on_refresh_timer(s: &mut State) {
         chrome::apply_listview_colors(s);
         if !s.h_listview.is_null() {
             SendMessageW(s.h_listview, WM_SETREDRAW, 1, 0);
-            InvalidateRect(s.h_listview, null_mut(), 0);
+            windows_sys::Win32::Graphics::Gdi::InvalidateRect(s.h_listview, null_mut(), 0);
         }
         commands::update_status(s);
         commands::update_command_states(s);
