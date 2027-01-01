@@ -2430,7 +2430,8 @@ public static class U32C {
       $drop = Get-Clipboard -Format FileDropList -ErrorAction Stop
       $clipOk = @($drop) -match 'conflict\.txt'
     } catch { $clipOk = $false }
-    Log "fileops conflict clipboard try=$try ok=$clipOk"
+    Log "fileops conflict clipboard try=$try ok=$clipOk fg='$([U32]::TitleOf([U32C]::GetForegroundWindow()))'"
+    if ($try -eq 0) { CaptureScreen 'fileops-conflict-copy.png' }
     if (-not $clipOk) { $idx = ClickLvItem 'conflict' }
   }
   Assert $clipOk 'Ctrl+C puts conflict source on clipboard'
