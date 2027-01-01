@@ -1582,11 +1582,17 @@ CtxMenuInterfaces *DesktopShellView::MenuIfsResolver(HMENU hmenu, void *ctx)
 // belt-and-braces fallback) and let our own 显示设置/个性化
 // entries below own those actions. Removals are logged to
 // micpe-open.log for the builder-side MUI reconciliation.
+// 503 field report: the menu also carries the system
+// "在此处打开 Powershell 窗口" verb; PE has no PowerShell, so
+// that item is removed here too (canonical verb or display
+// text containing "powershell", case-insensitive). Removal is
+// at HMENU level, so the classic fallback menu is clean too.
 static void MicpeRemoveSystemDisplayVerbs(HMENU hmenu, IContextMenu *pcm)
 {
     if (!hmenu || !pcm)
         return;
     int removed = 0;
+    int removedPowershell = 0;
     for (int i = GetMenuItemCount(hmenu) - 1; i >= 0; --i) {
         MENUITEMINFO mii = { 0 };
         mii.cbSize = sizeof(mii);
@@ -1596,15 +1602,18 @@ static void MicpeRemoveSystemDisplayVerbs(HMENU hmenu, IContextMenu *pcm)
         if (mii.fType & MFT_SEPARATOR)
             continue;
         bool drop = false;
+        bool dropPowershell = false;
         if (mii.wID >= FCIDM_SHVIEWFIRST && mii.wID < FCIDM_SHVIEWLAST) {
             WCHAR verb[MAX_PATH] = { 0 };
             if (SUCCEEDED(pcm->GetCommandString(mii.wID - FCIDM_SHVIEWFIRST, GCS_VERBW,
                                                 NULL, (char *)verb, MAX_PATH)) && verb[0]) {
                 if (!_wcsicmp(verb, L"personalize") || !_wcsicmp(verb, L"display"))
                     drop = true;
+                if (StrStrIW(verb, L"powershell"))
+                    dropPowershell = true;
             }
         }
-        if (!drop && mii.cch > 0) {
+        if ((!drop || !dropPowershell) && mii.cch > 0) {
             std::vector<TCHAR> buf(mii.cch + 2, 0);
             mii.dwTypeData = buf.data();
             mii.cch = (UINT)buf.size();
@@ -1622,18 +1631,25 @@ static void MicpeRemoveSystemDisplayVerbs(HMENU hmenu, IContextMenu *pcm)
                     !_tcsicmp(clean.c_str(), TEXT("Display settings")) ||
                     clean == TEXT("个性化") || clean == TEXT("显示设置"))
                     drop = true;
+                if (StrStrI(clean.c_str(), TEXT("powershell")))
+                    dropPowershell = true;
             }
         }
-        if (drop && DeleteMenu(hmenu, i, MF_BYPOSITION))
-            ++removed;
+        if ((drop || dropPowershell) && DeleteMenu(hmenu, i, MF_BYPOSITION)) {
+            if (dropPowershell && !drop)
+                ++removedPowershell;
+            else
+                ++removed;
+        }
     }
-    if (removed > 0) {
+    {
         TCHAR path[MAX_PATH];
         if (GetTempPath(MAX_PATH, path)) {
             String logPath = String(path) + TEXT("micpe-open.log");
             FILE *f = NULL;
             if (_tfopen_s(&f, logPath.c_str(), TEXT("a")) == 0 && f) {
                 fprintf(f, "desktop-menu removed system display/personalize items=%d\n", removed);
+                fprintf(f, "desktop-menu removed powershell items=%d\n", removedPowershell);
                 fclose(f);
             }
         }

@@ -1670,6 +1670,9 @@ public static class IconLoc {
   # v0.7.6: system Display/Personalize verbs removed, verb icons
   # pixel-validated with Fluent fallback (log + icon column pixels)
   Assert (WaitLogMatch 'desktop-menu removed system display/personalize items=[1-9]' 6) 'system Display/Personalize verbs removed from desktop menu (log)'
+  # 503: PE has no PowerShell; the removal pass always logs its
+  # count (runner may or may not carry the verb, PE does).
+  Assert (WaitLogMatch 'desktop-menu removed powershell items=\d+' 6) 'desktop menu PowerShell verb removal pass ran (log)'
   Assert (WaitLogMatch 'menu-icons surface=cpp items=' 6) 'desktop menu verb icons logged (log)'
   $logNow = Get-Content $openLog -Raw
   $miMatches = [regex]::Matches($logNow, 'menu-icons surface=cpp items=\d+ system=\d+ fluent=(\d+)')
