@@ -1,3 +1,4 @@
+#pragma once
 
 #include <string>
 #include "..\vendor\json.h"
@@ -52,13 +53,41 @@ extern int JCfg_GetDesktopBarHeight();
 #define JCFG_QL_SET(n, ...) (SET_JCFG##n("JS_QUICKLAUNCH", __VA_ARGS__))
 
 #define DESKTOP_BKCOLOR() (JValueToColor(JCFG2("JS_DESKTOP", "bkcolor")))
-#define TASKBAR_BKCOLOR() (JValueToColor(JCFG2("JS_TASKBAR", "bkcolor")))
-#define TASKBAR_TEXTCOLOR() (JValueToColor(JCFG2("JS_TASKBAR", "textcolor")))
 
 // Unified theme (JS_THEME in MICPEShellthemes.mic): the single source
 // every surface reads. JS_TASKBAR theme/bkcolor2 stay as the synced
 // fallback for older config files.
 #define THEME_DARK() (JCFG2_DEF("JS_THEME", "mode", TEXT("")).ToString().compare(TEXT("dark")) == 0 || (JCFG2_DEF("JS_THEME", "mode", TEXT("")).ToString().compare(TEXT("")) == 0 && JCFG2("JS_TASKBAR", "theme").ToString().compare(TEXT("dark")) == 0))
+
+// Taskbar/start colours derive from JS_THEME/mode. The JS_TASKBAR
+// bkcolor/textcolor pair is only a synced copy written by the
+// settings app; when mode flips without that copy being rewritten
+// (builder/PE producer, hand edit) the copy goes stale and the core
+// surfaces stayed light in dark mode. Keep the synced colour while
+// its luminance agrees with the mode (custom tints survive); when it
+// contradicts the mode it is stale, so fall back to the Win11 pair.
+inline int MicpeColorLuminance(COLORREF c)
+{
+    return (299 * GetRValue(c) + 587 * GetGValue(c) + 114 * GetBValue(c)) / 1000;
+}
+inline COLORREF MicpeTaskbarBkColor()
+{
+    COLORREF synced = JValueToColor(JCFG2("JS_TASKBAR", "bkcolor"));
+    bool dark = THEME_DARK() != FALSE;
+    if (dark == (MicpeColorLuminance(synced) < 128))
+        return synced;
+    return dark ? RGB(32, 32, 32) : RGB(243, 243, 243);
+}
+inline COLORREF MicpeTaskbarTextColor()
+{
+    COLORREF synced = JValueToColor(JCFG2("JS_TASKBAR", "textcolor"));
+    bool dark = THEME_DARK() != FALSE;
+    if (dark == (MicpeColorLuminance(synced) >= 128))
+        return synced;
+    return dark ? RGB(255, 255, 255) : RGB(27, 27, 27);
+}
+#define TASKBAR_BKCOLOR() MicpeTaskbarBkColor()
+#define TASKBAR_TEXTCOLOR() MicpeTaskbarTextColor()
 #define THEME_ACCENT() (JValueToColor(JCFG2_DEF("JS_THEME", "accent", JCFG2("JS_TASKBAR", "bkcolor2"))))
 #define THEME_RADIUS() (JCFG2_DEF("JS_THEME", "radius", 8).ToInt())
 #define THEME_TRANSPARENCY() (JCFG2_DEF("JS_THEME", "transparency", true).ToBool() != FALSE)
