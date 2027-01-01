@@ -2705,7 +2705,10 @@ public static class U32C {
   }
   $styleMsg = [U32]::RegisterWindowMessage('MicpeShellStyleChanged')
   $themeCfg = Get-Content $jcfgPath -Raw
-  $darkCfg = $themeCfg -replace '"mode":"light"', '"mode":"dark"' -replace '"theme":"light"', '"theme":"dark"' -replace '\[243,243,243\]', '[32,32,32]' -replace '"0x000000"', '"0xffffff"'
+  # Mode-only flip on purpose: bkcolor/textcolor stay at their light
+  # synced values, proving the core derives taskbar/start colours
+  # from JS_THEME/mode alone (the PE dark-desync regression).
+  $darkCfg = $themeCfg -replace '"mode":"light"', '"mode":"dark"' -replace '"theme":"light"', '"theme":"dark"'
   Set-Content $jcfgPath $darkCfg -NoNewline
   [U32]::PostMessage($progman, $reloadMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   [U32]::PostMessage([IntPtr]0xFFFF, $styleMsg, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
