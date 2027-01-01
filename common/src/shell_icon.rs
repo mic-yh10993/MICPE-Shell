@@ -38,7 +38,8 @@ use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FreeLibrary, HANDLE, HMODULE},
     Graphics::Gdi::{
-        BI_RGB, BITMAP, BITMAPINFO, CreateCompatibleDC, CreateDIBSection, CreatePen,
+        AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAP, BITMAPINFO, BLENDFUNCTION,
+        CreateCompatibleDC, CreateDIBSection, CreatePen,
         CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, Ellipse, GetObjectW, HBRUSH,
         HPEN, LineTo, MoveToEx, PS_SOLID, Polygon, Rectangle, SelectObject,
     },
@@ -2915,6 +2916,100 @@ pub unsafe fn draw(dc: isize, icon: isize, x: i32, y: i32, px: i32) -> bool {
     unsafe { DrawIconEx(dc as _, x, y, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL) != 0 }
 }
 
+/// Contrast recolour for monochrome glyph icons (design ref: WinRust
+/// icon-contrast handling, MIT/Apache; implementation ours).
+/// `pixels` is premultiplied BGRA. A mostly-monochrome icon whose mean
+/// luminance would vanish against the background implied by `fg`
+/// (a COLORREF: dark fg = light background and vice versa) is recoloured
+/// to `fg`, alpha preserved. Colourful artwork is left alone, and a
+/// small strongly-red badge (<=30% of visible pixels) keeps its colour.
+/// Returns true when pixels changed.
+pub fn contrast_recolor_bgra(pixels: &mut [u8], fg: u32) -> bool {
+    let (fr, fg_g, fb) = ((fg & 0xFF) as u32, ((fg >> 8) & 0xFF) as u32, ((fg >> 16) & 0xFF) as u32);
+    let fg_luma = (fr * 299 + fg_g * 587 + fb * 114) / 1000;
+    let (mut visible, mut colourful, mut red, mut luma_sum) = (0u64, 0u64, 0u64, 0u64);
+    for p in pixels.chunks_exact(4) {
+        let a = p[3] as u32;
+        if a <= 16 {
+            continue;
+        }
+        visible += 1;
+        let (b, g, r) = (p[0] as u32 * 255 / a, p[1] as u32 * 255 / a, p[2] as u32 * 255 / a);
+        if r.max(g).max(b) - r.min(g).min(b) > 56 {
+            colourful += 1;
+        }
+        if r > 140 && r > g + 60 && r > b + 60 {
+            red += 1;
+        }
+        luma_sum += ((r * 299 + g * 587 + b * 114) / 1000) as u64;
+    }
+    if visible == 0 || colourful * 100 > visible * 35 {
+        return false; // blank, or a colour logo: never recolour
+    }
+    let mean = luma_sum / visible;
+    // Already contrasts with the background fg implies: leave it.
+    if (fg_luma < 128 && mean < 115) || (fg_luma >= 128 && mean > 140) {
+        return false;
+    }
+    let keep_red = red * 100 <= visible * 30;
+    for p in pixels.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a <= 16 {
+            continue;
+        }
+        let (b, g, r) = (p[0] as u32 * 255 / a, p[1] as u32 * 255 / a, p[2] as u32 * 255 / a);
+        if keep_red && r > 140 && r > g + 60 && r > b + 60 {
+            continue;
+        }
+        p[0] = (fb * a / 255) as u8;
+        p[1] = (fg_g * a / 255) as u8;
+        p[2] = (fr * a / 255) as u8;
+    }
+    true
+}
+
+/// Like `draw`, but monochrome glyphs that would vanish against the
+/// theme are recoloured to `fg` (COLORREF) first. Falls back to plain
+/// `draw` when the off-screen render is unavailable.
+pub unsafe fn draw_contrast(dc: isize, icon: isize, x: i32, y: i32, px: i32, fg: u32) -> bool {
+    if icon == 0 || px <= 0 {
+        return false;
+    }
+    unsafe {
+        let mem = CreateCompatibleDC(dc as _);
+        if mem.is_null() {
+            return draw(dc, icon, x, y, px);
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = px;
+        bmi.bmiHeader.biHeight = -px;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            DeleteDC(mem);
+            return draw(dc, icon, x, y, px);
+        }
+        let old = SelectObject(mem, bmp as _);
+        std::ptr::write_bytes(bits as *mut u8, 0, (px * px * 4) as usize);
+        let drawn = DrawIconEx(mem, 0, 0, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL) != 0;
+        let mut ok = false;
+        if drawn {
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (px * px * 4) as usize);
+            contrast_recolor_bgra(pixels, fg);
+            let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            ok = AlphaBlend(dc as _, x, y, px, px, mem, 0, 0, px, px, bf) != 0;
+        }
+        SelectObject(mem, old);
+        DeleteObject(bmp as _);
+        DeleteDC(mem);
+        ok || draw(dc, icon, x, y, px)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3037,5 +3132,29 @@ mod tests {
         assert_eq!(resolve_relative_to(r"icons\a.ico", r"D:\folder"), r"D:\folder\icons\a.ico");
         assert_eq!(resolve_relative_to(r"C:\x\a.ico", r"D:\folder"), r"C:\x\a.ico");
         assert_eq!(resolve_relative_to("a.ico", r"E:\"), r"E:\a.ico");
+    }
+
+    #[test]
+    fn contrast_recolor_cases() {
+        let dark_fg = 27u32 | 27 << 8 | 27 << 16;
+        let light_fg = 255u32 | 255 << 8 | 255 << 16;
+        // White glyph on a light theme vanishes: recoloured dark.
+        let mut px = vec![255, 255, 255, 255].repeat(16);
+        assert!(contrast_recolor_bgra(&mut px, dark_fg));
+        assert_eq!(&px[..4], &[27, 27, 27, 255]);
+        // White glyph on a dark theme already contrasts: untouched.
+        let mut px = vec![255, 255, 255, 255].repeat(16);
+        assert!(!contrast_recolor_bgra(&mut px, light_fg));
+        // Colourful logo: never recoloured.
+        let mut px = vec![200, 30, 30, 255, 30, 200, 30, 255, 30, 30, 200, 255, 200, 200, 30, 255].repeat(4);
+        assert!(!contrast_recolor_bgra(&mut px, dark_fg));
+        // White glyph + small red badge: glyph recolours, badge stays.
+        let mut px = vec![255, 255, 255, 255].repeat(15);
+        px.extend_from_slice(&[30, 30, 220, 255]);
+        assert!(contrast_recolor_bgra(&mut px, dark_fg));
+        assert_eq!(&px[60..64], &[30, 30, 220, 255]);
+        // Blank: no-op.
+        let mut px = vec![0u8; 64];
+        assert!(!contrast_recolor_bgra(&mut px, dark_fg));
     }
 }
