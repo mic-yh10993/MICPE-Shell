@@ -2327,6 +2327,7 @@ public static class U32C {
   $idx = ClickLvItem 'ctx-renamed'
   Assert ($idx -ge 0) 'delete-key target visible'
   [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '{ESC}'
   Start-Sleep -Milliseconds 400
   [U32]::keybd_event(0x2E, 0, 0, [IntPtr]::Zero)
   [U32]::keybd_event(0x2E, 0, 2, [IntPtr]::Zero)
@@ -2349,12 +2350,14 @@ public static class U32C {
   Assert $iHit 'delete writes recycle $I/$R pair for current SID'
   [U32]::SetForegroundWindow($rw) | Out-Null
   $idx = ClickLvItem 'hello'
+  Keys '{ESC}'
   Keys '^z'
   Start-Sleep -Seconds 1
   Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'Ctrl+Z restores recycled file'
   # Shift+Delete permanent
   $idx = ClickLvItem 'ctx-renamed'
   [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '{ESC}'
   Start-Sleep -Milliseconds 400
   [U32]::keybd_event(0x10, 0, 0, [IntPtr]::Zero)
   [U32]::keybd_event(0x2E, 0, 0, [IntPtr]::Zero)
