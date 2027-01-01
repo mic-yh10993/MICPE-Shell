@@ -2324,6 +2324,11 @@ public static class U32C {
     [U32]::PostMessage($confDlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
     Start-Sleep -Seconds 1
   }
+  # The modern conflict surface is not a #32770 dialog; Esc
+  # cancels it either way so navigation is not modal-blocked.
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '{ESC}'
+  Start-Sleep -Seconds 1
   Assert ((Get-Content (Join-Path $testDir 'gate-renamed\conflict.txt') -Raw).Trim() -eq 'dest-version') 'cancelled conflict keeps destination content'
   # progress: a 64MB copy must complete; record whether a
   # progress surface appeared while it ran (log-only)
