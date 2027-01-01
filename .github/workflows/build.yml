@@ -40,6 +40,24 @@ jobs:
           $deps = & $dumpbin.FullName /dependents $exe.FullName | Out-String
           Write-Host $deps
           if ($deps -match 'dwmapi\.dll') { throw "dwmapi.dll must not be a link-time dependency (dynamic load required)" }
+          # 503 mojibake gate: shell-core sources are UTF-8; built
+          # without /utf-8 on a CP1252 runner, Chinese wide literals
+          # were misdecoded byte-wise (desktop menu showed
+          # mojibake for the display/personalize entries). The exe
+          # must carry the real UTF-16LE strings and none of the
+          # CP1252-misdecoded forms.
+          $u16 = [System.Text.Encoding]::Unicode
+          $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+          $hay = $latin1.GetString($bytes)
+          foreach ($s in @('显示设置','个性化','解压到此处','音量')) {
+            $needle = $latin1.GetString($u16.GetBytes($s))
+            if (-not $hay.Contains($needle)) { throw "core exe missing UTF-16 string: $s (source charset regression?)" }
+          }
+          foreach ($s in @('æ˜¾ç¤ºè®¾ç½®','ä¸ªæ€§åŒ–')) {
+            $needle = $latin1.GetString($u16.GetBytes($s))
+            if ($hay.Contains($needle)) { throw "core exe contains mojibake string: $s (/utf-8 missing?)" }
+          }
+          Write-Host "mojibake gate: UTF-16 Chinese present, CP1252 mojibake absent"
           New-Item -ItemType Directory -Force staging | Out-Null
           Copy-Item $exe.FullName staging/MICPE-Shell.exe -Force
 

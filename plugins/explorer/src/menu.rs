@@ -515,6 +515,16 @@ mod tests {
     }
 
     #[test]
+    fn powershell_item_filtered() {
+        // 503: PE has no PowerShell; verb or text match drops it.
+        assert!(is_powershell_item("Powershell", "在此处打开 Powershell 窗口(&S)"));
+        assert!(is_powershell_item("", "Open PowerShell window here"));
+        assert!(is_powershell_item("powershell", ""));
+        assert!(!is_powershell_item("open", "打开(&O)"));
+        assert!(!is_powershell_item("", "在此处打开命令窗口"));
+    }
+
+    #[test]
     fn shade_direction_verdicts() {
         // Solid black glyph on transparency: invisible on dark,
         // fine on light; solid white is the mirror image.
@@ -678,6 +688,15 @@ fn strip_access(text: &str) -> (String, Option<char>) {
     (out, access)
 }
 
+/// 503 field report: PE has no PowerShell, so the system
+/// "在此处打开 Powershell 窗口" verb must not appear on any
+/// context-menu surface. Matched by canonical verb or display
+/// text containing "powershell" (case-insensitive), mirroring
+/// the core desktop-menu removal in desktop.cpp.
+fn is_powershell_item(verb: &str, text: &str) -> bool {
+    verb.to_ascii_lowercase().contains("powershell") || text.to_ascii_lowercase().contains("powershell")
+}
+
 fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
     let mut items = Vec::new();
     unsafe {
@@ -764,6 +783,13 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
     // separators. Fallback paths untouched.
     let mut cleaned: Vec<Item> = Vec::with_capacity(items.len());
     for it in items {
+        if !it.separator && is_powershell_item(&it.verb, &it.text) {
+            log(&format!("menu dropped powershell item id={} text='{}' verb={}", it.id, it.text, it.verb));
+            if !it.bitmap.is_null() {
+                unsafe { DeleteObject(it.bitmap) };
+            }
+            continue;
+        }
         if !it.separator && !it.owner_draw && it.text.trim().is_empty() {
             if !it.bitmap.is_null() {
                 unsafe { DeleteObject(it.bitmap) };
