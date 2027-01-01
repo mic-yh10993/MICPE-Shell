@@ -235,7 +235,13 @@ bool NotifyInfo::_modify(NID_T *pnid)
         // NIM_ADD/MODIFY message, so we have to make a copy of it.
         // Defect #5: check the copy result first; a failed copy keeps
         // the previous icon instead of blanking the tray entry.
-        HICON copy = (HICON) CopyImage((HICON)pnid->hIcon, IMAGE_ICON, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0);
+        // Blink frame (design ref: WinRust tray handling, MIT/Apache):
+        // apps flash by NIM_MODIFY with hIcon=0 for the "off" frame;
+        // that is not a request to clear the icon, so keep the last
+        // artwork instead of blanking the entry between frames.
+        HICON copy = pnid->hIcon
+            ? (HICON) CopyImage((HICON)pnid->hIcon, IMAGE_ICON, NOTIFYICON_SIZE, NOTIFYICON_SIZE, 0)
+            : 0;
         if (copy) {
             if (_hIcon)
                 DestroyIcon(_hIcon);

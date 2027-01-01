@@ -64,6 +64,8 @@ enum Row {
     Header(String),
     /// A switch whose state is read live (None: no such device, drawn disabled); a click does `Op`.
     Switch(String, fn() -> Option<bool>, Op),
+    /// Per-app mute switch (pid 0: system sounds); state read live.
+    AppMute(String, u32),
     /// A visible Wi-Fi network and its status text: a click connects (asking for a password when it has no profile),
     /// a right click disconnects or forgets a saved one.
     Wifi(wifi::Net, String),
@@ -790,7 +792,10 @@ fn sound_rows() -> Vec<Row> {
     if apps.is_empty() {
         rows.push(Row::Info(t!("Приложения со звуком", "Apps with sound", ja: "音を出しているアプリ", pt: "Apps com som", zh: "正在发声的应用").into(), t!("сейчас нет", "none right now", ja: "現在なし", pt: "nenhum no momento", zh: "当前没有").into()));
     }
-    rows.extend(apps.into_iter().map(|(pid, name)| Row::Slider(name, audio::Src::App(pid))));
+    for (pid, name) in apps {
+        rows.push(Row::Slider(name.clone(), audio::Src::App(pid)));
+        rows.push(Row::AppMute(tf!("{} без звука", "{} muted", ja: "{} ミュート", pt: "{} silenciado", zh: "{} 静音", name), pid));
+    }
     rows
 }
 
@@ -1385,6 +1390,11 @@ unsafe fn paint(hwnd: HWND) {
                         text(mem, body, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
                         switch(inner, r, v);
                     }
+                    Row::AppMute(label, pid) => {
+                        let v = audio::app_muted(*pid);
+                        text(mem, body, label, inner, if v.is_some() { t.fg } else { t.dim }, DT_LEFT);
+                        switch(inner, r, v);
+                    }
                     Row::Info(label, value) => {
                         // the label keeps what it needs (up to half the row), the value gets the rest
                         let lw = text_width(mem, body, label).min((inner.right - inner.left) / 2);
@@ -1610,6 +1620,7 @@ enum Act {
     Arr(i32, i32),
     Wifi(wifi::Net),
     Adapter(String),
+    AppMute(u32),
 }
 
 /// The row under client y (device px), None above the rows or past the last one.
@@ -1645,6 +1656,7 @@ fn click(x: i32, y: i32, cw: i32) -> Option<Act> {
             Row::Wifi(n, _) => Some(Act::Wifi(n.clone())),
             Row::Adapter(ad, _) => Some(Act::Adapter(ad.name.clone())),
             Row::Switch(_, _, op) => Some(Act::Do(*op)),
+            Row::AppMute(_, pid) => Some(Act::AppMute(*pid)),
             Row::Info(..) | Row::Header(_) => None,
         }
     })
@@ -2423,6 +2435,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                         EXPANDED.with_borrow_mut(|e| *e = if e.as_deref() == Some(name.as_str()) { None } else { Some(name) });
                         refresh_page(hwnd);
                     }
+                    Some(Act::AppMute(pid)) => audio::set_app_mute(pid, !audio::app_muted(pid).unwrap_or(false)),
                     None => {}
                 }
                 InvalidateRect(hwnd, null(), 0);

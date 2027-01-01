@@ -6,7 +6,6 @@
 use crate::draw::*;
 use crate::{Act, State};
 use std::collections::{HashMap, HashSet};
-use std::ptr::null_mut;
 use std::sync::mpsc;
 use winrust_common::style::{card, on_accent, pal, style, BAD};
 use windows_sys::Win32::{Foundation::{HWND, RECT}, Graphics::Gdi::*, System::Power::GetSystemPowerStatus, UI::WindowsAndMessaging::*};
@@ -91,7 +90,9 @@ unsafe fn draw_panel_icon(dc: HDC, key: &str, name: &'static str, cp: u32, r: RE
     let (x, y) = ((r.left + r.right - px) / 2, (r.top + r.bottom - px) / 2);
     if let Some(ic) = resolved_icon(key, name, px) {
         if ic != 0 {
-            DrawIconEx(dc, x, y, ic as HICON, px, px, 0, null_mut(), DI_NORMAL);
+            // Monochrome glyphs recoloured to the tile ink when they
+            // would vanish against it (contrast_recolor_bgra).
+            winrust_common::shell_icon::draw_contrast(dc as isize, ic, x, y, px, ink);
             return;
         }
     }

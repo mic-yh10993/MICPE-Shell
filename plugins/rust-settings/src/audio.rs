@@ -7,8 +7,8 @@ use windows::{
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
         Media::Audio::{
-            DEVICE_STATE_ACTIVE, EDataFlow, Endpoints::IAudioEndpointVolume, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume,
-            MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+            AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, Endpoints::IAudioEndpointVolume, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
+            IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
         },
         System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, STGM_READ},
     },
@@ -111,7 +111,13 @@ fn sessions() -> Vec<IAudioSessionControl2> {
     unsafe {
         let Some(m) = default_device(false).and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok()) else { return vec![] };
         let Ok(list) = m.GetSessionEnumerator() else { return vec![] };
-        (0..list.GetCount().unwrap_or(0)).filter_map(|i| list.GetSession(i).ok()).filter_map(|s| s.cast::<IAudioSessionControl2>().ok()).collect()
+        // Expired sessions (app already gone) linger in the enumerator;
+        // listing them showed dead apps with sliders that did nothing.
+        (0..list.GetCount().unwrap_or(0))
+            .filter_map(|i| list.GetSession(i).ok())
+            .filter_map(|s| s.cast::<IAudioSessionControl2>().ok())
+            .filter(|s| s.GetState().map_or(true, |st| st != AudioSessionStateExpired))
+            .collect()
     }
 }
 
@@ -193,5 +199,18 @@ pub fn muted(mic: bool) -> Option<bool> {
 pub fn set_mute(mic: bool, m: bool) {
     if let Some(e) = endpoint(mic) {
         let _ = unsafe { e.SetMute(m, null()) };
+    }
+}
+
+/// Per-app mute (design ref: WinRust settings audio, MIT/Apache):
+/// ISimpleAudioVolume mute across every session of the process.
+/// None when the app has no live session.
+pub fn app_muted(pid: u32) -> Option<bool> {
+    unsafe { Some(app_volumes(pid).first()?.GetMute().ok()?.as_bool()) }
+}
+
+pub fn set_app_mute(pid: u32, m: bool) {
+    for a in app_volumes(pid) {
+        let _ = unsafe { a.SetMute(m, null()) };
     }
 }
