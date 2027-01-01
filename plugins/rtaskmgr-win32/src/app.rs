@@ -231,9 +231,14 @@ impl App {
         }
         buttons.reverse();
         let btn_left = buttons.first().map_or(band.r, |b| b.0.l);
-        let sw = px(440.0).min((btn_left - title.l - px(220.0)).max(px(160.0)));
-        let sx = (band.l + btn_left) / 2 - sw / 2 + px(60.0);
-        let search = R::new(sx.max(title.l + px(190.0)), px(10.0), (sx.max(title.l + px(190.0))) + sw, px(10.0 + 32.0));
+        // The search box is a real child Edit window: if its rect
+        // ran under the command buttons it would swallow their
+        // clicks. Clamp it strictly left of the first button.
+        let search_l = title.l + px(190.0);
+        let search_r_max = (btn_left - px(8.0)).max(search_l);
+        let sw = px(440.0).min((search_r_max - search_l).max(0));
+        let sx = ((band.l + btn_left) / 2 - sw / 2 + px(60.0)).clamp(search_l, (search_r_max - sw).max(search_l));
+        let search = R::new(sx, px(10.0), sx + sw, px(10.0 + 32.0));
         let body = R::new(nav_w, band.b, w, h);
         let mut lay = Lay {
             client: R::new(0, 0, w, h),
@@ -297,7 +302,15 @@ impl App {
     // ================= рисование =================
     pub fn paint(&self, hwnd: HWND) {
         let (Ok(d), Ok(mut ui)) = (self.data.try_borrow(), self.ui.try_borrow_mut()) else {
-            unsafe { InvalidateRect(hwnd, null(), 0) };
+            // Re-entrant paint while a tick/click holds the state:
+            // validate the region instead of re-invalidating, which
+            // spun WM_PAINT forever and left the page unpainted.
+            // The holder invalidates when it finishes (tick: 1 s).
+            unsafe {
+                let mut ps: PAINTSTRUCT = std::mem::zeroed();
+                BeginPaint(hwnd, &mut ps);
+                EndPaint(hwnd, &ps);
+            }
             return;
         };
         unsafe {
@@ -309,6 +322,19 @@ impl App {
             if w > 0 && h > 0 {
                 let mem = winapi::um::wingdi::CreateCompatibleDC(hdc);
                 let bmp = winapi::um::wingdi::CreateCompatibleBitmap(hdc, w, h);
+                if mem.is_null() || bmp.is_null() {
+                    // No off-screen surface (GDI exhausted in PE):
+                    // paint the background straight to the window so
+                    // the page is never a stale/blank frame.
+                    let g = G { dc: hdc, s: self.scale, th: ui.th, fonts: &self.fonts };
+                    g.fill(R::new(0, 0, w, h), ui.th.bg);
+                    if !bmp.is_null() { winapi::um::wingdi::DeleteObject(bmp as *mut _); }
+                    if !mem.is_null() { winapi::um::wingdi::DeleteDC(mem); }
+                    EndPaint(hwnd, &ps);
+                    drop(ui);
+                    self.invalidate();
+                    return;
+                }
                 let old = winapi::um::wingdi::SelectObject(mem, bmp as *mut _);
                 let g = G { dc: mem, s: self.scale, th: ui.th, fonts: &self.fonts };
                 let lay = self.compute_layout(&g, &ui, &d, w, h);
@@ -339,6 +365,13 @@ impl App {
                         t += &format!("nav{i}={},{},{},{}\n", r.l, r.t, r.r, r.b);
                     }
                     t += &format!("toggle={},{},{},{}\ncols={:?}\n", lay.nav_toggle.l, lay.nav_toggle.t, lay.nav_toggle.r, lay.nav_toggle.b, lay.col_x);
+                    t += &format!("page={:?} rows={} search={},{},{},{}\n", ui.page, ui.rows.len(), lay.search.l, lay.search.t, lay.search.r, lay.search.b);
+                    for (i, r) in lay.perf_items.iter().enumerate() {
+                        t += &format!("perf{i}={},{},{},{}\n", r.l, r.t, r.r, r.b);
+                    }
+                    for (i, (r, _)) in lay.setting_cards.iter().enumerate() {
+                        t += &format!("setting{i}={},{},{},{}\n", r.l, r.t, r.r, r.b);
+                    }
                     let _ = std::fs::write(path, t);
                 }
                 ui.lay = Some(lay);
@@ -389,7 +422,7 @@ impl App {
             _ if ui.has_table() => {
                 if lay.header.contains(x, y) {
                     let cols = columns(ui.page);
-                    return (0..cols.len()).find(|&i| x >= lay.col_x[i] && x < lay.col_x[i + 1]).map_or(Hit::None, Hit::Header);
+                    return (0..cols.len().min(lay.col_x.len().saturating_sub(1))).find(|&i| x >= lay.col_x[i] && x < lay.col_x[i + 1]).map_or(Hit::None, Hit::Header);
                 }
                 if lay.rows_area.contains(x, y) {
                     let content = ui.rows.len() as f64 * (ROW_H * self.scale).round();
@@ -779,6 +812,17 @@ impl App {
 
     // ================= кнопки, настройки =================
     fn on_button(&self, hwnd: HWND, b: Btn) {
+        // Disabled-looking buttons must still answer the click:
+        // silently doing nothing reads as "buttons don't work".
+        let enabled = {
+            let ui = self.ui.borrow();
+            let d = self.data.borrow();
+            self.btn_enabled(&ui, &d, b)
+        };
+        if !enabled {
+            self.toast(t!("Сначала выберите строку в списке", "Select a row in the list first", ja: "先にリストで行を選択してください", pt: "Selecione primeiro uma linha na lista", zh: "请先在列表中选择一行"));
+            return;
+        }
         match b {
             Btn::RunTask => self.do_act(Act::RunTask),
             Btn::EndTask => self.do_act(Act::EndTask),

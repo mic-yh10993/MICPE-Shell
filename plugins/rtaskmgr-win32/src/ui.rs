@@ -120,7 +120,15 @@ pub struct Fonts {
 
 fn mk(face: &str, px: i32, weight: i32) -> HFONT {
     let w: Vec<u16> = face.encode_utf16().chain(Some(0)).collect();
-    unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, w.as_ptr()) }
+    let f = unsafe { CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, w.as_ptr()) };
+    if f.is_null() {
+        // Slim PE may lack the named face entirely: a null HFONT
+        // selected into the DC makes every label invisible.
+        // Fall back to the stock GUI font so text always renders.
+        unsafe { GetStockObject(DEFAULT_GUI_FONT) as HFONT }
+    } else {
+        f
+    }
 }
 
 /// Есть ли в системе шрифт значков Windows 11.

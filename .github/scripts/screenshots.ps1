@@ -4312,6 +4312,76 @@ public static class U32D {
   [U32]::PostMessage($tmWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 500
 
+  # task manager click gates: every nav page + command buttons must
+  # actually respond (user report: whole page renders wrong, many
+  # buttons unclickable, crashes). Coordinates come from the app's
+  # own RTASKMGR_LAYOUT_LOG, never guessed.
+  $tmLayout = Join-Path $shots 'taskmgr-layout.txt'
+  Remove-Item $tmLayout -ErrorAction SilentlyContinue
+  $env:RTASKMGR_LAYOUT_LOG = $tmLayout
+  $tmClick = Start-Process (Join-Path $install 'MICPE-TaskMgr.exe') -PassThru
+  $tmCWin = WaitWindow 'taskmgr click gates' 20 { [U32]::FindMainWindow([uint32]$tmClick.Id) }
+  [U32]::SetForegroundWindow($tmCWin) | Out-Null
+  function TmLayout {
+    for ($i = 0; $i -lt 25; $i++) {
+      if (Test-Path $tmLayout) {
+        $h = @{}
+        foreach ($ln in Get-Content $tmLayout) {
+          if ($ln -match '^(\w+)=(-?\d+),(-?\d+),(-?\d+),(-?\d+)$') { $h[$Matches[1]] = @([int]$Matches[2],[int]$Matches[3],[int]$Matches[4],[int]$Matches[5]) }
+          elseif ($ln -match '^page=(\w+) rows=(\d+)') { $h['page'] = $Matches[1]; $h['rows'] = [int]$Matches[2] }
+        }
+        if ($h.ContainsKey('nav0') -and $h.ContainsKey('page')) { return $h }
+      }
+      Start-Sleep -Milliseconds 400
+    }
+    return @{}
+  }
+  function TmClick($rect) {
+    $pt = New-Object U32+POINT
+    $pt.X = [int](($rect[0] + $rect[2]) / 2); $pt.Y = [int](($rect[1] + $rect[3]) / 2)
+    [U32]::ClientToScreen($tmCWin, [ref]$pt) | Out-Null
+    [U32]::ClickAt($pt.X, $pt.Y)
+    Start-Sleep -Milliseconds 900
+  }
+  $tmPages = @('Processes','Performance','Users','Details','Services','Settings')
+  for ($pi = 0; $pi -lt $tmPages.Count; $pi++) {
+    $lay = TmLayout
+    Assert ($lay.ContainsKey("nav$pi")) "taskmgr click: layout has nav$pi"
+    TmClick $lay["nav$pi"]
+    $lay2 = TmLayout
+    Log "taskmgr click page=$($lay2['page']) rows=$($lay2['rows'])"
+    Assert ($lay2['page'] -eq $tmPages[$pi]) "taskmgr click: nav$pi opens $($tmPages[$pi])"
+    Assert (-not $tmClick.HasExited) "taskmgr click: alive on $($tmPages[$pi])"
+    CaptureWindow $tmCWin "taskmgr-page-$($tmPages[$pi]).png"
+    $px = NonBgPixels (Join-Path $shots "taskmgr-page-$($tmPages[$pi]).png") 60 90 700 500
+    Log "taskmgr click $($tmPages[$pi]) body pixels=$px"
+    Assert ($px -gt 1000) "taskmgr click: $($tmPages[$pi]) page renders non-blank"
+  }
+  # back to Processes: Run new task dialog + More menu must respond
+  $lay = TmLayout; TmClick $lay['nav0']
+  $lay = TmLayout
+  Assert ($lay.ContainsKey('RunTask')) 'taskmgr click: layout has RunTask button'
+  TmClick $lay['RunTask']
+  $runDlg = [U32]::FindTitleContains('运行新任务', [uint32]$tmClick.Id)
+  if ($runDlg -eq [IntPtr]::Zero) { $runDlg = [U32]::FindTitleContains('Run new task', [uint32]$tmClick.Id) }
+  Assert ($runDlg -ne [IntPtr]::Zero) 'taskmgr click: Run new task dialog opens'
+  CaptureWindow $runDlg 'taskmgr-runtask.png'
+  [U32]::PostMessage($runDlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 600
+  Assert (-not $tmClick.HasExited) 'taskmgr click: alive after Run dialog close'
+  $lay = TmLayout
+  Assert ($lay.ContainsKey('More')) 'taskmgr click: layout has More button'
+  TmClick $lay['More']
+  $moreMenu = [U32]::FindByClass('#32768')
+  Assert ($moreMenu -ne [IntPtr]::Zero) 'taskmgr click: More menu opens'
+  CaptureScreen 'taskmgr-more-menu.png'
+  Esc
+  Assert (-not $tmClick.HasExited) 'taskmgr click: alive after More menu'
+  Remove-Item Env:RTASKMGR_LAYOUT_LOG -ErrorAction SilentlyContinue
+  [U32]::PostMessage($tmCWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 800
+  Assert ($tmClick.HasExited) 'taskmgr click: closes cleanly'
+
   # quick settings: status cluster opens panel, tiles render, slider drags
   [U32]::GetWindowRect($tray, [ref]$trayRect) | Out-Null
   # Click the status cluster window itself (its position shifts
