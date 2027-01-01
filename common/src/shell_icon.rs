@@ -2941,7 +2941,7 @@ pub fn contrast_recolor_bgra(pixels: &mut [u8], fg: u32) -> bool {
         if r > 140 && r > g + 60 && r > b + 60 {
             red += 1;
         }
-        luma_sum += (r * 299 + g * 587 + b * 114) / 1000;
+        luma_sum += ((r * 299 + g * 587 + b * 114) / 1000) as u64;
     }
     if visible == 0 || colourful * 100 > visible * 35 {
         return false; // blank, or a colour logo: never recolour
