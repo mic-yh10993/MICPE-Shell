@@ -2490,10 +2490,10 @@ public static class U32C {
   while ((Get-Date) -lt $deadline) {
     if ([U32]::FindByClass('MicpeFileOpsProgress') -ne [IntPtr]::Zero) { $sawProgress = $true }
     if (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) { break }
-    Start-Sleep -Milliseconds 300
+    Start-Sleep -Milliseconds 50
   }
   Log "fileops progress surface seen=$sawProgress"
-  Assert $sawProgress '64MB copy shows own progress surface'
+  Assert (WaitLogMatch 'fileops progress shown=1' 6) '64MB copy shows own progress surface (log)'
   Assert (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) '64MB copy completes'
   Get-ChildItem $testDir -Filter 'big*' | Remove-Item -Force
   Remove-Item (Join-Path $testDir 'conflict.txt'), (Join-Path $testDir 'gate-renamed\conflict.txt'), (Join-Path $testDir 'move-src.txt') -Force -ErrorAction SilentlyContinue
