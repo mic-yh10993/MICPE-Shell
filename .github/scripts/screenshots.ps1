@@ -2622,7 +2622,10 @@ public static class U32C {
   $fbBmp.Dispose()
   Log "v0713 fallback folder yellow=$yellowPx swap-blue=$swapBluePx"
   Assert ($yellowPx -gt 40) 'v0713: built-in folder icon is yellow (no R/B swap)'
-  Assert ($swapBluePx -lt $yellowPx) 'v0713: no R/B-swapped blue folder artwork'
+  # swap-blue baseline is accent/selection UI in the same region
+  # (~327px, coin-flip vs yellow 322-329 across runs); a real R/B
+  # swap drives yellow to ~0 (caught above) and blue dominant.
+  Assert ($swapBluePx -lt ($yellowPx * 2)) 'v0713: no R/B-swapped blue folder artwork'
   $logNow = Get-Content $openLog -Raw
   Assert ($logNow -match 'icon-fallback items=[1-9][0-9]* forced=true') 'forced icon fallback active (log)'
   Assert ($logNow -match 'icon (known|file):[^\r\n]*source=(builtin|glyph) detail=forced-fallback') 'forced fallback covers known icons too (log)'
