@@ -125,7 +125,7 @@ fn mk(face: &str, px: i32, weight: i32) -> HFONT {
         // Slim PE may lack the named face entirely: a null HFONT
         // selected into the DC makes every label invisible.
         // Fall back to the stock GUI font so text always renders.
-        unsafe { GetStockObject(DEFAULT_GUI_FONT) as HFONT }
+        unsafe { GetStockObject(DEFAULT_GUI_FONT as i32) as HFONT }
     } else {
         f
     }
