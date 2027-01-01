@@ -2171,8 +2171,10 @@ public static class U32C {
         Start-Sleep -Milliseconds 600
         return $i2
       }
+      if ($t -eq 3) { Keys '{F5}' }
       Start-Sleep -Milliseconds 500
     }
+    Log "ClickLvItem '$name' not found; items: $((0..([U32B]::LvCount($rwLv)-1) | ForEach-Object { [U32B]::LvText($rwLv, $_) }) -join ', ')"
     return -1
   }
   $idx = [U32B]::LvFind($rwLv, 'hello')
