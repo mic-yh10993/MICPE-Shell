@@ -833,6 +833,10 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
         let alt = GetKeyState(VK_MENU as i32) & 0x8000u16 as i16 != 0;
         let vk = msg.wParam as u16;
         if alt && vk == b'D' as u16 { commands::begin_address_edit(s); return true; }
+        // Alt+Enter = properties (file-operation seven-item
+        // self-check 2027-01-01: the view accelerator did not
+        // claim it, so the frame owns it like Alt+D)
+        if alt && vk == VK_RETURN { commands::do_properties(s); return true; }
         if alt && vk == VK_LEFT { browser::go_back(s); return true; }
         if alt && vk == VK_RIGHT { browser::go_forward(s); return true; }
         if alt && vk == VK_UP { browser::go_up(s); return true; }

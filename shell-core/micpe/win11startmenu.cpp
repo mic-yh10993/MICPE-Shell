@@ -55,6 +55,12 @@
 //                 h=28, app row h=36, icon 24
 //   search list   top y=72, row h=40, icon 24
 //   scrollbar     w=6 at x=W-12
+//
+// Incremental repaint + hit-position search ranking: design
+// reference everettjf/PocketNT shell/start.cpp (GPL-3.0,
+// evaluated 2027-01-01) — scroll redraws only the newly
+// exposed area and search hits sort by match position.
+// Reimplemented here for this window; no PocketNT code copied.
 
 #include <precomp.h>
 #include "win11startmenu.h"
@@ -1291,6 +1297,8 @@ struct SmState {
     DWORD hideTick;   // last activation-loss hide (start-button race)
     DWORD showTick;   // last show (foreground-shuffle grace)
     int winW, winH;   // device px
+    HBITMAP backBmp;  // persistent back buffer (incremental repaint)
+    int backW, backH; // back buffer size; recreated on mismatch
 
     SmState()
         : hwnd(NULL), hwndBar(NULL), hwndEdit(NULL), editProc(NULL),
@@ -1307,7 +1315,7 @@ struct SmState {
           dropSec(-1), dropPos(0), dropOnTitle(false),
           rbtnArmed(false), pressPage(0), pressRow(-1), pressDragging(false),
           menuOpen(false), menuCloseTick(0), hideTick(0), showTick(0),
-          winW(0), winH(0)
+          winW(0), winH(0), backBmp(NULL), backW(0), backH(0)
     {
         dragStart.x = dragStart.y = 0;
         dragPt.x = dragPt.y = 0;
@@ -1463,10 +1471,14 @@ void RebuildDerived(SmState *s)
 // start menu and the file-window search box rank identically):
 //   wildcard (* ?)        400
 //   name prefix           300
-//   name substring        200
+//   name substring        200 - hit position (cap 19)
 //   pinyin-initial prefix 180   (query is ASCII letters/digits)
-//   pinyin-initial substr 150
+//   pinyin-initial substr 150 - hit position (cap 19)
 //   fuzzy subsequence     100 - gaps (floor 10)
+// Within a tier, an earlier hit position ranks first (design
+// reference: PocketNT start-menu search, GPL-3.0); the cap
+// keeps tiers from overlapping. Equal scores fall back to the
+// shorter name, then name order.
 // Matching is case-insensitive. A name's pinyin-initial sequence
 // maps each character to its lower-case initial (ASCII letters
 // and digits map to themselves; level-2 hanzi without a table
@@ -1590,15 +1602,21 @@ int MatchScore(LPCTSTR name, const String &queryLow)
     int best = 0;
     if (nameLow.compare(0, queryLow.size(), queryLow) == 0)
         best = 300;
-    else if (nameLow.find(queryLow) != String::npos)
-        best = 200;
+    else {
+        size_t pos = nameLow.find(queryLow);
+        if (pos != String::npos)
+            best = 200 - (int)min(pos, (size_t)19);
+    }
     if (QueryIsAsciiAlnum(queryLow)) {
         String initials = InitialsOf(name);
         if (!initials.empty()) {
             if (initials.compare(0, queryLow.size(), queryLow) == 0)
                 best = max(best, 180);
-            else if (initials.find(queryLow) != String::npos)
-                best = max(best, 150);
+            else {
+                size_t pos = initials.find(queryLow);
+                if (pos != String::npos)
+                    best = max(best, 150 - (int)min(pos, (size_t)19));
+            }
         }
     }
     if (best == 0)
@@ -1874,6 +1892,8 @@ void ApplySearch(SmState *s, LPCTSTR query)
         std::sort(scored.begin(), scored.end(), [](const Scored &a, const Scored &b) {
             if (a.score != b.score)
                 return a.score > b.score;
+            if (a.name.size() != b.name.size())
+                return a.name.size() < b.name.size();
             return _tcsicmp(a.name.c_str(), b.name.c_str()) < 0;
         });
         for (size_t i = 0; i < scored.size(); ++i)
@@ -2211,6 +2231,17 @@ void DrawScrollbar(HDC dc, const SmState *s, RECT view, int contentH, int scroll
 // painting
 // ---------------------------------------------------------------------------
 
+// Intersects the DC clip with `area` (instead of replacing it),
+// so a partial repaint only draws inside the invalidated rect.
+// Returns the saved DC state for RestoreDC, or 0 when there was
+// no prior clip to preserve beyond the intersection itself.
+int ClipIntersect(HDC dc, const RECT &area)
+{
+    int saved = SaveDC(dc);
+    IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
+    return saved;
+}
+
 void DrawHome(HDC dc, SmState *s)
 {
     const SmTheme &t = s->theme;
@@ -2244,8 +2275,7 @@ void DrawHome(HDC dc, SmState *s)
     int viewH = area.bottom - area.top;
     s->scrollPinned = ClampScroll(s->scrollPinned, SectionsContentH(s), viewH);
     int cellW = SX(SM_CELL_W), cellH = SY(SM_CELL_H);
-    HRGN clip = CreateRectRgn(area.left, area.top, area.right, area.bottom);
-    SelectClipRgn(dc, clip);
+    int clipSaved = ClipIntersect(dc, area);
     for (size_t sec = 0; sec < s->sections.size(); ++sec) {
         RECT title = SectionTitleRect(s, (int)sec);
         RECT block = {area.left, title.top, area.right,
@@ -2334,8 +2364,7 @@ void DrawHome(HDC dc, SmState *s)
             FillRoundRect(dc, bar, SX(2), t.accent);
         }
     }
-    SelectClipRgn(dc, NULL);
-    DeleteObject(clip);
+    RestoreDC(dc, clipSaved);
     DrawScrollbar(dc, s, area, SectionsContentH(s), s->scrollPinned);
 
     // drag ghost following the pointer
@@ -2377,8 +2406,7 @@ void DrawAllApps(HDC dc, SmState *s)
     RECT view = {SX(SM_PAD), SY(SM_ALL_LIST_Y), s->winW - SX(SM_PAD), FooterTop(s) - SY(8)};
     int viewH = view.bottom - view.top;
     s->scrollAll = ClampScroll(s->scrollAll, AllContentH(s), viewH);
-    HRGN clip = CreateRectRgn(view.left, view.top, view.right, view.bottom);
-    SelectClipRgn(dc, clip);
+    int clipSaved = ClipIntersect(dc, view);
     int y = view.top - s->scrollAll;
     for (size_t i = 0; i < s->allRows.size(); ++i) {
         const SmAllRow &row = s->allRows[i];
@@ -2409,8 +2437,7 @@ void DrawAllApps(HDC dc, SmState *s)
                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         }
     }
-    SelectClipRgn(dc, NULL);
-    DeleteObject(clip);
+    RestoreDC(dc, clipSaved);
     DrawScrollbar(dc, s, view, AllContentH(s), s->scrollAll);
 }
 
@@ -2429,8 +2456,7 @@ void DrawSearch(HDC dc, SmState *s)
                  -1, &view, DT_LEFT | DT_TOP | DT_SINGLELINE);
         return;
     }
-    HRGN clip = CreateRectRgn(view.left, view.top, view.right, view.bottom);
-    SelectClipRgn(dc, clip);
+    int clipSaved = ClipIntersect(dc, view);
     int rowH = SY(SM_SEARCH_ROW_H);
     int iconSize = SX(SM_ALL_ICON);
     for (int i = 0; i < rows; ++i) {
@@ -2479,8 +2505,7 @@ void DrawSearch(HDC dc, SmState *s)
                      DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
         }
     }
-    SelectClipRgn(dc, NULL);
-    DeleteObject(clip);
+    RestoreDC(dc, clipSaved);
     DrawScrollbar(dc, s, view, SearchContentH(s), s->scrollSearch);
 }
 
@@ -4269,6 +4294,11 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         FreeEntryIcons(s->entries);
         FreeEntryIcons(s->settings);
         FreeFileHits(s);
+        if (s->backBmp) {
+            DeleteObject(s->backBmp);
+            s->backBmp = NULL;
+            s->backW = s->backH = 0;
+        }
         return 0;
     case WM_SIZE:
         s->winW = LOWORD(lp);
@@ -4283,13 +4313,28 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             EndPaint(hwnd, &ps);
             return 0;
         }
+        // Persistent back buffer: no bitmap allocation per paint.
+        // PaintWindow runs clipped to the invalidated rect, so a
+        // scroll tick redraws only the exposed strip (rows are
+        // already viewport-culled in the Draw* passes) and the
+        // blit copies just that rect.
+        if (!s->backBmp || s->backW != s->winW || s->backH != s->winH) {
+            if (s->backBmp)
+                DeleteObject(s->backBmp);
+            s->backBmp = CreateCompatibleBitmap(dc, s->winW, s->winH);
+            s->backW = s->winW;
+            s->backH = s->winH;
+        }
         HDC mem = CreateCompatibleDC(dc);
-        HBITMAP bmp = CreateCompatibleBitmap(dc, s->winW, s->winH);
-        HGDIOBJ oldBmp = SelectObject(mem, bmp);
+        HGDIOBJ oldBmp = SelectObject(mem, s->backBmp);
+        RECT dirty = ps.rcPaint;
+        int saved = SaveDC(mem);
+        IntersectClipRect(mem, dirty.left, dirty.top, dirty.right, dirty.bottom);
         PaintWindow(mem, s);
-        BitBlt(dc, 0, 0, s->winW, s->winH, mem, 0, 0, SRCCOPY);
+        RestoreDC(mem, saved);
+        BitBlt(dc, dirty.left, dirty.top, dirty.right - dirty.left,
+               dirty.bottom - dirty.top, mem, dirty.left, dirty.top, SRCCOPY);
         SelectObject(mem, oldBmp);
-        DeleteObject(bmp);
         DeleteDC(mem);
         EndPaint(hwnd, &ps);
         return 0;
@@ -4495,18 +4540,27 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_MOUSEWHEEL: {
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         int step = SY(36) * (delta > 0 ? -1 : 1);
+        // Incremental repaint: only the scroll viewport is
+        // invalidated; header, search box and footer stay put.
+        RECT dirty;
         if (s->page == PAGE_HOME) {
             RECT area = SectionsAreaRect(s);
             s->scrollPinned = ClampScroll(s->scrollPinned + step, SectionsContentH(s), area.bottom - area.top);
             LayoutSectionEdit(s);
+            dirty = area;
         } else if (s->page == PAGE_ALL) {
             int viewH = FooterTop(s) - SY(8) - SY(SM_ALL_LIST_Y);
             s->scrollAll = ClampScroll(s->scrollAll + step, AllContentH(s), viewH);
+            dirty.left = 0; dirty.top = SY(SM_ALL_LIST_Y);
+            dirty.right = s->winW; dirty.bottom = FooterTop(s) - SY(8);
         } else {
             int viewH = FooterTop(s) - SY(8) - SY(SM_HEADER_Y);
             s->scrollSearch = ClampScroll(s->scrollSearch + step, SearchContentH(s), viewH);
+            dirty.left = 0; dirty.top = SY(SM_HEADER_Y);
+            dirty.right = s->winW; dirty.bottom = FooterTop(s) - SY(8);
         }
-        InvalidateRect(hwnd, NULL, FALSE);
+        // Scrollbar sits at x=W-12 inside the dirty band already.
+        InvalidateRect(hwnd, &dirty, FALSE);
         return 0;
     }
     case WM_LBUTTONDOWN: {

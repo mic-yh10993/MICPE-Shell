@@ -2159,6 +2159,28 @@ public static class U32C {
     [U32]::PostMessage($lv, 0x007B, $lv, $lp2) | Out-Null
     return (WaitWindow 'Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') })
   }
+  function ClickLvItem($name) {
+    # Navigation refresh can move items under a stale centre;
+    # re-find and re-click until the item is hit.
+    for ($t = 0; $t -lt 10; $t++) {
+      # navigation recreates the shell view; never trust a
+      # listview handle captured before it
+      $lvNow = [U32]::FindChildByClass($rw, 'SysListView32')
+      if ($lvNow -ne [IntPtr]::Zero) { $script:rwLv = $lvNow }
+      $i2 = [U32B]::LvFind($rwLv, $name)
+      if ($i2 -ge 0) {
+        $c2 = [U32B]::LvItemCenter($rwLv, $i2)
+        [U32]::SetForegroundWindow($rw) | Out-Null
+        [U32]::ClickAt($c2[0], $c2[1])
+        Start-Sleep -Milliseconds 600
+        return $i2
+      }
+      if ($t -eq 3) { Keys '{F5}' }
+      Start-Sleep -Milliseconds 500
+    }
+    Log "ClickLvItem '$name' not found; items: $((0..([U32B]::LvCount($rwLv)-1) | ForEach-Object { [U32B]::LvText($rwLv, $_) }) -join ', ')"
+    return -1
+  }
   $idx = [U32B]::LvFind($rwLv, 'hello')
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   $cm = RightClickLv $rwLv $c[0] $c[1]
@@ -2216,6 +2238,134 @@ public static class U32C {
     $copies = @(Get-ChildItem $testDir -Filter 'hello*')
   }
   Assert ($copies.Count -eq 1) 'context menu Delete removes file'
+
+  # --- file-operation seven-item acceptance (2027-01-01, design
+  # reference: PocketNT README folder-function list, GPL-3.0;
+  # browse/rename/copy/delete gated above, move/undo/properties
+  # plus conflict/progress self-checks below) ---
+  # move: cut a fresh file, paste it inside gate-renamed
+  Set-Content (Join-Path $testDir 'move-src.txt') 'move-me'
+  Start-Sleep -Seconds 1
+  $idx = -1
+  for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'move-src'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
+  Assert ($idx -ge 0) 'move source visible in view'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  Keys '^x'
+  $idx = [U32B]::LvFind($rwLv, 'gate-renamed')
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); [U32]::ClickAt($c[0], $c[1])
+  Start-Sleep -Seconds 1
+  Keys '^v'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')) 'cut/paste moves file into folder'
+  Assert (-not (Test-Path (Join-Path $testDir 'move-src.txt'))) 'move leaves no source behind'
+  # undo: Ctrl+Z should restore the move (shell undo stack);
+  # log-only: the stack lives in the system view, PE behaviour
+  # is what this gate records, not assumes
+  Keys '^z'
+  Start-Sleep -Seconds 2
+  $undoOk = (Test-Path (Join-Path $testDir 'move-src.txt')) -and (-not (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')))
+  Log "fileops undo-after-move restored=$undoOk"
+  if (-not $undoOk) {
+    # put it back by hand so later gates see the same fixture
+    if (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')) {
+      Move-Item (Join-Path $testDir 'gate-renamed\move-src.txt') (Join-Path $testDir 'move-src.txt') -Force
+    }
+  }
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%d'
+  Keys "$testDir{ENTER}"
+  WaitTitle $rw 'micpe-test' 'back to test folder after move/undo'
+  # properties: Alt+Enter opens the system property sheet
+  $idx = ClickLvItem 'hello'
+  Assert ($idx -ge 0) 'properties target visible in view'
+  Keys '%{ENTER}'
+  $propDlg = [IntPtr]::Zero
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline -and $propDlg -eq [IntPtr]::Zero) {
+    foreach ($h in [U32]::FindAllByClass('#32770')) {
+      Log "fileops properties candidate hwnd=$h title='$([U32]::TitleOf($h))'"
+      if ([U32]::TitleOf($h) -match 'hello|Properties|属性') { $propDlg = $h; break }
+    }
+    if ($propDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
+  }
+  Log "fileops properties dialog hwnd=$propDlg"
+  Assert ($propDlg -ne [IntPtr]::Zero) 'Alt+Enter opens properties dialog'
+  CaptureScreen 'fileops-properties.png'
+  [U32]::PostMessage($propDlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  # conflict: paste a same-name file over an existing one; the
+  # destination content must survive a cancelled conflict
+  Set-Content (Join-Path $testDir 'conflict.txt') 'source-version'
+  Set-Content (Join-Path $testDir 'gate-renamed\conflict.txt') 'dest-version'
+  Start-Sleep -Seconds 1
+  $idx = ClickLvItem 'conflict'
+  Assert ($idx -ge 0) 'conflict source visible in view'
+  Keys '^c'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%d'
+  Keys "$testDir\gate-renamed{ENTER}"
+  WaitTitle $rw 'gate-renamed' 'into folder for conflict paste'
+  Start-Sleep -Seconds 1
+  Keys '^v'
+  $confDlg = [IntPtr]::Zero
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline -and $confDlg -eq [IntPtr]::Zero) {
+    $confDlg = [U32]::FindTitleContains('Replace or Skip', 0)
+    if ($confDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
+  }
+  Log "fileops conflict dialog hwnd=$confDlg title='$([U32]::TitleOf($confDlg))'"
+  Assert ($confDlg -ne [IntPtr]::Zero) 'same-name paste opens Replace or Skip conflict dialog'
+  CaptureScreen 'fileops-conflict.png'
+  $cdr = New-Object U32+RECT
+  [U32]::GetWindowRect($confDlg, [ref]$cdr) | Out-Null
+  # close (cancel) via the dialog X; destination must survive
+  [U32]::ClickAt($cdr.Right - 20, $cdr.Top + 20)
+  Start-Sleep -Seconds 1
+  Assert ((Get-Content (Join-Path $testDir 'gate-renamed\conflict.txt') -Raw).Trim() -eq 'dest-version') 'cancelled conflict keeps destination content'
+  # progress: a 64MB copy must complete; record whether a
+  # progress surface appeared while it ran (log-only)
+  $bigPath = Join-Path $testDir 'big.bin'
+  $fs = [System.IO.File]::Create($bigPath); $fs.SetLength(64MB); $fs.Close()
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Seconds 1
+  # focus the list view first: frame keys are ignored while the
+  # address/search edit holds focus after Alt+D navigation
+  $null = ClickLvItem 'conflict'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%{UP}'
+  Start-Sleep -Seconds 1
+  if (-not ([U32]::TitleOf($rw)).Contains('micpe-test')) {
+    Keys '%{UP}'
+    Start-Sleep -Seconds 1
+  }
+  WaitTitle $rw 'micpe-test' 'back to test folder for progress copy'
+  $idx = ClickLvItem 'big'
+  Assert ($idx -ge 0) 'progress source visible in view'
+  Keys '^c'
+  Keys '^v'
+  $sawProgress = $false
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $deadline) {
+    foreach ($h in [U32]::FindAllByClass('#32770')) { $sawProgress = $true }
+    if (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) { break }
+    Start-Sleep -Milliseconds 300
+  }
+  Log "fileops progress surface seen=$sawProgress"
+  Assert (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) '64MB copy completes'
+  Get-ChildItem $testDir -Filter 'big*' | Remove-Item -Force
+  Remove-Item (Join-Path $testDir 'conflict.txt'), (Join-Path $testDir 'gate-renamed\conflict.txt'), (Join-Path $testDir 'move-src.txt') -Force -ErrorAction SilentlyContinue
+  # stray system dialogs (e.g. Performance Options) left behind
+  # by property sheets pollute later pixel-identity gates through
+  # the translucent start menu; close them all
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    Log "fileops cleanup closing dialog hwnd=$h title='$([U32]::TitleOf($h))'"
+    [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Seconds 1
   # background New submenu creates a folder
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
   Assert ($cm -ne [IntPtr]::Zero) 'background menu reopens for New submenu'
@@ -2960,12 +3110,21 @@ public static class U32D {
   }
   function SmPt($x, $y) { @{ x = $smRect.Left + [int]($x * $scale); y = $smRect.Top + [int]($y * $scale) } }
   function SmClick($x, $y) { $p = SmPt $x $y; [U32]::ClickAt($p.x, $p.y) }
+  # The translucent menu composites over whatever is behind it;
+  # explorer windows left by earlier gates shift icon pixels
+  # below the identity threshold. Close them for a clean desktop
+  # backdrop (minimising would leave task buttons that break
+  # the later task-button gate's fresh-open assumption).
+  foreach ($h in [U32]::FindAllByClass('MicpeExplorerWindowClass')) {
+    [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Seconds 1
   $sc = GetStartCentre
   [U32]::ClickAt($sc.x, $sc.y)
   $sm = WaitWindow 'win11 start menu (sections)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($sm -ne [IntPtr]::Zero) 'start menu opens for section gates'
   [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Seconds 2
   CaptureScreen 'startmenu-sections.png'
   Assert (WaitLogMatch 'shown entries=\d+ sections=1 pinned=[1-9]' 6) 'section model active (shown log)'
   # v0.7.4: Settings and Explorer entries in the start menu carry
