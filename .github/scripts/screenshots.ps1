@@ -2448,8 +2448,123 @@ public static class U32C {
   }
   Assert $crumbOk 'breadcrumb segment navigates to parent'
   CaptureWindow $rw 'explorer-win11.png'
-  [U32]::PostMessage($rw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+
+  # ---- 503: in-window folder navigation stays in the same window ----
+  # Field report: double-clicking folders stacked a new window per
+  # folder. Default open now navigates in place; only explicit
+  # requests (context new-window entry / middle click / Ctrl) and
+  # outside entry points (This PC) open a fresh, cascaded window.
+  # Closing a window destroys it and never navigates back.
+  New-Item -ItemType Directory -Force (Join-Path $testDir 'subfolder\inner503') | Out-Null
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%d'
+  Keys "$testDir{ENTER}"
+  WaitTitle $rw 'micpe-test' 'nav503: back to test folder'
+  function Nav503WinCount { return @([U32]::FindAllByClass('MicpeExplorerWindowClass')).Count }
+  function Nav503NewWinLogCount {
+    if (-not (Test-Path $openLog)) { return 0 }
+    return ([regex]::Matches((Get-Content $openLog -Raw), 'open_new_window')).Count
+  }
+  function Nav503DblClickFolder($name, $titlePart) {
+    foreach ($try in 1..3) {
+      if ([U32]::TitleOf($rw).Contains($titlePart)) { return }
+      $lvNow = [U32]::FindChildByClass($rw, 'SysListView32')
+      $idxNow = -1
+      for ($i = 0; $i -lt 10 -and $idxNow -lt 0; $i++) { $idxNow = [U32B]::LvFind($lvNow, $name); if ($idxNow -lt 0) { Start-Sleep -Milliseconds 500 } }
+      Assert ($idxNow -ge 0) "nav503: folder $name visible"
+      $cNow = [U32B]::LvItemCenter($lvNow, $idxNow)
+      [U32]::SetForegroundWindow($rw) | Out-Null
+      [U32]::ClickAt($cNow[0], $cNow[1]); [U32]::ClickAt($cNow[0], $cNow[1])
+      $dl = (Get-Date).AddSeconds(5)
+      while ((Get-Date) -lt $dl -and -not [U32]::TitleOf($rw).Contains($titlePart)) { Start-Sleep -Milliseconds 300 }
+    }
+    WaitTitle $rw $titlePart "nav503: double-click $name navigates"
+  }
+  $nav503Base = Nav503WinCount
+  $nav503LogBase = Nav503NewWinLogCount
+  Log "nav503 baseline explorer windows=$nav503Base open_new_window log=$nav503LogBase rw=$rw"
+  Nav503DblClickFolder 'subfolder' 'subfolder'
+  Assert ((Nav503WinCount) -eq $nav503Base) 'nav503: double-click folder opens no new window'
+  Nav503DblClickFolder 'inner503' 'inner503'
+  Assert ((Nav503WinCount) -eq $nav503Base) 'nav503: second-level double-click still same window (no stacking)'
+  Assert ((Nav503NewWinLogCount) -eq $nav503LogBase) 'nav503: no open_new_window logged for in-window navigation'
+  CaptureWindow $rw 'explorer-nav-samewindow.png'
+  # back history is in-window too
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%{LEFT}'
+  WaitTitle $rw 'subfolder' 'nav503: Alt+Left goes back in same window'
+  Assert ((Nav503WinCount) -eq $nav503Base) 'nav503: back opens no new window'
+  # explicit: context menu offers the new-window entry
+  $lvNow = [U32]::FindChildByClass($rw, 'SysListView32')
+  $idxNow = [U32B]::LvFind($lvNow, 'inner503')
+  Assert ($idxNow -ge 0) 'nav503: inner503 visible for context menu'
+  $cNow = [U32B]::LvItemCenter($lvNow, $idxNow)
+  [U32]::RightClickAt($cNow[0], $cNow[1])
+  $ctxMenu = [IntPtr]::Zero
+  $dl = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $dl -and $ctxMenu -eq [IntPtr]::Zero) { $ctxMenu = [U32]::FindByClass('MicpeContextMenu'); Start-Sleep -Milliseconds 300 }
+  Assert ($ctxMenu -ne [IntPtr]::Zero) 'nav503: folder context menu opens'
+  Assert (WaitLogMatch 'context menu: appended new-window entry' 6) 'nav503: context menu has explicit new-window entry (log)'
+  CaptureScreen 'explorer-nav-contextmenu.png'
+  [U32]::PostMessage($ctxMenu, 0x0100, [IntPtr]27, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Milliseconds 600
+  # explicit: middle click opens a new cascaded window
+  $rwRect = New-Object U32+RECT
+  [U32]::GetWindowRect($rw, [ref]$rwRect) | Out-Null
+  [U32]::SetCursorPos($cNow[0], $cNow[1]) | Out-Null
+  [U32]::mouse_event(0x0020, 0, 0, 0, [IntPtr]::Zero) # MIDDLEDOWN
+  [U32]::mouse_event(0x0040, 0, 0, 0, [IntPtr]::Zero) # MIDDLEUP
+  $midWin = [IntPtr]::Zero
+  $dl = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $dl -and $midWin -eq [IntPtr]::Zero) {
+    foreach ($h in [U32]::FindAllByClass('MicpeExplorerWindowClass')) {
+      if ($h -ne $rw -and [U32]::TitleOf($h).Contains('inner503')) { $midWin = $h; break }
+    }
+    if ($midWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
+  }
+  Assert ($midWin -ne [IntPtr]::Zero) 'nav503: middle click opens explicit new window'
+  Assert ((Nav503WinCount) -eq ($nav503Base + 1)) 'nav503: exactly one extra window after middle click'
+  $midRect = New-Object U32+RECT
+  [U32]::GetWindowRect($midWin, [ref]$midRect) | Out-Null
+  Log "nav503 cascade rw=($($rwRect.Left),$($rwRect.Top)) mid=($($midRect.Left),$($midRect.Top))"
+  Assert (($midRect.Left -ne $rwRect.Left) -or ($midRect.Top -ne $rwRect.Top)) 'nav503: explicit new window cascades (offset rect)'
+  CaptureScreen 'explorer-nav-newwindow.png'
+  # closing the explicit window must not navigate the parent back
+  [U32]::PostMessage($midWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $dl = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $dl -and [U32]::IsWindow($midWin)) { Start-Sleep -Milliseconds 250 }
+  Assert (-not [U32]::IsWindow($midWin)) 'nav503: explicit window closes'
   Start-Sleep -Seconds 1
+  Assert ([U32]::IsWindow($rw) -and [U32]::TitleOf($rw).Contains('subfolder')) 'nav503: close does not navigate parent back'
+  Assert ((Nav503WinCount) -eq $nav503Base) 'nav503: window count back to baseline after close'
+  # outside entry point: This PC still opens a fresh cascaded window
+  Start-Process $core -ArgumentList '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}' | Out-Null
+  $pcWin = [IntPtr]::Zero
+  $dl = (Get-Date).AddSeconds(15)
+  while ((Get-Date) -lt $dl -and $pcWin -eq [IntPtr]::Zero) {
+    foreach ($h in [U32]::FindAllByClass('MicpeExplorerWindowClass')) {
+      if ($h -ne $rw -and ([U32]::TitleOf($h).Contains('此电脑') -or [U32]::TitleOf($h).Contains('This PC'))) { $pcWin = $h; break }
+    }
+    if ($pcWin -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
+  }
+  Assert ($pcWin -ne [IntPtr]::Zero) 'nav503: This PC entry opens a new window'
+  $pcRect = New-Object U32+RECT
+  [U32]::GetWindowRect($pcWin, [ref]$pcRect) | Out-Null
+  Log "nav503 thispc cascade rw=($($rwRect.Left),$($rwRect.Top)) pc=($($pcRect.Left),$($pcRect.Top))"
+  Assert (($pcRect.Left -ne $rwRect.Left) -or ($pcRect.Top -ne $rwRect.Top)) 'nav503: This PC window cascades (offset rect)'
+  CaptureScreen 'explorer-nav-thispc-cascade.png'
+  [U32]::PostMessage($pcWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $dl = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $dl -and [U32]::IsWindow($pcWin)) { Start-Sleep -Milliseconds 250 }
+  Assert (-not [U32]::IsWindow($pcWin)) 'nav503: This PC window closes'
+  Assert ([U32]::IsWindow($rw) -and [U32]::TitleOf($rw).Contains('subfolder')) 'nav503: This PC close leaves parent untouched'
+  # closing the navigated window destroys it; no back-navigation window
+  [U32]::PostMessage($rw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  $dl = (Get-Date).AddSeconds(6)
+  while ((Get-Date) -lt $dl -and [U32]::IsWindow($rw)) { Start-Sleep -Milliseconds 250 }
+  Assert (-not [U32]::IsWindow($rw)) 'nav503: navigated window closes (not back)'
+  Start-Sleep -Seconds 1
+  Assert ((Nav503WinCount) -eq ($nav503Base - 1)) 'nav503: close spawns no replacement window'
 
   # sort / view / search / status in the sort folder
   Start-Process $core -ArgumentList "`"$sortDir`"" | Out-Null

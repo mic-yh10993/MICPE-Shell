@@ -795,8 +795,9 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
                 if !editing {
                     let item = selected_item_index(s);
                     if item >= 0 {
-                        log(&format!("enter open item={item}"));
-                        open_item_index(s, item, OpenMode::Default);
+                        let mode = dblclick_mode();
+                        log(&format!("enter open item={item} ctrl={}", (mode == OpenMode::NewWindow) as u8));
+                        open_item_index(s, item, mode);
                         return true;
                     }
                 }
@@ -1211,11 +1212,16 @@ fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
     }
 }
 
-/// How an item open was requested. Default is the double-click
-/// policy (folders open a new window, v0.7.16 user ruling);
-/// SameWindow is the explicit in-window navigation (nav pane,
-/// breadcrumbs, context "打开"); NewWindow is the explicit
-/// new-window request (middle click, context menu entry).
+/// How an item open was requested. Default is the double-click /
+/// Enter policy: folders navigate in THIS window (503 field
+/// ruling, superseding the v0.7.16 new-window default that
+/// stacked a window per folder). SameWindow is the explicit
+/// in-window navigation (nav pane, breadcrumbs, context "打开");
+/// NewWindow is only the explicit new-window request (context
+/// "在新窗口打开", middle click, Ctrl+double-click / Ctrl+Enter,
+/// Ctrl+nav/crumb click, Ctrl+N). Entry points outside a window
+/// (desktop / start-menu This PC) still launch a fresh window,
+/// cascaded by default_window_rect.
 #[derive(Clone, Copy, PartialEq)]
 pub enum OpenMode {
     Default,
@@ -1264,6 +1270,15 @@ fn resolve_link(path: &str) -> Option<Pidl> {
 /// no filesystem path fall back to ShellExecuteEx on the IDList,
 /// logged. Nothing here calls GetAttributesOf or ShellExecuteEx
 /// on the primary path.
+/// Ctrl held = the explicit new-window modifier (Win11 parity).
+pub fn ctrl_held() -> bool {
+    unsafe { GetKeyState(VK_CONTROL as i32) & 0x8000u16 as i16 != 0 }
+}
+
+fn dblclick_mode() -> OpenMode {
+    if ctrl_held() { OpenMode::NewWindow } else { OpenMode::Default }
+}
+
 pub fn open_pidl(s: &mut State, p: Pidl, mode: OpenMode) {
     open_pidl_depth(s, p, mode, 0);
 }
@@ -1275,13 +1290,14 @@ fn open_pidl_depth(s: &mut State, p: Pidl, mode: OpenMode, depth: u32) {
     log(&format!("open-pidl known={} path='{path}' folder={} mode={} depth={depth}", known.unwrap_or("-"), is_folder as u8, match mode { OpenMode::Default => "default", OpenMode::SameWindow => "same", OpenMode::NewWindow => "new" }));
     if is_folder {
         match mode {
-            // v0.7.16: Default (double-click) opens a new window;
-            // only the explicit SameWindow request navigates here.
-            OpenMode::SameWindow => {
-                browser::navigate(s, p, true);
+            // 503: only an explicit NewWindow request stacks a
+            // window; Default (double-click/Enter) and SameWindow
+            // navigate in place, pushing the back stack.
+            OpenMode::NewWindow => {
+                browser::open_new_window(&p);
             }
             _ => {
-                browser::open_new_window(&p);
+                browser::navigate(s, p, true);
             }
         }
         return;
@@ -1367,9 +1383,10 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                 // NM_DBLCLK
                 let s = &mut *(refdata as *mut State);
                 let item = selected_item_index(s);
-                log(&format!("dblclick item={item}"));
+                let mode = dblclick_mode();
+                log(&format!("dblclick item={item} ctrl={}", (mode == OpenMode::NewWindow) as u8));
                 if item >= 0 {
-                    open_item_index(s, item, OpenMode::Default);
+                    open_item_index(s, item, mode);
                 }
                 return 0;
             }
@@ -1571,8 +1588,9 @@ pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             let item = lv_hit_item(hwnd, lp);
             if item >= 0 {
                 let s = &mut *(refdata as *mut State);
-                log(&format!("lv dblclick item={item}"));
-                open_item_index(s, item, OpenMode::Default);
+                let mode = dblclick_mode();
+                log(&format!("lv dblclick item={item} ctrl={}", (mode == OpenMode::NewWindow) as u8));
+                open_item_index(s, item, mode);
                 return 0;
             }
         }
