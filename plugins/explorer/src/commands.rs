@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE};
-use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVIS_SELECTED};
+use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVIS_SELECTED, LVNI_SELECTED};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -183,9 +183,17 @@ pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
 }
 
 pub fn selection_count(s: &State) -> i32 {
-    folder_view2(s)
+    let n = folder_view2(s)
         .and_then(|fv| unsafe { fv.ItemCount(SVGIO_SELECTION).ok() })
-        .unwrap_or(0)
+        .unwrap_or(0);
+    if n == 0 && !s.h_listview.is_null() {
+        // same empty-selection race as selection_pidls
+        let lv = unsafe { SendMessageW(s.h_listview, 0x1032, 0, 0) } as i32; // LVM_GETSELECTEDCOUNT
+        if lv > 0 {
+            return lv;
+        }
+    }
+    n
 }
 
 /// Absolute PIDLs of the selection (caller owns them).
@@ -204,6 +212,35 @@ pub fn selection_pidls(s: &State) -> Vec<Pidl> {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    if out.is_empty() && !s.h_listview.is_null() {
+        // Fallback (CI/503): IFolderView2 can report an empty
+        // selection (status bar "0 items") while the listview
+        // visibly has a selection - after navigation/refresh
+        // races. The listview indices + IFolderView::Item are
+        // the ground truth the user sees (same route as
+        // open_item_index).
+        if let Some(view) = &s.view {
+            unsafe {
+                use windows::core::Interface as _;
+                if let Ok(fv1) = view.cast::<windows::Win32::UI::Shell::IFolderView>() {
+                    let mut idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, -1isize as WPARAM, LVNI_SELECTED as LPARAM) as i32;
+                    while idx >= 0 {
+                        if let Ok(rel) = fv1.Item(idx) {
+                            if let Some(folder) = &s.pidl {
+                                if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                                    out.push(abs);
+                                }
+                            }
+                        }
+                        idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, idx as WPARAM, LVNI_SELECTED as LPARAM) as i32;
+                    }
+                    if !out.is_empty() {
+                        log(&format!("selection fallback via listview n={}", out.len()));
                     }
                 }
             }
