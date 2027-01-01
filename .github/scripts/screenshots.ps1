@@ -2315,7 +2315,10 @@ public static class U32C {
   $confDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
   while ((Get-Date) -lt $deadline -and $confDlg -eq [IntPtr]::Zero) {
-    foreach ($h in [U32]::FindAllByClass('#32770')) { $confDlg = $h; break }
+    foreach ($h in [U32]::FindAllByClass('#32770')) {
+      Log "fileops conflict candidate hwnd=$h title='$([U32]::TitleOf($h))'"
+      if ([U32]::TitleOf($h) -match 'Replace|Skip|conflict|冲突|同名|替换') { $confDlg = $h; break }
+    }
     if ($confDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
   }
   Log "fileops conflict dialog hwnd=$confDlg title='$([U32]::TitleOf($confDlg))'"
@@ -2329,9 +2332,19 @@ public static class U32C {
   # progress surface appeared while it ran (log-only)
   $bigPath = Join-Path $testDir 'big.bin'
   $fs = [System.IO.File]::Create($bigPath); $fs.SetLength(64MB); $fs.Close()
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Seconds 1
   [U32]::SetForegroundWindow($rw) | Out-Null
   Keys '%d'
   Keys "$testDir{ENTER}"
+  Start-Sleep -Seconds 1
+  if (-not ([U32]::TitleOf($rw)).Contains('micpe-test')) {
+    [U32]::SetForegroundWindow($rw) | Out-Null
+    Keys '%d'
+    Keys "$testDir{ENTER}"
+  }
   WaitTitle $rw 'micpe-test' 'back to test folder for progress copy'
   $idx = ClickLvItem 'big'
   Assert ($idx -ge 0) 'progress source visible in view'
