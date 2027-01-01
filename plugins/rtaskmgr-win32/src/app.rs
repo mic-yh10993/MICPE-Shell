@@ -716,6 +716,10 @@ impl App {
             ui.search.clear();
             ui.rows.clear();
             ui.tip = None;
+            // Stale layout from the old page must not be hit-tested
+            // against the new page's columns before the next paint
+            // (index panic = abort). Next paint rebuilds it.
+            ui.lay = None;
         }
         self.search.set_text("");
         self.rebuild();
