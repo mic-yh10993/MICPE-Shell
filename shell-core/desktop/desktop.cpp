@@ -836,7 +836,8 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
             // complete in the PE. Label edit keeps its keys.
             if (lpmsg->message == WM_KEYDOWN && _pDesktopShellView) {
                 HWND lv = FindWindowEx(_hwnd, NULL, TEXT("SysListView32"), NULL);
-                bool editing = lv && SendMessage(lv, LVM_GETEDITCONTROL, 0, 0) != 0;
+                HWND editCtl = lv ? (HWND)SendMessage(lv, LVM_GETEDITCONTROL, 0, 0) : NULL;
+                bool editing = editCtl && IsWindowVisible(editCtl);
                 bool ctrl = GetKeyState(VK_CONTROL) < 0;
                 bool shift = GetKeyState(VK_SHIFT) < 0;
                 WPARAM vk = lpmsg->wParam;

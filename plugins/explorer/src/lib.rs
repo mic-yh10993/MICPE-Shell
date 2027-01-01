@@ -780,7 +780,7 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
         if msg.message == WM_KEYDOWN && msg.wParam as u16 == VK_RETURN {
             let focus = GetFocus();
             if focus != s.h_addr_edit && focus != s.h_search_edit {
-                let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0) != 0;
+                let editing = label_editing(s);
                 if !editing {
                     let item = selected_item_index(s);
                     if item >= 0 {
@@ -830,6 +830,20 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
     }
 }
 
+/// True only while a label edit is actually on screen. DefView
+/// keeps the edit control created (hidden) after the first
+/// rename, so LVM_GETEDITCONTROL != 0 alone would disable
+/// F2/Delete/Ctrl+C/X/V/Z forever after one rename (503/CI).
+pub fn label_editing(s: &State) -> bool {
+    unsafe {
+        if s.h_listview.is_null() {
+            return false;
+        }
+        let edit = SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0);
+        edit != 0 && IsWindowVisible(edit as HWND) != 0
+    }
+}
+
 fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
     unsafe {
         let focus = GetFocus();
@@ -845,7 +859,7 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
         // PE those verbs cannot complete; rename is a view verb
         // InvokeCommand never executes). A label edit in progress
         // keeps its keys (text editing).
-        let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0) != 0;
+        let editing = label_editing(s);
         if vk == 0x71 || vk == 0x2E || (ctrl && matches!(vk, 0x43 | 0x58 | 0x56 | 0x5A)) {
             log(&format!("fileops key vk=0x{vk:02X} ctrl={} shift={} editing={} sel={}", ctrl as u8, shift as u8, editing as u8, commands::selection_count(s)));
         }
@@ -880,10 +894,7 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
             return true;
         }
         if vk == VK_BACK {
-            if !s.h_listview.is_null() {
-                let edit = SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0);
-                if edit != 0 { return false; }
-            }
+            if label_editing(s) { return false; }
             browser::go_up(s);
             return true;
         }

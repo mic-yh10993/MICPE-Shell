@@ -1185,7 +1185,7 @@ pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM
         // just belt-and-braces.
         let item_events = (SHCNE_RENAMEFOLDER as i32 | SHCNE_RENAMEITEM as i32 | SHCNE_MKDIR as i32 | SHCNE_RMDIR as i32 | SHCNE_CREATE as i32 | SHCNE_DELETE as i32 | SHCNE_UPDATEITEM as i32 | SHCNE_UPDATEDIR as i32);
         if event & item_events != 0 {
-            let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
+            let editing = crate::label_editing(s);
             if !editing {
                 if let Some(v) = &s.view { let _ = v.Refresh(); }
                 chrome::apply_listview_colors(s);
