@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runtime Windows shell icons, resolved and rendered by ourselves (nothing is bundled).
-//! v0.7.13 (user directive): file-type icons read the registry icon-location information
-//! and load/render the icon ourselves; the system icon chain is not used at all. There is
-//! no SHGetFileInfo, no SHGetStockIconInfo, no PrivateExtractIconsW / ExtractIconExW
-//! anywhere in this module: every icon comes from (a) a registry DefaultIcon location
+//! Runtime Windows shell icons (nothing is bundled).
+//! icon-identity-503 (user directive, superseding the v0.7.13
+//! self-implemented-only rule): the official system chain
+//! (SHGetFileInfo + SHGetImageList, the chain the common open dialog
+//! renders correctly in PE) is preferred, but ONLY on worker threads
+//! with a hard timeout and a circuit breaker, cached process-wide;
+//! the UI thread always gets the direct-read/built-in placeholder
+//! first and is never blocked (run 350: synchronous system-chain
+//! extraction froze the shell first frame for minutes). Timeout or
+//! failure falls back to the routes below. There is still no
+//! SHGetStockIconInfo / PrivateExtractIconsW / ExtractIconExW: every icon comes from (a) a registry DefaultIcon location
 //! (extension -> UserChoice/HKCR ProgID, CurVer hops, direct extension and
 //! SystemFileAssociations DefaultIcon incl. PerceivedType, CLSID / Folder / Directory /
 //! Drive / DriveIcons / Unknown class keys), (b) a per-file/per-folder location we parse
@@ -1922,6 +1928,221 @@ fn placeholder_icon(path: &str, px: i32) -> isize {
     }
 }
 
+// ---------------------------------------------------------------------------
+// icon-identity-503: official system chain, async + timeout + cache
+// ---------------------------------------------------------------------------
+// The common open dialog renders official icons in PE through
+// SHGetFileInfo + SHGetImageList; our direct-read routes kept
+// landing on fallbacks. That chain is now preferred, but it is the
+// same chain that blocked the shell for minutes in run 350 when run
+// synchronously, so it only ever runs on a worker thread, under a
+// 1.5s timeout, with a 60s circuit breaker after a timeout (a hung
+// chain costs at most one leaked worker per minute, never a frozen
+// UI). Success is cached process-wide under the caller's key;
+// failure/timeout leaves the direct-read/built-in result standing.
+
+fn system_chain_breaker() -> &'static Mutex<Option<std::time::Instant>> {
+    static B: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+    B.get_or_init(|| Mutex::new(None))
+}
+
+/// One SHGetFileInfo + SHGetImageList resolution. Worker threads
+/// only: this can block inside the shell icon services in a slim
+/// PE, which is exactly what `system_chain_timed` guards against.
+/// `target` is a filesystem path or a shell parsing name
+/// (`shell:...` / `::{CLSID}`, resolved through SHParseDisplayName
+/// + SHGFI_PIDL, the namespace form the open dialog uses).
+fn system_chain_icon(target: &str, px: i32) -> isize {
+    unsafe {
+        let _ = windows_sys::Win32::System::Com::CoInitializeEx(
+            std::ptr::null(),
+            windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32,
+        );
+        let low = target.to_lowercase();
+        let mut sfi: SHFILEINFOW = std::mem::zeroed();
+        let cb = std::mem::size_of::<SHFILEINFOW>() as u32;
+        let mut pidl: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST = std::ptr::null_mut();
+        let ok = if low.starts_with("shell:") || low.starts_with("::{") {
+            let w = wide(target);
+            if SHParseDisplayName(w.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, std::ptr::null_mut()) != 0
+                || pidl.is_null()
+            {
+                return 0;
+            }
+            SHGetFileInfoW(
+                pidl as *const u16,
+                0,
+                &mut sfi,
+                cb,
+                SHGFI_PIDL | SHGFI_SYSICONINDEX,
+            ) != 0
+        } else {
+            let w = wide(target);
+            SHGetFileInfoW(w.as_ptr(), 0, &mut sfi, cb, SHGFI_SYSICONINDEX) != 0
+        };
+        if !pidl.is_null() {
+            windows_sys::Win32::System::Com::CoTaskMemFree(pidl as *const c_void);
+        }
+        if !ok || sfi.iIcon < 0 {
+            return 0;
+        }
+        // SHIL_SMALL=16, SHIL_LARGE=32, SHIL_EXTRALARGE=48, SHIL_JUMBO=256.
+        let shil: i32 = if px <= 16 {
+            SHIL_SMALL as i32
+        } else if px <= 32 {
+            SHIL_LARGE as i32
+        } else if px <= 48 {
+            SHIL_EXTRALARGE as i32
+        } else {
+            SHIL_JUMBO as i32
+        };
+        // IID_IImageList {46EB5926-582E-4017-9FDF-E8998DAA0950};
+        // windows-sys has no IImageList type, so call GetIcon
+        // (vtable slot 10) and Release (slot 2) directly.
+        let iid = windows_sys::core::GUID {
+            data1: 0x46EB_5926,
+            data2: 0x582E,
+            data3: 0x4017,
+            data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50],
+        };
+        let mut list: *mut c_void = std::ptr::null_mut();
+        if SHGetImageList(shil, &iid, &mut list) != 0 || list.is_null() {
+            return 0;
+        }
+        let vtbl = *(list as *const *const usize);
+        let get_icon: unsafe extern "system" fn(*mut c_void, i32, u32, *mut isize) -> i32 =
+            std::mem::transmute(*vtbl.add(10));
+        let release: unsafe extern "system" fn(*mut c_void) -> u32 =
+            std::mem::transmute(*vtbl.add(2));
+        let mut hicon: isize = 0;
+        // ILD_TRANSPARENT = 1 (no overlay: shortcut arrows stay off).
+        let hr = get_icon(list, sfi.iIcon, 1, &mut hicon);
+        release(list);
+        if hr != 0 || hicon == 0 {
+            return 0;
+        }
+        let sized = copy(hicon, px);
+        DestroyIcon(hicon as _);
+        // A generic document/app placeholder is "no identity": the
+        // direct/built-in fallback stands instead.
+        if sized != 0 && is_generic_icon(sized) {
+            DestroyIcon(sized as _);
+            return 0;
+        }
+        sized
+    }
+}
+
+/// `system_chain_icon` under the timeout + circuit breaker. None on
+/// timeout/failure/breaker-open; the caller keeps its fallback.
+/// Every outcome is logged (`icon system-chain ...`) so CI can
+/// assert the chain ran without blocking the UI path.
+fn system_chain_timed(target: &str, px: i32) -> Option<isize> {
+    if icon_force_fallback() {
+        return None;
+    }
+    {
+        let b = lock(system_chain_breaker());
+        if let Some(t) = *b {
+            if t.elapsed() < std::time::Duration::from_secs(60) {
+                return None;
+            }
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<isize>();
+    let owned = target.to_string();
+    std::thread::spawn(move || {
+        let ic = system_chain_icon(&owned, px);
+        let _ = tx.send(ic);
+    });
+    let t0 = std::time::Instant::now();
+    match rx.recv_timeout(std::time::Duration::from_millis(1500)) {
+        Ok(ic) if ic != 0 => {
+            icon_log(&format!(
+                "icon system-chain ok target={target} px={px} ms={} pid={}",
+                t0.elapsed().as_millis(),
+                std::process::id()
+            ));
+            Some(ic)
+        }
+        Ok(_) => {
+            icon_log(&format!(
+                "icon system-chain miss target={target} px={px} ms={} pid={}",
+                t0.elapsed().as_millis(),
+                std::process::id()
+            ));
+            None
+        }
+        Err(_) => {
+            *lock(system_chain_breaker()) = Some(std::time::Instant::now());
+            icon_log(&format!(
+                "icon system-chain timeout target={target} px={px} ms={} breaker=60s fallback=direct/builtin pid={}",
+                t0.elapsed().as_millis(),
+                std::process::id()
+            ));
+            None
+        }
+    }
+}
+
+/// Store a system-chain result under `key`, replacing any fallback
+/// already cached there (the async upgrade path). Logs the same
+/// `icon <key> source=...` line shape as `cached_with_source`.
+fn cache_system_chain(key: &str, ic: isize, detail: String) {
+    lock(cache()).insert(key.to_string(), ic);
+    lock(sources()).insert(key.to_string(), IconSource::System);
+    lock(details()).insert(key.to_string(), detail.clone());
+    icon_log(&format!(
+        "icon {key} source=system detail={detail} pid={}",
+        std::process::id()
+    ));
+}
+
+/// Shell parsing name for a `known` place, for the async
+/// system-chain upgrade. None: no official namespace identity to
+/// ask for (settings/taskmgr keep their built-in identity).
+fn known_parsing(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "home" => "shell:Home",
+        "gallery" => "shell:Gallery",
+        "desktop" => "shell:Desktop",
+        "downloads" => "shell:Downloads",
+        "documents" => "shell:Personal",
+        "pictures" => "shell:My Pictures",
+        "music" => "shell:My Music",
+        "videos" => "shell:My Video",
+        "thispc" => "shell:MyComputerFolder",
+        "recycle" | "recycle_full" => "shell:RecycleBinFolder",
+        _ => return None,
+    })
+}
+
+/// Warm one `known` place through the system chain in the
+/// background (once per cache key): the caller already returned the
+/// direct/built-in icon, and a successful official result replaces
+/// it in the cache for the next paint. Never blocks the caller.
+fn warm_known_system_chain(name: &str, px: i32) {
+    let Some(parsing) = known_parsing(name) else { return };
+    if icon_force_fallback() {
+        return;
+    }
+    let key = format!("known:{name}:{px}:{}", theme_tag());
+    static WARMED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let warmed = WARMED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if !lock(warmed).insert(key.clone()) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Some(ic) = system_chain_timed(parsing, px) {
+            cache_system_chain(
+                &key,
+                ic,
+                format!("shgetfileinfo+imagelist {parsing} (async upgrade)"),
+            );
+        }
+    });
+}
+
 /// Request `path`'s icon without blocking the caller (v0.7.8).
 ///
 /// Protocol: returns a placeholder immediately — the
@@ -1947,7 +2168,26 @@ pub fn request_file_icon(path: &str, px: i32, hwnd: isize, msg: u32) -> isize {
     let placeholder = placeholder_icon(path, px);
     let owned_path = path.to_string();
     std::thread::spawn(move || {
-        let (icon, _src) = unsafe { file_with_source(&owned_path, px) };
+        // icon-identity-503: official system chain first (worker
+        // thread, timeout + breaker in system_chain_timed), then
+        // the direct-read/registry/built-in resolution. Shortcuts
+        // skip the chain: their icon must stay arrow-free.
+        let low = owned_path.to_lowercase();
+        let icon = if low.ends_with(".lnk") || low.ends_with(".url") {
+            0
+        } else {
+            system_chain_timed(&owned_path, px).unwrap_or(0)
+        };
+        let icon = if icon != 0 {
+            cache_system_chain(
+                &file_cache_key(&owned_path, px),
+                icon,
+                format!("shgetfileinfo+imagelist path={owned_path}"),
+            );
+            icon
+        } else {
+            unsafe { file_with_source(&owned_path, px) }.0
+        };
         if icon != 0 && icon != placeholder && hwnd != 0 && msg != 0 {
             unsafe { PostMessageW(hwnd as _, msg, icon as usize, seq as isize) };
         }
@@ -2179,32 +2419,23 @@ fn system_known(name: &str, px: i32) -> (isize, IconSource, String) {
                     sys(shell_folder("My Video", px), "Videos folder"),
                 ),
             ),
-            "home" => or(
-                reg(
-                    reject_generic(clsid_icon("{59031A47-3F72-44A7-89C5-5595FE6B30EE}", None, px)),
-                    "CLSID UserFiles DefaultIcon",
-                ),
-                or(
-                    sys(
-                        first(dll(&shell32, -51380, px), dll(&imageres, -123, px)),
-                        "direct shell32 -51380 / imageres -123",
-                    ),
-                    sys(
-                        first(shell_folder("Profile", px), dll(&imageres, -3, px)),
-                        "Profile folder / imageres -3",
-                    ),
-                ),
+            // Home identity is the house (shell32.mun group 51380,
+            // reached through direct_resource's SystemResources
+            // candidate), never the UserFiles folder artwork the
+            // CLSID registration / imageres -123 resolve to (503
+            // field: nav Home was a plain yellow folder). No house
+            // resource -> built-in Fluent home mask, still a house.
+            "home" => sys(
+                dll(&shell32, -51380, px),
+                "direct shell32 -51380 (home house)",
             ),
-            // Gallery (Win11 nav entry, v0.7.14): the Libraries
-            // CLSID registration first; the direct imageres table
-            // is the fallback when no registration resolves.
-            "gallery" => or(
-                reg(
-                    reject_generic(clsid_icon("{031E4825-7B94-4DC3-B131-E946B44C8DD5}", None, px)),
-                    "CLSID Libraries DefaultIcon",
-                ),
-                sys(dll(&imageres, -1002, px), "direct imageres -1002"),
-            ),
+            // Gallery (Win11 nav entry): neither the Libraries
+            // CLSID registration nor imageres -1002 (the Documents
+            // library folder) is the Gallery photo identity (503
+            // field: nav Gallery was a library folder). No direct
+            // system resource is known for it, so the built-in
+            // Fluent photo mask carries the identity.
+            "gallery" => (0, IconSource::None, String::new()),
             "folder" => or(
                 reg(reject_generic(classes_icon("Folder", px)), r"HKCR\Folder\DefaultIcon"),
                 or(
@@ -2377,6 +2608,10 @@ fn builtin_known(name: &str, px: i32) -> (isize, IconSource, String) {
 /// all of them. MICPE_ICON_FORCE_FALLBACK=1 skips straight to the built-in route for
 /// CI evidence. The cache key carries the theme (built-in greys are theme-aware).
 pub unsafe fn known_with_source(name: &str, px: i32) -> (isize, IconSource) {
+    // icon-identity-503: return the direct/built-in icon now, warm
+    // the official system-chain icon in the background; a success
+    // replaces the cache entry for the next paint.
+    warm_known_system_chain(name, px);
     cached_with_source(format!("known:{name}:{px}:{}", theme_tag()), || {
         if icon_force_fallback() {
             let (ic, src, d) = builtin_known(name, px);

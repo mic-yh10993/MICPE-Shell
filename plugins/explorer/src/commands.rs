@@ -812,7 +812,7 @@ pub fn rebuild_nav(s: &mut State) {
     add(s, "图库", chrome::G_GALLERY, crate::pidl_from_parsing("shell:Libraries"), false, false);
     add(s, "回收站", chrome::G_RECYCLE, crate::pidl_from_parsing("::{645FF040-5081-101B-9F08-00AA002F954E}"), false, false);
     s.nav.push(NavItem { name: String::new(), icon: 0, pidl: None, expandable: false, expanded: false, is_drive: false, enabled: false, header: false, separator: true, pinned: false });
-    s.nav.push(NavItem { name: "快速访问".to_string(), icon: chrome::G_HOME, pidl: None, expandable: true, expanded: s.qa_expanded, is_drive: false, enabled: true, header: true, separator: false, pinned: false });
+    s.nav.push(NavItem { name: "快速访问".to_string(), icon: chrome::G_PIN, pidl: None, expandable: true, expanded: s.qa_expanded, is_drive: false, enabled: true, header: true, separator: false, pinned: false });
     if s.qa_expanded {
         let pinned: [(&str, i32, Option<Pidl>); 6] = [
             ("桌面", chrome::G_DESKTOP, known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop, CSIDL_DESKTOPDIRECTORY as i32)),

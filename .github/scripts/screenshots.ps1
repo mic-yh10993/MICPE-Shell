@@ -1905,7 +1905,19 @@ public static class IconLoc {
   # + 4 + 3*38 (home group) + 9 (sep) + 36 (quick-access header)
   # + 6*38 (pinned) + 9 (sep) = 532, icon x 20..40 y 541..561.
   $navBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer.png'))
-  Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
+  # icon-identity-503: the async system chain may have upgraded
+  # This PC to the official SHGetFileInfo+SHGetImageList artwork
+  # (32px image-list icon scaled to 20), which is not pixel-equal
+  # to the direct imageres -109 rendering. Either identity counts;
+  # a generic/blank icon counts as neither.
+  $thispcChain = (Test-Path $openLog) -and ((Get-Content $openLog -Raw) -match 'icon known:thispc:\d+:(light|dark) source=system detail=shgetfileinfo')
+  if ($thispcChain) {
+    $tpPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 541 40 561
+    Log "503 nav This PC via system chain, crop non-bg pixels=$tpPx"
+    Assert ($tpPx -gt 50) '503: nav This PC official system-chain icon renders (non-blank)'
+  } else {
+    Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
+  }
   Save-Crop $navBmp @(20, 541, 40, 561) 'explorer-nav-thispc-crop.png'
   $navBmp.Dispose()
   # v0.7.13: registry-first keeps the -109 identity (seeded value).
@@ -2576,9 +2588,20 @@ public static class U32C {
   # resolve to an identity icon (registry/system, or the seeded
   # built-in ICO), never the fluent-mask outline fallback the
   # user reported as auto-fallback; and no Network nav row.
-  foreach ($navName in @('gallery','documents','pictures','music')) {
+  foreach ($navName in @('documents','pictures','music')) {
     Assert ($logNow -match "icon known:${navName}:\d+:(light|dark) source=(registry|system|builtin) detail=(?!fluent-mask)") "v0714: nav $navName icon identity route (log)"
   }
+  # icon-identity-503: Gallery identity is the built-in Fluent
+  # photo mask (Libraries CLSID / imageres -1002 are folder artwork,
+  # the 503 field defect); Home is the shell32.mun 51380 house or
+  # the built-in Fluent home mask, never the UserFiles folder.
+  Assert ($logNow -match 'icon known:gallery:\d+:(light|dark) source=builtin detail=fluent-mask') '503: nav gallery icon is built-in photo identity (log)'
+  Assert ($logNow -match 'icon known:home:\d+:(light|dark) source=(system detail=direct shell32 -51380|builtin detail=fluent-mask)') '503: nav home icon is house identity (log)'
+  # icon-identity-503: official system chain (SHGetFileInfo +
+  # SHGetImageList) runs async with timeout; the explorer window
+  # above already rendered from placeholders, so a logged outcome
+  # here is the non-blocking evidence.
+  Assert (WaitLogMatch 'icon system-chain (ok|miss|timeout) target=' 10) '503: system chain ran async (ok/miss/timeout logged)'
   Assert ($logNow -match 'nav rows=[^\r\n]*图库') 'v0714: nav rows include Gallery (log)'
   Assert ($logNow -notmatch 'nav rows=[^\r\n]*网络') 'v0714: no Network nav row (log)'
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
@@ -4090,7 +4113,11 @@ public static class U32D {
   # by key+pid so the assertion is exactly the PE failure shape
   # (one icon resolved 38 times inside a single process).
   $logNow = Get-Content $openLog -Raw
-  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=.* pid=(\d+)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)" }
+  # icon-identity-503: a key may log one extra async system-chain
+  # upgrade line (detail=shgetfileinfo+imagelist ...); that is the
+  # cache replacement, not a re-resolution. Exclude upgrade lines
+  # from the once-per-process count.
+  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=(?!shgetfileinfo).* pid=(\d+)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)" }
   $dupKeys = @($iconKeys | Group-Object | Where-Object { $_.Count -gt 1 })
   Log "v078 icon log keys=$($iconKeys.Count) dup=$($dupKeys.Count)"
   foreach ($d in $dupKeys) { Log "v078 dup icon key $($d.Name) x$($d.Count)" }
