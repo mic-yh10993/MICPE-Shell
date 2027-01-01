@@ -168,9 +168,9 @@ impl IShellBrowser_Impl for Browser_Impl {
 // identically:
 //   wildcard (* ?)        400
 //   name prefix           300
-//   name substring        200
+//   name substring        200 - hit position (cap 19)
 //   pinyin-initial prefix 180   (query is ASCII letters/digits)
-//   pinyin-initial substr 150
+//   pinyin-initial substr 150 - hit position (cap 19)
 //   fuzzy subsequence     100 - gaps (floor 10)
 // Case-insensitive. Lane 1 filters the current folder through
 // IncludeObject with this matcher. Lane 2 is a parallel recursive
@@ -474,15 +474,18 @@ pub fn match_score(name: &str, query_low: &str) -> i32 {
     let mut best = 0;
     if name_low.starts_with(query_low) {
         best = 300;
-    } else if name_low.contains(query_low) {
-        best = 200;
+    } else if let Some(pos) = name_low.find(query_low) {
+        // Hit-position ranking (PocketNT design reference,
+        // GPL-3.0): earlier substring hits rank first.
+        let pos_chars = name_low[..pos].chars().count();
+        best = 200 - pos_chars.min(19) as i32;
     }
     if query_low.chars().all(|c| c.is_ascii_alphanumeric()) {
         let initials = initials_of(name);
         if initials.starts_with(query_low) {
             best = best.max(180);
-        } else if initials.contains(query_low) {
-            best = best.max(150);
+        } else if let Some(pos) = initials.find(query_low) {
+            best = best.max(150 - pos.min(19) as i32);
         }
     }
     if best == 0 {
@@ -595,7 +598,7 @@ pub fn search_files_parallel(
         }
     });
     let mut hits = results.into_inner().unwrap();
-    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.chars().count().cmp(&b.name.chars().count())).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     hits
 }
 
