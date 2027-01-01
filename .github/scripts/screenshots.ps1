@@ -2299,6 +2299,10 @@ public static class U32C {
     Start-Sleep -Seconds 1
   }
   [U32]::SetForegroundWindow($rw) | Out-Null
+  # same-window navigation (nav503): the double-click navigated
+  # $rw itself into gate-renamed, so go back before looking for
+  # ctx-renamed in the parent folder
+  if ($rw2 -eq $rw) { Keys '%{LEFT}'; Start-Sleep -Seconds 1 }
   Keys '{F5}'
   Start-Sleep -Milliseconds 600
   # context properties (own surface)
@@ -2405,6 +2409,7 @@ public static class U32C {
     Start-Sleep -Seconds 1
   }
   [U32]::SetForegroundWindow($rw) | Out-Null
+  if ($rw3 -eq $rw) { Keys '%{LEFT}'; Start-Sleep -Seconds 1 }
   Keys '{F5}'
   Start-Sleep -Milliseconds 600
   # properties: Alt+Enter opens the system property sheet
