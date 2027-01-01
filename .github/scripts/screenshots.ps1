@@ -2159,6 +2159,22 @@ public static class U32C {
     [U32]::PostMessage($lv, 0x007B, $lv, $lp2) | Out-Null
     return (WaitWindow 'Win11 context menu' 8 { [U32]::FindByClass('MicpeContextMenu') })
   }
+  function ClickLvItem($name) {
+    # Navigation refresh can move items under a stale centre;
+    # re-find and re-click until the item is hit.
+    for ($t = 0; $t -lt 10; $t++) {
+      $i2 = [U32B]::LvFind($rwLv, $name)
+      if ($i2 -ge 0) {
+        $c2 = [U32B]::LvItemCenter($rwLv, $i2)
+        [U32]::SetForegroundWindow($rw) | Out-Null
+        [U32]::ClickAt($c2[0], $c2[1])
+        Start-Sleep -Milliseconds 600
+        return $i2
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    return -1
+  }
   $idx = [U32B]::LvFind($rwLv, 'hello')
   $c = [U32B]::LvItemCenter($rwLv, $idx)
   $cm = RightClickLv $rwLv $c[0] $c[1]
@@ -2256,11 +2272,8 @@ public static class U32C {
   Keys "$testDir{ENTER}"
   WaitTitle $rw 'micpe-test' 'back to test folder after move/undo'
   # properties: Alt+Enter opens the system property sheet
-  $idx = -1
-  for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'hello'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
-  $c = [U32B]::LvItemCenter($rwLv, $idx)
-  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
-  [U32]::SetForegroundWindow($rw) | Out-Null
+  $idx = ClickLvItem 'hello'
+  Assert ($idx -ge 0) 'properties target visible in view'
   Keys '%{ENTER}'
   $propDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
@@ -2281,15 +2294,17 @@ public static class U32C {
   Set-Content (Join-Path $testDir 'conflict.txt') 'source-version'
   Set-Content (Join-Path $testDir 'gate-renamed\conflict.txt') 'dest-version'
   Start-Sleep -Seconds 1
-  $idx = -1
-  for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'conflict'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
-  $c = [U32B]::LvItemCenter($rwLv, $idx)
-  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  $idx = ClickLvItem 'conflict'
+  Assert ($idx -ge 0) 'conflict source visible in view'
   Keys '^c'
   [U32]::SetForegroundWindow($rw) | Out-Null
   Keys '%d'
   Keys "$testDir\gate-renamed{ENTER}"
   WaitTitle $rw 'gate-renamed' 'into folder for conflict paste'
+  $lvR2 = New-Object U32B+RECT
+  [U32B]::GetWindowRect($rwLv, [ref]$lvR2) | Out-Null
+  [U32]::ClickAt($lvR2.Left + 220, $lvR2.Top + 320)
+  Start-Sleep -Milliseconds 500
   Keys '^v'
   $confDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
@@ -2312,10 +2327,8 @@ public static class U32C {
   Keys '%d'
   Keys "$testDir{ENTER}"
   WaitTitle $rw 'micpe-test' 'back to test folder for progress copy'
-  $idx = -1
-  for ($t = 0; $t -lt 10 -and $idx -lt 0; $t++) { $idx = [U32B]::LvFind($rwLv, 'big'); if ($idx -lt 0) { Start-Sleep -Milliseconds 500 } }
-  $c = [U32B]::LvItemCenter($rwLv, $idx)
-  [U32]::ClickAt($c[0], $c[1]); Start-Sleep -Milliseconds 400
+  $idx = ClickLvItem 'big'
+  Assert ($idx -ge 0) 'progress source visible in view'
   Keys '^c'
   Keys '^v'
   $sawProgress = $false
