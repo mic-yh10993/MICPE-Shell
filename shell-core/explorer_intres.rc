@@ -225,13 +225,13 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName", "FreeMan"
+            VALUE "CompanyName", "MICPE-Shell"
             VALUE "FileDescription", "MICPE-Shell"
-            VALUE "FileVersion", "1,0,8,15"
+            VALUE "FileVersion", "1.0.0.0"
             VALUE "InternalName", "MICPE-Shell"
-            VALUE "LegalCopyright", "(c) FreeMan. All rights reserved."
+            VALUE "LegalCopyright", "(c) MICPE-Shell. All rights reserved."
             VALUE "OriginalFilename", "MICPE-Shell.exe"
-            VALUE "ProductName", "WINXSHELL.EXE"
+            VALUE "ProductName", "MICPE-Shell"
             VALUE "ProductVersion", "1.0.0.0"
         END
     END

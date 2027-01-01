@@ -92,6 +92,44 @@ jobs:
             throw "upstream project name in a file name"
           }
           Write-Host "brand gate: file names clean"
+          # Version-resource branding (503 field report): the Properties
+          # page showed ProductName WINXSHELL.EXE / CompanyName FreeMan.
+          # The literal gate above is -CaseSensitive and never scanned
+          # .manifest files, so uppercase version strings and the
+          # manifest identity slipped through. Scan .rc VALUE strings
+          # and every .manifest case-insensitively (Select-String
+          # default), pin the core VERSIONINFO fields, and assert the
+          # built exe's VersionInfo -- the exact surface the
+          # Properties page renders.
+          $hits3 = Get-ChildItem -Recurse -Include *.rc |
+            Where-Object { $_.FullName -notmatch '\\target\\' } |
+            Select-String -Pattern 'VALUE\s+"[^"]+",\s*"[^"]*(winxshell|pexplorer|freeman|winrust)'
+          if ($hits3) {
+            $hits3 | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "upstream branding in .rc version-resource VALUE (must say MICPE-Shell)"
+          }
+          $hits4 = Get-ChildItem -Recurse -Include *.manifest |
+            Where-Object { $_.FullName -notmatch '\\target\\' } |
+            Select-String -Pattern 'winxshell|pexplorer|freeman|winrust'
+          if ($hits4) {
+            $hits4 | ForEach-Object { Write-Host "$($_.Path):$($_.LineNumber): $($_.Line.Trim())" }
+            throw "upstream branding in .manifest identity/description (must say MICPE-Shell)"
+          }
+          $rc = Get-Content shell-core/explorer_intres.rc -Raw
+          foreach ($pair in @(@('CompanyName','MICPE-Shell'), @('FileDescription','MICPE-Shell'), @('InternalName','MICPE-Shell'), @('OriginalFilename','MICPE-Shell.exe'), @('ProductName','MICPE-Shell'))) {
+            if ($rc -notmatch ('VALUE\s+"' + $pair[0] + '",\s*"' + [regex]::Escape($pair[1]) + '"')) {
+              throw "core VERSIONINFO $($pair[0]) is not $($pair[1])"
+            }
+          }
+          if ($rc -notmatch 'VALUE\s+"LegalCopyright",\s*"[^"]*MICPE-Shell') {
+            throw "core VERSIONINFO LegalCopyright does not say MICPE-Shell"
+          }
+          $vi = (Get-Item staging/MICPE-Shell.exe).VersionInfo
+          Write-Host "version info: ProductName=$($vi.ProductName) CompanyName=$($vi.CompanyName) FileDescription=$($vi.FileDescription) LegalCopyright=$($vi.LegalCopyright) OriginalFilename=$($vi.OriginalFilename)"
+          if ($vi.ProductName -ne 'MICPE-Shell' -or $vi.CompanyName -ne 'MICPE-Shell' -or $vi.FileDescription -ne 'MICPE-Shell' -or $vi.OriginalFilename -ne 'MICPE-Shell.exe' -or $vi.LegalCopyright -notmatch 'MICPE-Shell' -or $vi.LegalCopyright -match 'FreeMan') {
+            throw "built exe VersionInfo branding is not MICPE-Shell"
+          }
+          Write-Host "brand gate: version resource + manifest + built exe VersionInfo clean"
           # v0.5.1: wallpaper must be the new 1920x1080 artwork, not the
           # old 44,482-byte blue-gradient placeholder.
           $wp = Get-Item packaging/wallpaper.jpg

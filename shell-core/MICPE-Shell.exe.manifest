@@ -3,10 +3,10 @@
 <assemblyIdentity
     version="1.0.0.0"
     processorArchitecture="*"
-    name="WinXShell"
+    name="MICPE-Shell"
     type="win32"
 />
-<description>WinXShell</description>
+<description>MICPE-Shell</description>
 <dependency>
     <dependentAssembly>
         <assemblyIdentity
