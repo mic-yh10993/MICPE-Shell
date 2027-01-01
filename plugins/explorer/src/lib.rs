@@ -1406,12 +1406,14 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
         if msg == WM_NOTIFY && lp != 0 {
             let code = *(lp as *const i32).add(4); // NMHDR.code
             let from_lv = *(lp as *const HWND) == (*(refdata as *const State)).h_listview;
-            if code == -75 && from_lv {
-                // LVN_BEGINLABELEDITW
+            if (code == -175 || code == -105) && from_lv {
+                // LVN_BEGINLABELEDITW (-175; -75 is only the offset
+                // from LVN_FIRST=-100, using it left label_edit_active
+                // never set and Enter opened the item mid-rename)
                 (*(refdata as *mut State)).label_edit_active = true;
                 log("fileops label-edit begin");
             }
-            if code == -76 && from_lv {
+            if (code == -176 || code == -106) && from_lv {
                 (*(refdata as *mut State)).label_edit_active = false;
                 log("fileops label-edit end");
                 // LVN_ENDLABELEDITW: record the rename for our
