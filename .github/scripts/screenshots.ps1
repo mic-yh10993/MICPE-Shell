@@ -4113,7 +4113,11 @@ public static class U32D {
   # by key+pid so the assertion is exactly the PE failure shape
   # (one icon resolved 38 times inside a single process).
   $logNow = Get-Content $openLog -Raw
-  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=.* pid=(\d+)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)" }
+  # icon-identity-503: a key may log one extra async system-chain
+  # upgrade line (detail=shgetfileinfo+imagelist ...); that is the
+  # cache replacement, not a re-resolution. Exclude upgrade lines
+  # from the once-per-process count.
+  $iconKeys = [regex]::Matches($logNow, '(?m)^icon ((known|file|app|dll):\S+) source=\S+ detail=(?!shgetfileinfo).* pid=(\d+)') | ForEach-Object { "$($_.Groups[1].Value)|$($_.Groups[3].Value)" }
   $dupKeys = @($iconKeys | Group-Object | Where-Object { $_.Count -gt 1 })
   Log "v078 icon log keys=$($iconKeys.Count) dup=$($dupKeys.Count)"
   foreach ($d in $dupKeys) { Log "v078 dup icon key $($d.Name) x$($d.Count)" }
