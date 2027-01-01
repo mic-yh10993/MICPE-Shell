@@ -2338,6 +2338,9 @@ public static class U32C {
     [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   }
   Start-Sleep -Seconds 1
+  # focus the list view first: frame keys are ignored while the
+  # address/search edit holds focus after Alt+D navigation
+  $null = ClickLvItem 'conflict'
   [U32]::SetForegroundWindow($rw) | Out-Null
   Keys '%{UP}'
   Start-Sleep -Seconds 1
