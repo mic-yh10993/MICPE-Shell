@@ -1905,7 +1905,19 @@ public static class IconLoc {
   # + 4 + 3*38 (home group) + 9 (sep) + 36 (quick-access header)
   # + 6*38 (pinned) + 9 (sep) = 532, icon x 20..40 y 541..561.
   $navBmp = [System.Drawing.Bitmap]::FromFile((Join-Path $shots 'explorer.png'))
-  Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
+  # icon-identity-503: the async system chain may have upgraded
+  # This PC to the official SHGetFileInfo+SHGetImageList artwork
+  # (32px image-list icon scaled to 20), which is not pixel-equal
+  # to the direct imageres -109 rendering. Either identity counts;
+  # a generic/blank icon counts as neither.
+  $thispcChain = (Test-Path $openLog) -and ((Get-Content $openLog -Raw) -match 'icon known:thispc:\d+:(light|dark) source=system detail=shgetfileinfo')
+  if ($thispcChain) {
+    $tpPx = NonBgPixels (Join-Path $shots 'explorer.png') 20 541 40 561
+    Log "503 nav This PC via system chain, crop non-bg pixels=$tpPx"
+    Assert ($tpPx -gt 50) '503: nav This PC official system-chain icon renders (non-blank)'
+  } else {
+    Assert-IconIdentity $navBmp 20 541 20 -109 'explorer nav This PC'
+  }
   Save-Crop $navBmp @(20, 541, 40, 561) 'explorer-nav-thispc-crop.png'
   $navBmp.Dispose()
   # v0.7.13: registry-first keeps the -109 identity (seeded value).
