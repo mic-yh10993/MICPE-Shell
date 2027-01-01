@@ -27,9 +27,9 @@ use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT};
+use windows_sys::Win32::Graphics::Gdi::{GetStockObject, UpdateWindow, COLOR_WINDOW, DEFAULT_GUI_FONT};
 use windows_sys::Win32::System::DataExchange::*;
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalFree, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::Win32::UI::Shell::*;
@@ -539,15 +539,16 @@ pub fn do_paste(s: &mut State) {
 // ---------------------------------------------------------------------------
 fn current_sid_string() -> String {
     unsafe {
+        use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
         use windows_sys::Win32::Security::*;
         let mut tok: HANDLE = null_mut();
         if windows_sys::Win32::System::Threading::OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
             return "S-1-5-18".to_string();
         }
         let mut need = 0u32;
-        GetTokenInformation(tok, TokenUser, None, 0, &mut need);
+        GetTokenInformation(tok, TokenUser, null_mut(), 0, &mut need);
         let mut buf = vec![0u8; need.max(64) as usize];
-        let ok = GetTokenInformation(tok, TokenUser, Some(buf.as_mut_ptr() as *mut c_void), buf.len() as u32, &mut need);
+        let ok = GetTokenInformation(tok, TokenUser, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut need);
         CloseHandle(tok);
         if ok == 0 {
             return "S-1-5-18".to_string();

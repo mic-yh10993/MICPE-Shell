@@ -290,8 +290,9 @@ pub fn do_rename(s: &mut State) {
     };
     unsafe {
         let r = fv.DoRename();
+        let failed = r.is_err();
         log(&format!("fileops rename DoRename hr={:?} sel={}", r.map(|_| 0).unwrap_or_else(|e| e.code().0), selection_count(s)));
-        if r.is_err() {
+        if failed {
             let item = crate::selected_item_index(s);
             if item >= 0 {
                 let r2 = fv.SelectItem(item, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_EDIT.0) as u32);
