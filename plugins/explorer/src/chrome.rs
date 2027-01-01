@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, 
 use windows_sys::Win32::UI::Shell::SetWindowSubclass;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{browser, commands, wide, CmdBtn, State};
+use crate::{browser, commands, ctrl_held, log, wide, CmdBtn, State};
 
 // layout (logical px at 96 dpi)
 pub const CAPTION_H: i32 = 44;
@@ -441,7 +441,12 @@ pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
             ZONE_CRUMB => {
                 if sub >= 0 && (sub as usize) < s.crumbs.len() {
                     if let Some(p) = s.crumbs[sub as usize].pidl.clone_pidl() {
-                        browser::navigate(s, p, true);
+                        if ctrl_held() {
+                            log(&format!("ctrl+click crumb idx={sub} (new-window request)"));
+                            browser::open_new_window(&p);
+                        } else {
+                            browser::navigate(s, p, true);
+                        }
                     }
                 }
             }
@@ -456,7 +461,12 @@ pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
                     let it = &s.nav[sub as usize];
                     if it.enabled {
                         if let Some(p) = it.pidl.as_ref().and_then(|p| p.clone_pidl()) {
-                            browser::navigate(s, p, true);
+                            if ctrl_held() {
+                                log(&format!("ctrl+click nav idx={sub} (new-window request)"));
+                                browser::open_new_window(&p);
+                            } else {
+                                browser::navigate(s, p, true);
+                            }
                         }
                     }
                 }
