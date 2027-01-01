@@ -3112,7 +3112,7 @@ public static class U32D {
   $sm = WaitWindow 'win11 start menu (sections)' 8 { [U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) }
   Assert ($sm -ne [IntPtr]::Zero) 'start menu opens for section gates'
   [U32]::GetWindowRect($sm, [ref]$smRect) | Out-Null
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Seconds 2
   CaptureScreen 'startmenu-sections.png'
   Assert (WaitLogMatch 'shown entries=\d+ sections=1 pinned=[1-9]' 6) 'section model active (shown log)'
   # v0.7.4: Settings and Explorer entries in the start menu carry
