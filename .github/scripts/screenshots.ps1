@@ -2418,7 +2418,22 @@ public static class U32C {
   Start-Sleep -Seconds 1
   $idx = ClickLvItem 'conflict'
   Assert ($idx -ge 0) 'conflict source visible in view'
-  Keys '^c'
+  # verify the copy actually landed on the clipboard (focus can
+  # still be returning from the properties dialog); retry the
+  # click+Ctrl+C until it does
+  $clipOk = $false
+  for ($try = 0; $try -lt 4 -and -not $clipOk; $try++) {
+    [U32]::SetForegroundWindow($rw) | Out-Null
+    Keys '^c'
+    Start-Sleep -Milliseconds 600
+    try {
+      $drop = Get-Clipboard -Format FileDropList -ErrorAction Stop
+      $clipOk = @($drop) -match 'conflict\.txt'
+    } catch { $clipOk = $false }
+    Log "fileops conflict clipboard try=$try ok=$clipOk"
+    if (-not $clipOk) { $idx = ClickLvItem 'conflict' }
+  }
+  Assert $clipOk 'Ctrl+C puts conflict source on clipboard'
   # Alt+D address navigation can miss when focus is returning
   # from the properties dialog; retry until the title flips
   for ($try = 0; $try -lt 3 -and -not ([U32]::TitleOf($rw)).Contains('gate-renamed'); $try++) {
