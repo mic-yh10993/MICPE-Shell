@@ -10,7 +10,7 @@ use windows::{
             AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, Endpoints::IAudioEndpointVolume, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
             IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
         },
-        System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, STGM_READ},
+        System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, STGM_READ},
     },
     core::{GUID, HRESULT, Interface, PCWSTR},
 };
@@ -18,6 +18,13 @@ use windows::{
 pub fn init() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+}
+
+/// COM for the async-refresh worker thread (no message pump there).
+pub fn init_worker() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
 }
 
@@ -70,11 +77,6 @@ pub fn devices(mic: bool) -> Vec<Dev> {
     (0..unsafe { col.GetCount() }.unwrap_or(0)).filter_map(|i| unsafe { col.Item(i).ok() }).filter_map(|d| dev_id(&d).map(|id| Dev { default: Some(&id) == cur.as_ref(), name: dev_name(&d), id })).collect()
 }
 
-/// The default device's name ("—" without one).
-pub fn default_name(mic: bool) -> String {
-    default_device(mic).map_or("—".into(), |d| dev_name(&d))
-}
-
 // The system's own switch of the default device. It has no documented API: this is the COM class Windows' sound panel and every
 // third-party switcher use (PolicyConfigClient); only the one method SetDefaultEndpoint is called, the rest are placeholders
 // that keep the vtable in place.
@@ -98,6 +100,7 @@ const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63
 
 /// Makes `id` (from `devices`) the default for every role (apps, media, calls).
 pub fn set_default(id: &str) -> bool {
+    invalidate_snapshot();
     unsafe {
         let Ok(pc) = CoCreateInstance::<_, IPolicyConfig>(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) else { return false };
         let w: Vec<u16> = id.encode_utf16().chain([0]).collect();
@@ -140,19 +143,7 @@ fn proc_name(pid: u32) -> Option<String> {
 
 /// The apps with an audio session on the default playback device: (pid, name), one entry per process, by name.
 pub fn apps() -> Vec<(u32, String)> {
-    let mut out: Vec<(u32, String)> = vec![];
-    for s in sessions() {
-        let pid = unsafe { s.GetProcessId() }.unwrap_or(0);
-        let system = unsafe { s.IsSystemSoundsSession() }.0 == 0; // S_OK: it is the system sounds session
-        let pid = if system { 0 } else { pid };
-        if out.iter().any(|o| o.0 == pid) {
-            continue;
-        }
-        let name = if pid == 0 { t!("Системные звуки", "System sounds", ja: "システム サウンド", pt: "Sons do sistema", zh: "系统声音").to_string() } else { proc_name(pid).unwrap_or_else(|| format!("PID {pid}")) };
-        out.push((pid, name));
-    }
-    out.sort_by_key(|a| a.1.to_lowercase());
-    out
+    snapshot().apps.into_iter().map(|a| (a.pid, a.name)).collect()
 }
 
 fn app_volumes(pid: u32) -> Vec<ISimpleAudioVolume> {
@@ -168,13 +159,93 @@ fn app_volumes(pid: u32) -> Vec<ISimpleAudioVolume> {
 
 // ---- volume and mute ----
 
+/// One Core Audio read for every sound row, cached for a second.
+/// Paint used to re-activate the endpoint per slider/mute row and
+/// re-enumerate every session per app row (slider + the v0.7.19
+/// per-app mute row = two full enumerations per app per frame);
+/// hover repaints multiplied that, and in a PE image with the
+/// audio service absent each activation can stall. Setters write
+/// through to the cache so a dragged knob does not snap back.
+#[derive(Clone)]
+struct AppSnap {
+    pid: u32,
+    name: String,
+    volume: Option<f32>,
+    muted: Option<bool>,
+}
+
+#[derive(Clone)]
+struct Snap {
+    at: std::time::Instant,
+    out_name: String,
+    in_name: String,
+    out_volume: Option<f32>,
+    mic_volume: Option<f32>,
+    out_muted: Option<bool>,
+    mic_muted: Option<bool>,
+    apps: Vec<AppSnap>,
+}
+
+thread_local! { static SNAP: std::cell::RefCell<Option<Snap>> = const { std::cell::RefCell::new(None) }; }
+
+fn invalidate_snapshot() {
+    SNAP.with_borrow_mut(|s| *s = None);
+}
+
+fn build_snapshot() -> Snap {
+    let ep = |mic: bool| endpoint(mic);
+    let mut apps: Vec<AppSnap> = vec![];
+    for s in sessions() {
+        let pid = unsafe { s.GetProcessId() }.unwrap_or(0);
+        let system = unsafe { s.IsSystemSoundsSession() }.0 == 0; // S_OK: it is the system sounds session
+        let pid = if system { 0 } else { pid };
+        if apps.iter().any(|a| a.pid == pid) {
+            continue;
+        }
+        let name = if pid == 0 { t!("Системные звуки", "System sounds", ja: "システム サウンド", pt: "Sons do sistema", zh: "系统声音").to_string() } else { proc_name(pid).unwrap_or_else(|| format!("PID {pid}")) };
+        let vol = s.cast::<ISimpleAudioVolume>().ok();
+        apps.push(AppSnap {
+            pid,
+            name,
+            volume: vol.as_ref().and_then(|v| unsafe { v.GetMasterVolume() }.ok()),
+            muted: vol.as_ref().and_then(|v| unsafe { v.GetMute() }.ok()).map(|m| m.as_bool()),
+        });
+    }
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    Snap {
+        at: std::time::Instant::now(),
+        out_name: default_device(false).map_or("—".into(), |d| dev_name(&d)),
+        in_name: default_device(true).map_or("—".into(), |d| dev_name(&d)),
+        out_volume: ep(false).and_then(|e| unsafe { e.GetMasterVolumeLevelScalar() }.ok()),
+        mic_volume: ep(true).and_then(|e| unsafe { e.GetMasterVolumeLevelScalar() }.ok()),
+        out_muted: ep(false).and_then(|e| unsafe { e.GetMute() }.ok()).map(|m| m.as_bool()),
+        mic_muted: ep(true).and_then(|e| unsafe { e.GetMute() }.ok()).map(|m| m.as_bool()),
+        apps,
+    }
+}
+
+fn snapshot() -> Snap {
+    if let Some(s) = SNAP.with_borrow(|s| s.clone().filter(|s| s.at.elapsed() < std::time::Duration::from_secs(1))) {
+        return s;
+    }
+    let s = build_snapshot();
+    SNAP.with_borrow_mut(|c| *c = Some(s.clone()));
+    s
+}
+
+/// The default device's name ("—" without one), from the snapshot.
+pub fn default_name(mic: bool) -> String {
+    let s = snapshot();
+    if mic { s.in_name } else { s.out_name }
+}
+
 /// 0.0..=1.0; None when there is no such device (or app).
 pub fn volume(src: Src) -> Option<f32> {
-    unsafe {
-        match src {
-            Src::Out | Src::Mic => endpoint(src == Src::Mic)?.GetMasterVolumeLevelScalar().ok(),
-            Src::App(pid) => app_volumes(pid).first()?.GetMasterVolume().ok(),
-        }
+    let s = snapshot();
+    match src {
+        Src::Out => s.out_volume,
+        Src::Mic => s.mic_volume,
+        Src::App(pid) => s.apps.iter().find(|a| a.pid == pid).and_then(|a| a.volume),
     }
 }
 
@@ -190,27 +261,53 @@ pub fn set_volume(src: Src, v: f32) {
             Src::App(pid) => app_volumes(pid).iter().for_each(|a| drop(a.SetMasterVolume(v, null()))),
         }
     }
+    SNAP.with_borrow_mut(|c| {
+        if let Some(s) = c.as_mut() {
+            match src {
+                Src::Out => s.out_volume = Some(v),
+                Src::Mic => s.mic_volume = Some(v),
+                Src::App(pid) => {
+                    if let Some(a) = s.apps.iter_mut().find(|a| a.pid == pid) {
+                        a.volume = Some(v);
+                    }
+                }
+            }
+        }
+    });
 }
 
 pub fn muted(mic: bool) -> Option<bool> {
-    unsafe { Some(endpoint(mic)?.GetMute().ok()?.as_bool()) }
+    let s = snapshot();
+    if mic { s.mic_muted } else { s.out_muted }
 }
 
 pub fn set_mute(mic: bool, m: bool) {
     if let Some(e) = endpoint(mic) {
         let _ = unsafe { e.SetMute(m, null()) };
     }
+    SNAP.with_borrow_mut(|c| {
+        if let Some(s) = c.as_mut() {
+            if mic { s.mic_muted = Some(m) } else { s.out_muted = Some(m) }
+        }
+    });
 }
 
 /// Per-app mute (design ref: WinRust settings audio, MIT/Apache):
 /// ISimpleAudioVolume mute across every session of the process.
 /// None when the app has no live session.
 pub fn app_muted(pid: u32) -> Option<bool> {
-    unsafe { Some(app_volumes(pid).first()?.GetMute().ok()?.as_bool()) }
+    snapshot().apps.iter().find(|a| a.pid == pid).and_then(|a| a.muted)
 }
 
 pub fn set_app_mute(pid: u32, m: bool) {
     for a in app_volumes(pid) {
         let _ = unsafe { a.SetMute(m, null()) };
     }
+    SNAP.with_borrow_mut(|c| {
+        if let Some(s) = c.as_mut() {
+            if let Some(a) = s.apps.iter_mut().find(|a| a.pid == pid) {
+                a.muted = Some(m);
+            }
+        }
+    });
 }
