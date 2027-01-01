@@ -285,6 +285,11 @@ pub const WM_FE_SHELLNOTIFY: u32 = WM_APP + 42;
 pub const WM_FE_ICON_READY: u32 = WM_APP + 43;
 /// Async navigation-drive enumeration finished (wParam = generation).
 pub const WM_FE_NAVDRIVES: u32 = WM_APP + 44;
+/// Deferred view-mode apply: posted by set_view_mode_choice so the
+/// menu closes and a frame presents before DefView re-layouts /
+/// re-extracts icons (field: view switch stalls the UI). Rapid
+/// switches coalesce via State::view_apply_pending.
+pub const WM_FE_APPLY_VIEW: u32 = WM_APP + 45;
 const IDC_ADDR_EDIT: usize = 9001;
 const IDC_SEARCH: usize = 9002;
 const IDC_STATUS: usize = 9003;
@@ -380,6 +385,7 @@ pub struct State {
     // view settings
     pub view_mode: i32,
     pub view_icon_size: i32,
+    pub view_apply_pending: bool,
     pub sort_field: i32,
     pub sort_asc: bool,
     pub sort_custom: bool,
@@ -638,6 +644,7 @@ pub fn run() {
             drag_dbl: false,
             view_mode: 4, // FVM_DETAILS
             view_icon_size: 48,
+            view_apply_pending: false,
             sort_field: 0,
             sort_asc: true,
             sort_custom: false,
@@ -1959,6 +1966,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         if msg == WM_FE_NAVDRIVES {
             commands::on_nav_drives(s, wp as u64);
+            return 0;
+        }
+        if msg == WM_FE_APPLY_VIEW {
+            commands::on_apply_view(s);
             return 0;
         }
         if msg == WM_MBUTTONDOWN {

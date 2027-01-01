@@ -542,12 +542,90 @@ mod tests {
     }
 
     #[test]
+    fn premultiply_for_alphablend() {
+        assert_eq!(premultiply(dib(200, 100, 50, 255)), dib(200, 100, 50, 255));
+        assert_eq!(premultiply(dib(200, 100, 50, 0)), 0);
+        let half = premultiply(dib(200, 100, 50, 128));
+        assert_eq!((half >> 24) & 0xFF, 128);
+        assert!(((half >> 16) & 0xFF) <= 101 && ((half >> 16) & 0xFF) >= 99);
+    }
+
+    #[test]
     fn bg_shade_and_colorref_conversion() {
         assert!(bg_is_dark(winrust_common::style::rgb(32, 32, 32)));
         assert!(!bg_is_dark(winrust_common::style::rgb(249, 249, 249)));
         // COLORREF red becomes the DIB pixel with red in <<16.
         assert_eq!(colorref_to_dib(0x0000_00FF), 0xFFFF_0000);
         assert_eq!(colorref_to_dib(0x00FF_0000), 0xFF00_00FF);
+    }
+}
+
+/// Premultiply one straight-alpha DIB pixel for AlphaBlend
+/// (AC_SRC_ALPHA expects premultiplied). Pure, unit-tested.
+fn premultiply(c: u32) -> u32 {
+    let a = (c >> 24) & 0xFF;
+    if a == 0xFF {
+        return c;
+    }
+    let m = |v: u32| v * a / 255;
+    (a << 24) | (m((c >> 16) & 0xFF) << 16) | (m((c >> 8) & 0xFF) << 8) | m(c & 0xFF)
+}
+
+/// Copy a validated system menu bitmap into our own 32bpp DIB
+/// section (premultiplied for SystemAlpha). Field root cause
+/// (2027-01-01, right-click icons basically all blank in PE):
+/// paint AlphaBlended the borrowed hbmpItem directly; when that
+/// handle is a DDB or straight-alpha bitmap, GetDIBits in
+/// validate_bitmap still reads real pixels (verdict: system)
+/// but AlphaBlend renders it transparent. Owning the pixels we
+/// validated makes paint show exactly what validation saw.
+/// Design reference only (async/owned icon surfaces); code is
+/// ours. Returns null on failure: caller falls back to glyph.
+fn owned_dib_copy(bmp: HBITMAP, state: BitmapState) -> HBITMAP {
+    let Some((w, h, px)) = bitmap_pixels(bmp) else {
+        return null_mut();
+    };
+    unsafe {
+        let dc = GetDC(null_mut());
+        if dc.is_null() {
+            return null_mut();
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut std::ffi::c_void = null_mut();
+        let dib = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        ReleaseDC(null_mut(), dc);
+        if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            return null_mut();
+        }
+        let dst = std::slice::from_raw_parts_mut(bits as *mut u32, px.len());
+        for (d, s) in dst.iter_mut().zip(px.iter()) {
+            *d = match state {
+                BitmapState::SystemAlpha => premultiply(*s),
+                _ => *s | 0xFF00_0000,
+            };
+        }
+        dib
+    }
+}
+
+/// Delete owned DIB copies held by a state's items (exactly the
+/// handles owned_dib_copy returned; borrowed handles never enter
+/// Item.bitmap anymore).
+fn free_item_bitmaps(s: &mut MenuState) {
+    for it in s.items.iter_mut() {
+        if !it.bitmap.is_null() {
+            unsafe { DeleteObject(it.bitmap) };
+            it.bitmap = null_mut();
+        }
     }
 }
 
@@ -649,7 +727,18 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
             if glyph == chrome::G_FILE {
                 glyph = text_glyph(&text);
             }
-            let bitmap_state = if separator || owner_draw { BitmapState::Fallback } else { validate_bitmap(mii.hbmpItem, bg) };
+            let mut bitmap_state = if separator || owner_draw { BitmapState::Fallback } else { validate_bitmap(mii.hbmpItem, bg) };
+            // Own the validated pixels (see owned_dib_copy); the
+            // borrowed hbmpItem is never painted or deleted.
+            let bitmap = if bitmap_state == BitmapState::Fallback {
+                null_mut()
+            } else {
+                let dib = owned_dib_copy(mii.hbmpItem, bitmap_state);
+                if dib.is_null() {
+                    bitmap_state = BitmapState::Fallback;
+                }
+                dib
+            };
             items.push(Item {
                 id,
                 text,
@@ -659,7 +748,7 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
                 separator,
                 checked: mii.fState & MFS_CHECKED != 0,
                 is_default: mii.fState & MFS_DEFAULT != 0,
-                bitmap: mii.hbmpItem,
+                bitmap,
                 bitmap_state,
                 verb,
                 owner_draw,
@@ -669,7 +758,27 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
             });
         }
     }
-    items
+    // Clean invalid residue (field: legacy empty entries): drop
+    // empty-text non-separator items (owner-draw kept: extensions
+    // paint their own text) and collapse leading/trailing/double
+    // separators. Fallback paths untouched.
+    let mut cleaned: Vec<Item> = Vec::with_capacity(items.len());
+    for it in items {
+        if !it.separator && !it.owner_draw && it.text.trim().is_empty() {
+            if !it.bitmap.is_null() {
+                unsafe { DeleteObject(it.bitmap) };
+            }
+            continue;
+        }
+        if it.separator && (cleaned.is_empty() || cleaned.last().is_some_and(|p: &Item| p.separator)) {
+            continue;
+        }
+        cleaned.push(it);
+    }
+    while cleaned.last().is_some_and(|p| p.separator) {
+        cleaned.pop();
+    }
+    cleaned
 }
 
 fn measure(s: &mut MenuState) {
@@ -1063,6 +1172,8 @@ fn create_menu_window(state: Box<MenuState>, x: i32, y: i32) -> HWND {
             owner, null_mut(), inst, null_mut(),
         );
         if hwnd.is_null() {
+            let mut state = state;
+            free_item_bitmaps(&mut state);
             drop(state);
             return null_mut();
         }
@@ -1324,6 +1435,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if !child.is_null() {
                     destroy_menu(child);
                 }
+                free_item_bitmaps(s);
                 drop(Box::from_raw(sp));
                 0
             }

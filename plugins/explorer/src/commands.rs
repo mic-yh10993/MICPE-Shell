@@ -111,7 +111,22 @@ pub fn apply_view_mode(s: &State) {
             _ => 16,
         };
         unsafe {
+            // View-switch lag (field): re-applying the mode the
+            // view already has still forces DefView to re-layout
+            // and re-extract every icon at that size. Skip the
+            // no-op switch; time the real one so PE logs show
+            // where the stall lives (design reference: deferred /
+            // off-UI-thread icon work; code is ours).
+            let t0 = std::time::Instant::now();
+            let mut cur0 = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
+            let mut sz0 = 0;
+            let _ = fv.GetViewModeAndIconSize(&mut cur0, &mut sz0);
+            if cur0.0 == mode && sz0 == icon_size {
+                crate::log(&format!("view-switch noop mode={mode} size={icon_size}"));
+                return;
+            }
             let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), icon_size);
+            crate::log(&format!("view-switch mode={mode} size={icon_size} set_ms={}", t0.elapsed().as_millis()));
             crate::log(&format!("SetViewModeAndIconSize mode={mode} size={} hr={:?}", s.view_icon_size, r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
             let mut cur = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
             let mut sz = 0;
@@ -131,9 +146,24 @@ pub fn apply_view_mode(s: &State) {
 fn set_view_mode_choice(s: &mut State, mode: i32, icon_size: i32) {
     s.view_mode = mode;
     s.view_icon_size = icon_size;
-    apply_view_mode(s);
     persist_settings(s);
     update_status(s);
+    // Async apply (field: view switch especially laggy): post to
+    // ourselves so the menu closes and the current frame presents
+    // first; coalesce rapid switches into one DefView re-layout.
+    // SetViewModeAndIconSize itself must stay on the UI thread
+    // (STA view), so this is deferred, not off-thread.
+    if !s.view_apply_pending {
+        s.view_apply_pending = true;
+        unsafe { PostMessageW(s.hwnd, crate::WM_FE_APPLY_VIEW, 0, 0) };
+        crate::log(&format!("view-switch deferred mode={mode} size={icon_size}"));
+    }
+}
+
+/// WM_FE_APPLY_VIEW: apply the latest stored mode once.
+pub fn on_apply_view(s: &mut State) {
+    s.view_apply_pending = false;
+    apply_view_mode(s);
 }
 
 pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
