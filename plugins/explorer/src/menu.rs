@@ -758,7 +758,27 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
             });
         }
     }
-    items
+    // Clean invalid residue (field: legacy empty entries): drop
+    // empty-text non-separator items (owner-draw kept: extensions
+    // paint their own text) and collapse leading/trailing/double
+    // separators. Fallback paths untouched.
+    let mut cleaned: Vec<Item> = Vec::with_capacity(items.len());
+    for it in items {
+        if !it.separator && !it.owner_draw && it.text.trim().is_empty() {
+            if !it.bitmap.is_null() {
+                unsafe { DeleteObject(it.bitmap) };
+            }
+            continue;
+        }
+        if it.separator && (cleaned.is_empty() || cleaned.last().is_some_and(|p: &Item| p.separator)) {
+            continue;
+        }
+        cleaned.push(it);
+    }
+    while cleaned.last().is_some_and(|p| p.separator) {
+        cleaned.pop();
+    }
+    cleaned
 }
 
 fn measure(s: &mut MenuState) {

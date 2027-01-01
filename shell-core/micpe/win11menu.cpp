@@ -805,7 +805,23 @@ std::vector<MenuItem> Enumerate(HMENU hmenu, MenuState *proto) {
             it.bitmapState = 0;
         items.push_back(it);
     }
-    return items;
+    // Clean invalid residue (mirror of Rust surface): drop
+    // empty-text non-separator items (owner-draw kept), collapse
+    // leading/trailing/double separators. Fallback untouched.
+    std::vector<MenuItem> cleaned;
+    for (MenuItem &it : items) {
+        bool blank = it.text.find_first_not_of(TEXT(" \t")) == String::npos;
+        if (!it.separator && !it.ownerDraw && blank) {
+            if (it.bitmap) DeleteObject(it.bitmap);
+            continue;
+        }
+        if (it.separator && (cleaned.empty() || cleaned.back().separator))
+            continue;
+        cleaned.push_back(it);
+    }
+    while (!cleaned.empty() && cleaned.back().separator)
+        cleaned.pop_back();
+    return cleaned;
 }
 
 void Measure(MenuState *s) {

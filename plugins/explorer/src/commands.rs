@@ -146,9 +146,24 @@ pub fn apply_view_mode(s: &State) {
 fn set_view_mode_choice(s: &mut State, mode: i32, icon_size: i32) {
     s.view_mode = mode;
     s.view_icon_size = icon_size;
-    apply_view_mode(s);
     persist_settings(s);
     update_status(s);
+    // Async apply (field: view switch especially laggy): post to
+    // ourselves so the menu closes and the current frame presents
+    // first; coalesce rapid switches into one DefView re-layout.
+    // SetViewModeAndIconSize itself must stay on the UI thread
+    // (STA view), so this is deferred, not off-thread.
+    if !s.view_apply_pending {
+        s.view_apply_pending = true;
+        unsafe { PostMessageW(s.hwnd, crate::WM_FE_APPLY_VIEW, 0, 0) };
+        crate::log(&format!("view-switch deferred mode={mode} size={icon_size}"));
+    }
+}
+
+/// WM_FE_APPLY_VIEW: apply the latest stored mode once.
+pub fn on_apply_view(s: &mut State) {
+    s.view_apply_pending = false;
+    apply_view_mode(s);
 }
 
 pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
