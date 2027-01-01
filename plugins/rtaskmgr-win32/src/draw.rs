@@ -286,14 +286,17 @@ impl App {
         let sel_idx = items.iter().position(|i| i.kind == ui.perf_sel).unwrap_or(0);
         g.fill(lay.perf_list, th.bg);
         for (i, r) in lay.perf_items.iter().enumerate() {
-            let it = &items[i];
+            // Layout and items are built from the same data, but a
+            // device appearing/disappearing between ticks must not
+            // panic the paint (panic=abort kills the whole window).
+            let Some(it) = items.get(i) else { break };
             let sel = sel_idx == i;
             let hov = ui.hit == Hit::PerfItem(i);
             if sel || hov {
                 g.round(r.inset(g.px(2.0)), g.px(6.0), Some(if sel { th.sel } else { th.hover }), None);
             }
             let thumb = R::new(r.l + g.px(10.0), r.t + g.px(10.0), r.l + g.px(10.0) + g.px(72.0), r.b - g.px(10.0));
-            draw_graph(g, thumb, &it.graphs[0].series, it.graphs[0].ymax, false);
+            if let Some(gr) = it.graphs.first() { draw_graph(g, thumb, &gr.series, gr.ymax, false); }
             let tx = thumb.r + g.px(10.0);
             g.text(R::new(tx, r.t + g.px(10.0), r.r - g.px(6.0), r.t + g.px(30.0)), &it.title, Font::Ui, th.text);
             g.text(R::new(tx, r.t + g.px(30.0), r.r - g.px(6.0), r.t + g.px(48.0)), &it.line1, Font::Small, th.dim);
@@ -302,7 +305,7 @@ impl App {
         g.vline(lay.perf_list.r, lay.perf_list.t, lay.perf_list.b, th.border);
 
         let m = lay.perf_main;
-        let it = &items[sel_idx];
+        let Some(it) = items.get(sel_idx).or_else(|| items.first()) else { return };
         g.text(R::new(m.l, m.t, m.r - g.px(420.0), m.t + g.px(48.0)), &it.big_title, Font::Huge, th.text);
         g.text_right(R::new(m.r - g.px(420.0), m.t + g.px(10.0), m.r, m.t + g.px(40.0)), &it.device, Font::Big, th.text);
 
