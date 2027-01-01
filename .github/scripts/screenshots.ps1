@@ -2299,8 +2299,10 @@ public static class U32C {
   }
   Assert ($propDlg2 -ne [IntPtr]::Zero) 'context menu Properties opens own dialog'
   CaptureScreen 'context-menu-properties.png'
-  [U32]::PostMessage($propDlg2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  # MessageBox ignores WM_CLOSE; dismiss with WM_COMMAND/IDOK
+  [U32]::PostMessage($propDlg2, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
+  Assert ([U32]::FindTitleContains('属性', 0) -eq [IntPtr]::Zero) 'properties dialog dismissed'
   # Delete key -> own confirmation -> recycle $I/$R pair -> undo
   $idx = ClickLvItem 'ctx-renamed'
   Assert ($idx -ge 0) 'delete-key target visible'
@@ -2395,7 +2397,7 @@ public static class U32C {
   Log "fileops properties dialog hwnd=$propDlg"
   Assert ($propDlg -ne [IntPtr]::Zero) 'Alt+Enter opens properties dialog'
   CaptureScreen 'fileops-properties.png'
-  [U32]::PostMessage($propDlg, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  [U32]::PostMessage($propDlg, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
   # conflict: paste a same-name file over an existing one; the
   # destination content must survive a cancelled conflict
