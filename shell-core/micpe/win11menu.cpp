@@ -1283,6 +1283,17 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CANCELMODE:
         CloseChain(s, 0);
         return 0;
+    case WM_CLOSE:
+        // Alt+F4: close the menu chain through the modal loop exit,
+        // never DestroyWindow behind its back.
+        CloseChain(s, 0);
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_CLOSE) {
+            CloseChain(s, 0);
+            return 0;
+        }
+        return DefWindowProc(hwnd, msg, wp, lp);
     case WM_DESTROY: {
         FreeItemBitmaps(s);
         SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);

@@ -272,7 +272,7 @@ pub fn run_with_args(args: Vec<String>) {
         // changed, config reload, WM_SETTINGCHANGE) re-read the
         // theme tokens and repaint this window in the new shade at
         // once; tick() re-checks once a second as a backstop.
-        if msg == winrust_common::style::msg() || msg == reload_msg() || msg == WM_SETTINGCHANGE {
+        if msg == winrust_common::style::msg() || msg == reload_msg() || (msg == WM_SETTINGCHANGE && unsafe { winrust_common::style::is_theme_setting_change(l) }) {
             winrust_common::style::reload();
             a.apply_theme();
             return Some(0);

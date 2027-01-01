@@ -56,6 +56,9 @@ extern void ShowLaunchDialog(HWND hwndOwner);
 extern void ShowLogoffDialog(HWND hwndOwner);
 // show shutdown dialog
 extern void ShowExitWindowsDialog(HWND hwndOwner);
+// Alt+F4 / WM_CLOSE on desktop or taskbar: confirm first (default No),
+// never shut down directly. Explicit power buttons keep the direct path.
+extern void ShowExitWindowsConfirmDialog(HWND hwndOwner);
 
 #ifdef __cplusplus
 } // extern "C"
