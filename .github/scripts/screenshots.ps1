@@ -2358,6 +2358,14 @@ public static class U32C {
   Assert (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) '64MB copy completes'
   Get-ChildItem $testDir -Filter 'big*' | Remove-Item -Force
   Remove-Item (Join-Path $testDir 'conflict.txt'), (Join-Path $testDir 'gate-renamed\conflict.txt'), (Join-Path $testDir 'move-src.txt') -Force -ErrorAction SilentlyContinue
+  # stray system dialogs (e.g. Performance Options) left behind
+  # by property sheets pollute later pixel-identity gates through
+  # the translucent start menu; close them all
+  foreach ($h in [U32]::FindAllByClass('#32770')) {
+    Log "fileops cleanup closing dialog hwnd=$h title='$([U32]::TitleOf($h))'"
+    [U32]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
+  Start-Sleep -Seconds 1
   # background New submenu creates a folder
   $cm = RightClickLv $rwLv ($lvRect.Left + 220) ($lvRect.Top + 320)
   Assert ($cm -ne [IntPtr]::Zero) 'background menu reopens for New submenu'
