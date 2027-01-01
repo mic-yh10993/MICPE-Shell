@@ -2307,7 +2307,11 @@ public static class U32C {
   # Delete key -> own confirmation -> recycle $I/$R pair -> undo
   $idx = ClickLvItem 'ctx-renamed'
   Assert ($idx -ge 0) 'delete-key target visible'
-  Keys '{DELETE}'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Start-Sleep -Milliseconds 400
+  [U32]::keybd_event(0x2E, 0, 0, [IntPtr]::Zero)
+  [U32]::keybd_event(0x2E, 0, 2, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 600
   ConfirmDeleteIfAsked $rwPid
   Start-Sleep -Seconds 1
   Assert (-not (Test-Path (Join-Path $testDir 'ctx-renamed.txt'))) 'Delete key removes file'
@@ -2331,7 +2335,13 @@ public static class U32C {
   Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'Ctrl+Z restores recycled file'
   # Shift+Delete permanent
   $idx = ClickLvItem 'ctx-renamed'
-  Keys '+{DELETE}'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Start-Sleep -Milliseconds 400
+  [U32]::keybd_event(0x10, 0, 0, [IntPtr]::Zero)
+  [U32]::keybd_event(0x2E, 0, 0, [IntPtr]::Zero)
+  [U32]::keybd_event(0x2E, 0, 2, [IntPtr]::Zero)
+  [U32]::keybd_event(0x10, 0, 2, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 600
   ConfirmDeleteIfAsked $rwPid
   Start-Sleep -Seconds 1
   Assert (-not (Test-Path (Join-Path $testDir 'ctx-renamed.txt'))) 'Shift+Delete permanently removes file'

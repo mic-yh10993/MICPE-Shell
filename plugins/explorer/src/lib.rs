@@ -846,6 +846,9 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
         // InvokeCommand never executes). A label edit in progress
         // keeps its keys (text editing).
         let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0) != 0;
+        if vk == 0x71 || vk == 0x2E || (ctrl && matches!(vk, 0x43 | 0x58 | 0x56 | 0x5A)) {
+            log(&format!("fileops key vk=0x{vk:02X} ctrl={} shift={} editing={} sel={}", ctrl as u8, shift as u8, editing as u8, commands::selection_count(s)));
+        }
         if !editing {
             if ctrl && vk == b'C' as u16 { fileops::do_copy_cut(s, false); return true; }
             if ctrl && vk == b'X' as u16 { fileops::do_copy_cut(s, true); return true; }
