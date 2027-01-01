@@ -1940,7 +1940,7 @@ fn system_chain_icon(target: &str, px: i32) -> isize {
         let low = target.to_lowercase();
         let mut sfi: SHFILEINFOW = std::mem::zeroed();
         let cb = std::mem::size_of::<SHFILEINFOW>() as u32;
-        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        let mut pidl: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST = std::ptr::null_mut();
         let ok = if low.starts_with("shell:") || low.starts_with("::{") {
             let w = wide(target);
             if SHParseDisplayName(w.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, std::ptr::null_mut()) != 0
