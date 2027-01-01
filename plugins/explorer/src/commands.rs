@@ -111,7 +111,22 @@ pub fn apply_view_mode(s: &State) {
             _ => 16,
         };
         unsafe {
+            // View-switch lag (field): re-applying the mode the
+            // view already has still forces DefView to re-layout
+            // and re-extract every icon at that size. Skip the
+            // no-op switch; time the real one so PE logs show
+            // where the stall lives (design reference: deferred /
+            // off-UI-thread icon work; code is ours).
+            let t0 = std::time::Instant::now();
+            let mut cur0 = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
+            let mut sz0 = 0;
+            let _ = fv.GetViewModeAndIconSize(&mut cur0, &mut sz0);
+            if cur0.0 == mode && sz0 == icon_size {
+                crate::log(&format!("view-switch noop mode={mode} size={icon_size}"));
+                return;
+            }
             let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), icon_size);
+            crate::log(&format!("view-switch mode={mode} size={icon_size} set_ms={}", t0.elapsed().as_millis()));
             crate::log(&format!("SetViewModeAndIconSize mode={mode} size={} hr={:?}", s.view_icon_size, r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
             let mut cur = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
             let mut sz = 0;

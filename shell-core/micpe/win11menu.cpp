@@ -525,6 +525,61 @@ int ValidateMenuBitmap(HBITMAP bmp, COLORREF bgColor, COLORREF *keyOut) {
     return state;
 }
 
+// Copy a validated system menu bitmap into our own premultiplied
+// 32bpp DIB (mirror of the Rust surface). Field root cause
+// (2027-01-01, right-click icons basically all blank in PE):
+// paint AlphaBlended the borrowed hbmpItem; a DDB / straight-
+// alpha handle reads fine via GetDIBits (validation passes) but
+// AlphaBlend renders it transparent. Paint only owned pixels.
+// Design reference only; code is ours. NULL -> Fluent glyph.
+HBITMAP OwnedDibCopy(HBITMAP bmp, int state) {
+    BITMAP bi = { 0 };
+    if (!bmp || !GetObject(bmp, sizeof(bi), &bi) || bi.bmWidth <= 0 ||
+        bi.bmHeight <= 0 || bi.bmWidth > 128 || bi.bmHeight > 128)
+        return NULL;
+    int w = (int)bi.bmWidth, h = (int)bi.bmHeight;
+    HDC dc = GetDC(NULL);
+    if (!dc)
+        return NULL;
+    BITMAPINFO bmi = { 0 };
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    std::vector<DWORD> px((size_t)w * h);
+    int got = GetDIBits(dc, bmp, 0, h, px.data(), &bmi, DIB_RGB_COLORS);
+    void *bits = NULL;
+    HBITMAP dib = got ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0) : NULL;
+    ReleaseDC(NULL, dc);
+    if (!dib || !bits) {
+        if (dib) DeleteObject(dib);
+        return NULL;
+    }
+    DWORD *dst = (DWORD *)bits;
+    for (size_t i = 0; i < px.size(); ++i) {
+        DWORD c = px[i];
+        if (state == 1) {
+            DWORD a = (c >> 24) & 0xFF;
+            dst[i] = (a << 24) | ((((c >> 16) & 0xFF) * a / 255) << 16) |
+                     ((((c >> 8) & 0xFF) * a / 255) << 8) | ((c & 0xFF) * a / 255);
+        } else {
+            dst[i] = c | 0xFF000000;
+        }
+    }
+    return dib;
+}
+
+void FreeItemBitmaps(MenuState *s) {
+    for (MenuItem &it : s->items) {
+        if (it.bitmap) {
+            DeleteObject(it.bitmap);
+            it.bitmap = NULL;
+        }
+    }
+}
+
 const char *IconSourceName(const MenuItem &it) {
     if (it.ownerDraw) return "owner";
     return it.bitmapState ? "system" : "fluent";
@@ -744,6 +799,10 @@ std::vector<MenuItem> Enumerate(HMENU hmenu, MenuState *proto) {
             it.glyph = TextGlyph(it.text);
         if (!it.separator && !it.ownerDraw)
             it.bitmapState = ValidateMenuBitmap(it.bitmap, proto->bg, &it.bitmapKey);
+        // Own the validated pixels; borrowed hbmpItem never painted.
+        it.bitmap = it.bitmapState ? OwnedDibCopy(it.bitmap, it.bitmapState) : NULL;
+        if (!it.bitmap)
+            it.bitmapState = 0;
         items.push_back(it);
     }
     return items;
@@ -1209,6 +1268,7 @@ LRESULT CALLBACK MenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         CloseChain(s, 0);
         return 0;
     case WM_DESTROY: {
+        FreeItemBitmaps(s);
         SetWindowLongPtr(hwnd, GWLP_USERDATA, 0);
         // root state is owned by the modal loop frame; child states are heap
         if (hwnd != s->root)
