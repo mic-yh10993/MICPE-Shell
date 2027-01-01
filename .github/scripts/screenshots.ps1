@@ -2421,12 +2421,19 @@ public static class U32C {
   # (Get-Clipboard cannot read back our CF_HDROP payload, so
   # the conflict dialog below is the copy proof; click+Ctrl+C
   # twice to ride out focus return from the properties dialog)
-  [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '^c'
-  Start-Sleep -Milliseconds 600
-  $idx = ClickLvItem 'conflict'
-  Keys '^c'
-  Start-Sleep -Milliseconds 600
+  $copied = $false
+  for ($try = 0; $try -lt 4 -and -not $copied; $try++) {
+    [U32]::SetForegroundWindow($rw) | Out-Null
+    Keys '^c'
+    $copied = WaitLogMatch "fileops copy paths=1 clipboard=1 first='.*conflict" 3
+    Log "fileops conflict copy try=$try ok=$copied"
+    if (-not $copied) {
+      Start-Sleep -Milliseconds 800
+      $idx = ClickLvItem 'conflict'
+      Start-Sleep -Milliseconds 800
+    }
+  }
+  Assert $copied 'Ctrl+C copies conflict source (log)'
   # Alt+D address navigation can miss when focus is returning
   # from the properties dialog; retry until the title flips
   for ($try = 0; $try -lt 3 -and -not ([U32]::TitleOf($rw)).Contains('gate-renamed'); $try++) {

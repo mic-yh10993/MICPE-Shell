@@ -239,9 +239,11 @@ pub fn selection_pidls(s: &State) -> Vec<Pidl> {
                         }
                         idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, idx as WPARAM, LVNI_SELECTED as LPARAM) as i32;
                     }
-                    if !out.is_empty() {
-                        log(&format!("selection fallback via listview n={}", out.len()));
-                    }
+                    log(&format!("selection fallback lv={:p} count={} selcount={} n={}",
+                        s.h_listview,
+                        SendMessageW(s.h_listview, 0x1004, 0, 0),
+                        SendMessageW(s.h_listview, 0x1032, 0, 0),
+                        out.len()));
                 }
             }
         }
