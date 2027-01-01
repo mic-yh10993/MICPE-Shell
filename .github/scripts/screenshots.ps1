@@ -2585,6 +2585,11 @@ public static class U32C {
   # the built-in Fluent home mask, never the UserFiles folder.
   Assert ($logNow -match 'icon known:gallery:\d+:(light|dark) source=builtin detail=fluent-mask') '503: nav gallery icon is built-in photo identity (log)'
   Assert ($logNow -match 'icon known:home:\d+:(light|dark) source=(system detail=direct shell32 -51380|builtin detail=fluent-mask)') '503: nav home icon is house identity (log)'
+  # icon-identity-503: official system chain (SHGetFileInfo +
+  # SHGetImageList) runs async with timeout; the explorer window
+  # above already rendered from placeholders, so a logged outcome
+  # here is the non-blocking evidence.
+  Assert (WaitLogMatch 'icon system-chain (ok|miss|timeout) target=' 10) '503: system chain ran async (ok/miss/timeout logged)'
   Assert ($logNow -match 'nav rows=[^\r\n]*图库') 'v0714: nav rows include Gallery (log)'
   Assert ($logNow -notmatch 'nav rows=[^\r\n]*网络') 'v0714: no Network nav row (log)'
   # v0.7.4: the Explorer window icon itself (taskbar button, Alt-Tab,
