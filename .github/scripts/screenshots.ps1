@@ -2239,6 +2239,93 @@ public static class U32C {
   }
   Assert ($copies.Count -eq 1) 'context menu Delete removes file'
 
+  # --- 503 file-verb gates: context rename/cut/properties,
+  # Delete key + recycle pair + undo, Shift+Delete ---
+  Set-Content (Join-Path $testDir 'ctx-rename.txt') 'ctx'
+  Start-Sleep -Seconds 1
+  Keys '{F5}'
+  $idx = ClickLvItem 'ctx-rename'
+  Assert ($idx -ge 0) 'ctx-rename fixture visible'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  $cm = RightClickLv $rwLv $c[0] $c[1]
+  Assert ($cm -ne [IntPtr]::Zero) 'context menu opens for rename'
+  CaptureScreen 'context-menu-rename.png'
+  MenuChar $cm 'm'
+  WaitEditControl $rwLv 'context menu Rename enters label edit'
+  Keys 'ctx-renamed{ENTER}'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'context menu Rename renames on disk'
+  Assert (WaitLogMatch 'context menu fileops-intercept verb=.rename.' 6) 'rename intercept logged'
+  # context cut -> paste inside gate-renamed -> undo restores
+  $idx = ClickLvItem 'ctx-renamed'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  $cm = RightClickLv $rwLv $c[0] $c[1]
+  MenuChar $cm 't'
+  Start-Sleep -Milliseconds 600
+  Assert ([U32]::FindByClass('MicpeContextMenu') -eq [IntPtr]::Zero) 'context menu Cut executes and closes'
+  $idx = ClickLvItem 'gate-renamed'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  [U32]::ClickAt($c[0], $c[1]); [U32]::ClickAt($c[0], $c[1])
+  Start-Sleep -Seconds 1
+  Keys '^v'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'gate-renamed\ctx-renamed.txt')) 'context cut + paste moves file'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '^z'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'Ctrl+Z undoes context-cut move'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  Keys '%d'
+  Keys "$testDir{ENTER}"
+  WaitTitle $rw 'micpe-test' 'back to test folder after ctx cut/undo'
+  # context properties (own surface)
+  $idx = ClickLvItem 'ctx-renamed'
+  $c = [U32B]::LvItemCenter($rwLv, $idx)
+  $cm = RightClickLv $rwLv $c[0] $c[1]
+  MenuChar $cm 'r'
+  $propDlg2 = [IntPtr]::Zero
+  $deadline = (Get-Date).AddSeconds(8)
+  while ((Get-Date) -lt $deadline -and $propDlg2 -eq [IntPtr]::Zero) {
+    $propDlg2 = [U32]::FindTitleContains('属性', 0)
+    if ($propDlg2 -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
+  }
+  Assert ($propDlg2 -ne [IntPtr]::Zero) 'context menu Properties opens own dialog'
+  CaptureScreen 'context-menu-properties.png'
+  [U32]::PostMessage($propDlg2, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 1
+  # Delete key -> own confirmation -> recycle $I/$R pair -> undo
+  $idx = ClickLvItem 'ctx-renamed'
+  Assert ($idx -ge 0) 'delete-key target visible'
+  Keys '{DELETE}'
+  ConfirmDeleteIfAsked $rwPid
+  Start-Sleep -Seconds 1
+  Assert (-not (Test-Path (Join-Path $testDir 'ctx-renamed.txt'))) 'Delete key removes file'
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $drive = (Split-Path $testDir -Qualifier)
+  $bin = "$drive\`$Recycle.Bin\$sid"
+  Log "fileops recycle bin=$bin exists=$(Test-Path $bin)"
+  $iHit = $false
+  if (Test-Path $bin) {
+    foreach ($f in @(Get-ChildItem $bin -Filter '$I*' -Force -ErrorAction SilentlyContinue)) {
+      $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+      $txt = [System.Text.Encoding]::Unicode.GetString($bytes)
+      if ($txt.Contains('ctx-renamed.txt')) { $iHit = $true; Log "fileops recycle pair $($f.Name)" }
+    }
+  }
+  Assert $iHit 'delete writes recycle $I/$R pair for current SID'
+  [U32]::SetForegroundWindow($rw) | Out-Null
+  $idx = ClickLvItem 'hello'
+  Keys '^z'
+  Start-Sleep -Seconds 1
+  Assert (Test-Path (Join-Path $testDir 'ctx-renamed.txt')) 'Ctrl+Z restores recycled file'
+  # Shift+Delete permanent
+  $idx = ClickLvItem 'ctx-renamed'
+  Keys '+{DELETE}'
+  ConfirmDeleteIfAsked $rwPid
+  Start-Sleep -Seconds 1
+  Assert (-not (Test-Path (Join-Path $testDir 'ctx-renamed.txt'))) 'Shift+Delete permanently removes file'
+  CaptureScreen 'fileops-503-gates.png'
+
   # --- file-operation seven-item acceptance (2027-01-01, design
   # reference: PocketNT README folder-function list, GPL-3.0;
   # browse/rename/copy/delete gated above, move/undo/properties
@@ -2267,6 +2354,7 @@ public static class U32C {
   Start-Sleep -Seconds 2
   $undoOk = (Test-Path (Join-Path $testDir 'move-src.txt')) -and (-not (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')))
   Log "fileops undo-after-move restored=$undoOk"
+  Assert $undoOk 'Ctrl+Z undoes cut/paste move (own undo stack)'
   if (-not $undoOk) {
     # put it back by hand so later gates see the same fixture
     if (Test-Path (Join-Path $testDir 'gate-renamed\move-src.txt')) {
@@ -2312,11 +2400,11 @@ public static class U32C {
   $confDlg = [IntPtr]::Zero
   $deadline = (Get-Date).AddSeconds(8)
   while ((Get-Date) -lt $deadline -and $confDlg -eq [IntPtr]::Zero) {
-    $confDlg = [U32]::FindTitleContains('Replace or Skip', 0)
+    $confDlg = [U32]::FindTitleContains('替换或跳过文件', 0)
     if ($confDlg -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 300 }
   }
   Log "fileops conflict dialog hwnd=$confDlg title='$([U32]::TitleOf($confDlg))'"
-  Assert ($confDlg -ne [IntPtr]::Zero) 'same-name paste opens Replace or Skip conflict dialog'
+  Assert ($confDlg -ne [IntPtr]::Zero) 'same-name paste opens own conflict dialog'
   CaptureScreen 'fileops-conflict.png'
   $cdr = New-Object U32+RECT
   [U32]::GetWindowRect($confDlg, [ref]$cdr) | Out-Null
@@ -2350,11 +2438,12 @@ public static class U32C {
   $sawProgress = $false
   $deadline = (Get-Date).AddSeconds(30)
   while ((Get-Date) -lt $deadline) {
-    foreach ($h in [U32]::FindAllByClass('#32770')) { $sawProgress = $true }
+    if ([U32]::FindByClass('MicpeFileOpsProgress') -ne [IntPtr]::Zero) { $sawProgress = $true }
     if (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) { break }
     Start-Sleep -Milliseconds 300
   }
   Log "fileops progress surface seen=$sawProgress"
+  Assert $sawProgress '64MB copy shows own progress surface'
   Assert (@(Get-ChildItem $testDir -Filter 'big*').Count -ge 2) '64MB copy completes'
   Get-ChildItem $testDir -Filter 'big*' | Remove-Item -Force
   Remove-Item (Join-Path $testDir 'conflict.txt'), (Join-Path $testDir 'gate-renamed\conflict.txt'), (Join-Path $testDir 'move-src.txt') -Force -ErrorAction SilentlyContinue

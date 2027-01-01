@@ -14,6 +14,7 @@
 pub mod browser;
 pub mod chrome;
 pub mod commands;
+pub mod fileops;
 pub mod menu;
 
 pub use winrust_common::wide;
@@ -817,9 +818,9 @@ fn pretranslate(s: &mut State, msg: &MSG) -> bool {
                 // our own verb path so copy/cut/paste never silently die.
                 if ctrl {
                     match vk {
-                        v if v == b'C' as u16 => { commands::invoke_verb(s, "copy"); return true; }
-                        v if v == b'X' as u16 => { commands::invoke_verb(s, "cut"); return true; }
-                        v if v == b'V' as u16 => { commands::do_paste(s); return true; }
+                        v if v == b'C' as u16 => { fileops::do_copy_cut(s, false); return true; }
+                        v if v == b'X' as u16 => { fileops::do_copy_cut(s, true); return true; }
+                        v if v == b'V' as u16 => { fileops::do_paste(s); return true; }
                         _ => {}
                     }
                 }
@@ -839,6 +840,20 @@ fn handle_frame_key(s: &mut State, msg: &MSG) -> bool {
         let shift = GetKeyState(VK_SHIFT as i32) & 0x8000u16 as i16 != 0;
         let alt = GetKeyState(VK_MENU as i32) & 0x8000u16 as i16 != 0;
         let vk = msg.wParam as u16;
+        // File-operation keys are ours, before DefView's
+        // accelerator turns them into shell32 verbs (503: in the
+        // PE those verbs cannot complete; rename is a view verb
+        // InvokeCommand never executes). A label edit in progress
+        // keeps its keys (text editing).
+        let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, LVM_GETEDITCONTROL, 0, 0) != 0;
+        if !editing {
+            if ctrl && vk == b'C' as u16 { fileops::do_copy_cut(s, false); return true; }
+            if ctrl && vk == b'X' as u16 { fileops::do_copy_cut(s, true); return true; }
+            if ctrl && vk == b'V' as u16 { fileops::do_paste(s); return true; }
+            if ctrl && vk == b'Z' as u16 { fileops::do_undo(s); return true; }
+            if vk == 0x71 { commands::do_rename(s); return true; } // VK_F2
+            if vk == 0x2E { fileops::do_delete(s, shift); return true; } // VK_DELETE, Shift=permanent
+        }
         if alt && vk == b'D' as u16 { commands::begin_address_edit(s); return true; }
         // Alt+Enter = properties (file-operation seven-item
         // self-check 2027-01-01: the view accelerator did not
@@ -1351,6 +1366,36 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
         if msg == WM_NOTIFY && lp != 0 {
             let code = *(lp as *const i32).add(4); // NMHDR.code
             let from_lv = *(lp as *const HWND) == (*(refdata as *const State)).h_listview;
+            if code == -76 && from_lv {
+                // LVN_ENDLABELEDITW: record the rename for our
+                // undo stack (DefView still commits it). Layout:
+                // NMHDR(24) + LVITEMW{iItem@28, pszText@48}.
+                let s = &*(refdata as *const State);
+                let item = *((lp as *const u8).add(28) as *const i32);
+                let psz = *((lp as *const u8).add(48) as *const *const u16);
+                if item >= 0 && !psz.is_null() {
+                    let mut len = 0usize;
+                    while *psz.add(len) != 0 && len < 260 { len += 1; }
+                    let new_leaf = String::from_utf16_lossy(std::slice::from_raw_parts(psz, len));
+                    let (old_path, _) = cached_item_path(s, item);
+                    if !new_leaf.is_empty() && !old_path.is_empty() {
+                        let parent = std::path::Path::new(&old_path).parent().map(|v| v.to_path_buf());
+                        if let Some(parent) = parent {
+                            // hidden-extension images edit the stem
+                            // only; re-append the old extension
+                            // when the typed name has none
+                            let old_ext = std::path::Path::new(&old_path).extension().map(|e| e.to_string_lossy().to_string());
+                            let typed_ext = std::path::Path::new(&new_leaf).extension().is_some();
+                            let full_leaf = match (&old_ext, typed_ext) {
+                                (Some(ext), false) => format!("{new_leaf}.{ext}"),
+                                _ => new_leaf,
+                            };
+                            let new_path = parent.join(&full_leaf).to_string_lossy().to_string();
+                            fileops::note_rename(&old_path, &new_path);
+                        }
+                    }
+                }
+            }
             if code == -3 && from_lv {
                 // NM_DBLCLK
                 let s = &mut *(refdata as *mut State);
@@ -1745,6 +1790,30 @@ fn handle_context_menu(s: &mut State, lv: HWND, lp: LPARAM) -> bool {
                 }
                 DestroyMenu(hmenu);
                 return true;
+            }
+            // File-operation verb intercept (503): rename/delete/
+            // cut/copy/paste/undo/properties run through our own
+            // token-free implementation, never InvokeCommand's
+            // shell32 route (rename is a view verb it no-ops;
+            // delete/paste need token + recycle + dialog chains
+            // the PE does not have).
+            {
+                let v = verb_pre.to_lowercase();
+                let handled = match v.as_str() {
+                    "rename" => { commands::do_rename(s); true }
+                    "delete" => { fileops::do_delete(s, GetKeyState(VK_SHIFT as i32) & 0x8000u16 as i16 != 0); true }
+                    "cut" => { fileops::do_copy_cut(s, true); true }
+                    "copy" => { fileops::do_copy_cut(s, false); true }
+                    "paste" => { fileops::do_paste(s); true }
+                    "undo" => { fileops::do_undo(s); true }
+                    "properties" => { fileops::do_properties(s); true }
+                    _ => false,
+                };
+                if handled {
+                    log(&format!("context menu fileops-intercept verb='{verb_pre}'"));
+                    DestroyMenu(hmenu);
+                    return true;
+                }
             }
             let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
             ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;

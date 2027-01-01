@@ -428,11 +428,11 @@ pub fn on_click(s: &mut State, zone: i32, sub: i32, _ps: i32) {
                     commands::update_status(s);
                 }
                 FEC_NEW => { commands::show_new_menu(s); }
-                FEC_CUT => { commands::invoke_verb(s, "cut"); }
-                FEC_COPY => { commands::invoke_verb(s, "copy"); }
-                FEC_PASTE => { commands::do_paste(s); }
+                FEC_CUT => { crate::fileops::do_copy_cut(s, true); }
+                FEC_COPY => { crate::fileops::do_copy_cut(s, false); }
+                FEC_PASTE => { crate::fileops::do_paste(s); }
                 FEC_RENAME => { commands::do_rename(s); }
-                FEC_DELETE => { commands::invoke_verb(s, "delete"); }
+                FEC_DELETE => { crate::fileops::do_delete(s, false); }
                 FEC_SORT => { commands::show_sort_menu(s); }
                 FEC_VIEW => { commands::show_view_menu(s); }
                 FEC_MORE => { commands::show_more_menu(s); }

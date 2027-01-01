@@ -268,49 +268,41 @@ pub fn invoke_verb(s: &mut State, verb: &str) {
         let wverb = wide(verb);
         ici.lpVerbW = windows::core::PCWSTR(wverb.as_ptr());
         ici.nShow = SW_SHOWNORMAL as i32;
-        let _ = cm.InvokeCommand(&ici as *const _ as *const _);
+        let r = cm.InvokeCommand(&ici as *const _ as *const _);
+        log(&format!("invoke_verb verb='{verb}' hr={:?}", r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
     }
     update_status(s);
     update_command_states(s);
 }
 
 pub fn do_paste(s: &mut State) {
-    let Some(folder) = &s.folder else { return };
-    unsafe {
-        let cm: windows::Win32::UI::Shell::IContextMenu = match folder.CreateViewObject(WHWND(s.hwnd as *mut c_void)) {
-            Ok(cm) => cm,
-            Err(_) => return,
-        };
-        let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
-        ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
-        ici.fMask = 0x0000_4000;
-        ici.hwnd = WHWND(s.hwnd as *mut c_void);
-        ici.lpVerb = windows::core::PCSTR(b"paste\0".as_ptr());
-        ici.lpVerbW = windows::core::PCWSTR(wide("paste").as_ptr());
-        ici.nShow = SW_SHOWNORMAL as i32;
-        let _ = cm.InvokeCommand(&ici as *const _ as *const _);
-    }
-    update_status(s);
+    crate::fileops::do_paste(s);
 }
 
 pub fn do_rename(s: &mut State) {
-    if let Some(fv) = folder_view2(s) {
-        unsafe { let _ = fv.DoRename(); }
+    // Rename is a view verb: IFolderView2::DoRename starts the
+    // label edit; InvokeCommand("rename") is a no-op (503 root
+    // cause for right-click rename). Log the result and fall
+    // back to SVSI_EDIT on the focused item.
+    let Some(fv) = folder_view2(s) else {
+        log("fileops rename: no folder view");
+        return;
+    };
+    unsafe {
+        let r = fv.DoRename();
+        log(&format!("fileops rename DoRename hr={:?} sel={}", r.map(|_| 0).unwrap_or_else(|e| e.code().0), selection_count(s)));
+        if r.is_err() {
+            let item = crate::selected_item_index(s);
+            if item >= 0 {
+                let r2 = fv.SelectItem(item, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_EDIT.0) as u32);
+                log(&format!("fileops rename SVSI_EDIT item={item} hr={:?}", r2.map(|_| 0).unwrap_or_else(|e| e.code().0)));
+            }
+        }
     }
 }
 
 pub fn do_properties(s: &mut State) {
-    log(&format!("do_properties sel={}", selection_count(s)));
-    if selection_count(s) > 0 {
-        invoke_verb(s, "properties");
-    } else if let Some(p) = &s.pidl {
-        let path = p.file_path();
-        if !path.is_empty() {
-            unsafe {
-                SHObjectProperties(s.hwnd, 2 /*SHOP_FILEPATH*/, wide(&path).as_ptr(), null_mut());
-            }
-        }
-    }
+    crate::fileops::do_properties(s);
 }
 
 // ---------------------------------------------------------------------------
