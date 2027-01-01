@@ -2419,9 +2419,16 @@ public static class U32C {
   $idx = ClickLvItem 'conflict'
   Assert ($idx -ge 0) 'conflict source visible in view'
   Keys '^c'
-  [U32]::SetForegroundWindow($rw) | Out-Null
-  Keys '%d'
-  Keys "$testDir\gate-renamed{ENTER}"
+  # Alt+D address navigation can miss when focus is returning
+  # from the properties dialog; retry until the title flips
+  for ($try = 0; $try -lt 3 -and -not ([U32]::TitleOf($rw)).Contains('gate-renamed'); $try++) {
+    [U32]::SetForegroundWindow($rw) | Out-Null
+    Start-Sleep -Milliseconds 400
+    Keys '%d'
+    Start-Sleep -Milliseconds 400
+    Keys "$testDir\gate-renamed{ENTER}"
+    Start-Sleep -Seconds 1
+  }
   WaitTitle $rw 'gate-renamed' 'into folder for conflict paste'
   Start-Sleep -Seconds 1
   Keys '^v'
