@@ -1136,6 +1136,9 @@ LRESULT DesktopBar::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
                 goto def;
             else
                 return 0;           // disable any other resizing
+        } else if ((wparam & 0xFFF0) == SC_CLOSE) {
+            ShowExitWindowsConfirmDialog(_hwnd);
+            return 0;
         } else if (wparam == SC_TASKLIST)
             ShowOrHideStartMenu();
         goto def;
@@ -1155,7 +1158,7 @@ LRESULT DesktopBar::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     }
 
     case WM_CLOSE:
-        ShowExitWindowsDialog(_hwnd);
+        ShowExitWindowsConfirmDialog(_hwnd);
         break;
 
     case WM_HOTKEY:
@@ -1322,7 +1325,8 @@ void DesktopBar::LayoutWin11(int cx, int cy)
     if (memcmp(&_work_area, &work_area, sizeof(RECT)) != 0) {
         SystemParametersInfo(SPI_SETWORKAREA, 0, &work_area, 0);
         PostMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
-        SendMessage(g_Globals._hwndShellView, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        // v0.7.21: single channel (broadcast above); the direct
+        // SendMessage made ArrangeIcons run an extra time per switch.
         _work_area = work_area;
         CommandHook(g_Globals._hwndDesktop, TEXT("onDisplayChanged"));
     }
@@ -1360,7 +1364,8 @@ void DesktopBar::Resize(int cx, int cy)
     if (memcmp(&_work_area, &work_area, sizeof(RECT)) != 0) {
         SystemParametersInfo(SPI_SETWORKAREA, 0, &work_area, 0);    // don't use SPIF_SENDCHANGE because then we have to wait for any message being delivered
         PostMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
-        SendMessage(g_Globals._hwndShellView, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+        // v0.7.21: single channel (broadcast above); the direct
+        // SendMessage made ArrangeIcons run an extra time per switch.
         _work_area = work_area;
         CommandHook(g_Globals._hwndDesktop, TEXT("onDisplayChanged"));
     }

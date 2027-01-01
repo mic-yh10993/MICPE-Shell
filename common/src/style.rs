@@ -87,6 +87,31 @@ fn store(s: Style) {
 }
 
 /// Reads the file again now (on the "style changed" broadcast).
+/// True when a WM_SETTINGCHANGE lparam announces a theme change
+/// ("ImmersiveColorSet"). Work-area and other setting broadcasts
+/// must not trigger a theme reload + full repaint in every
+/// component (503 field: resolution switch froze the shell).
+///
+/// # Safety
+/// `lparam` must be the WM_SETTINGCHANGE lparam (null or a valid
+/// NUL-terminated wide string).
+pub unsafe fn is_theme_setting_change(lparam: isize) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    let mut buf = [0u16; 32];
+    for (i, slot) in buf.iter_mut().enumerate() {
+        let c = unsafe { *(lparam as *const u16).add(i) };
+        *slot = c;
+        if c == 0 {
+            break;
+        }
+    }
+    String::from_utf16_lossy(&buf)
+        .trim_end_matches('\0')
+        .eq_ignore_ascii_case("ImmersiveColorSet")
+}
+
 pub fn reload() {
     crate::reload_lang(); // the same broadcast also announces a language switch
     // v0.7.13: the broadcast means the unified theme file may have

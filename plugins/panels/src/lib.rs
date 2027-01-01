@@ -348,7 +348,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             InvalidateRect(hw, null(), 0);
             return 0;
         }
-        if msg == winrust_common::style::msg() || msg == reload_msg() || msg == WM_SETTINGCHANGE {
+        if msg == winrust_common::style::msg() || msg == reload_msg() || (msg == WM_SETTINGCHANGE && winrust_common::style::is_theme_setting_change(lp)) {
             theme_refresh(hw);
             return 0;
         }

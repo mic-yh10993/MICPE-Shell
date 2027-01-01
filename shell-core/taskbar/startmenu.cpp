@@ -379,9 +379,17 @@ LRESULT StartMenu::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         break;
     }
 
+    case WM_CLOSE:
+        CloseStartMenu();
+        break;
+
     case WM_SYSCOMMAND:
         if ((wparam & 0xFFF0) == SC_SIZE)
             return 0;           // disable window resizing
+        if ((wparam & 0xFFF0) == SC_CLOSE) {
+            CloseStartMenu();
+            return 0;
+        }
         goto def;
 
     case WM_ACTIVATEAPP:
@@ -2202,6 +2210,25 @@ void ShowLogoffDialog(HWND hwndOwner)
     */
     else
         MessageBox(hwndOwner, TEXT("注销功能尚未实现。"), ResString(IDS_TITLE), MB_OK);
+}
+
+void ShowExitWindowsConfirmDialog(HWND hwndOwner)
+{
+    // v0.7.21 (503 field): Alt+F4 with shell focus shut the PE down
+    // with no prompt, because WM_CLOSE on the desktop/taskbar was
+    // wired straight to ShowExitWindowsDialog and the PE command
+    // hook turns that into Wpeutil Shutdown immediately. Windows
+    // shows the shutdown dialog here; we confirm first, default No,
+    // and only then take the explicit shutdown path.
+    static BOOL s_confirming = FALSE;
+    if (s_confirming)
+        return;
+    s_confirming = TRUE;
+    int r = MessageBox(hwndOwner, TEXT("确定要关机吗？"), ResString(IDS_TITLE),
+                       MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    s_confirming = FALSE;
+    if (r == IDYES)
+        ShowExitWindowsDialog(hwndOwner);
 }
 
 void ShowExitWindowsDialog(HWND hwndOwner)

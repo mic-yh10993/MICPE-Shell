@@ -233,7 +233,8 @@ static void NotifySetWorkArea() {
     RECT work_area = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) - height };
     SystemParametersInfo(SPI_SETWORKAREA, 0, &work_area, 0);
     PostMessage(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
-    SendMessage(g_Globals._hwndShellView, WM_SETTINGCHANGE, SPI_SETWORKAREA, 0);
+    // v0.7.21: single channel; Progman forwards the broadcast to the
+    // shell view, the direct SendMessage only repeated ArrangeIcons.
 }
 
 AM_DesktopShellWindow::AM_DesktopShellWindow(HWND hwnd)
@@ -300,6 +301,8 @@ HWND DesktopWindow::Create()
 // v0.7.9: seed probe completion, posted by the worker thread.
 #define WM_MICPE_SEED_DONE  (WM_USER+0x2)
 #define ID_TIMER_MICPE_SEED_PROBE 816
+#define ID_TIMER_MICPE_DISPLAYCHANGE 817
+static int g_micpeDispW = 0, g_micpeDispH = 0;
 
 // v0.7.9: probe-stage seed worker. Runs the full probe-driven
 // icon seeds off the UI thread (they cost ~306 s under QEMU
@@ -766,12 +769,19 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         ProcessHotKey((int)wparam);
         break;
 
-    case WM_DISPLAYCHANGE:
-        MoveWindow(_hwnd, 0, 0, LOWORD(lparam), HIWORD(lparam), TRUE);
-        MoveWindow(g_Globals._hwndShellView, 0, 0, LOWORD(lparam), HIWORD(lparam), TRUE);
-        MoveWindow(_desktopBar, 0, HIWORD(lparam) - DESKTOPBARBAR_HEIGHT, LOWORD(lparam), DESKTOPBARBAR_HEIGHT, TRUE);
-        SendMessage(g_Globals._hwndShellView, WM_DISPLAYCHANGE, LOWORD(lparam), HIWORD(lparam));
+    case WM_DISPLAYCHANGE: {
+        // v0.7.21 (503 field): a resolution switch froze the whole
+        // shell ~10s. The cascade was synchronous and repeated:
+        // three MoveWindow(TRUE) full repaints, work-area double
+        // notification, ArrangeIcons three times, HALFTONE wallpaper
+        // stretch, all on the single shell UI thread, per broadcast
+        // (VMware sends several while resizing). Debounce: remember
+        // the size, (re)arm a 250ms timer, apply once when quiet.
+        g_micpeDispW = LOWORD(lparam);
+        g_micpeDispH = HIWORD(lparam);
+        SetTimer(_hwnd, ID_TIMER_MICPE_DISPLAYCHANGE, 250, NULL);
         break;
+    }
 
     case WM_GETISHELLBROWSER:
         return (LRESULT)static_cast<IShellBrowser *>(this);
@@ -785,10 +795,15 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         break;
 
     case WM_CLOSE:
-        ShowExitWindowsDialog(_hwnd);
+        // Alt+F4 / close on the desktop: confirm, never direct shutdown.
+        ShowExitWindowsConfirmDialog(_hwnd);
         break;
 
     case WM_SYSCOMMAND:
+        if ((wparam & 0xFFF0) == SC_CLOSE) {
+            ShowExitWindowsConfirmDialog(_hwnd);
+            return 0;
+        }
         if (wparam == SC_TASKLIST) {
             if (VK_WIN_HOOK() == 0 && _desktopBar) {
                 SendMessage(_desktopBar, nmsg, wparam, lparam);
@@ -846,6 +861,27 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         // v0.7.9 deferred seeding (see DesktopWindow::Init):
         // fast first-run seeds on this thread, probe stage on a
         // worker thread; completion arrives as WM_MICPE_SEED_DONE.
+        if (wparam == ID_TIMER_MICPE_DISPLAYCHANGE) {
+            KillTimer(_hwnd, ID_TIMER_MICPE_DISPLAYCHANGE);
+            int w = g_micpeDispW ? g_micpeDispW : GetSystemMetrics(SM_CXSCREEN);
+            int h = g_micpeDispH ? g_micpeDispH : GetSystemMetrics(SM_CYSCREEN);
+            // Geometry first with no immediate repaint, wallpaper and
+            // icon arrange once inside the shell view handler, then a
+            // single invalidate of each surface.
+            MoveWindow(_hwnd, 0, 0, w, h, FALSE);
+            if (g_Globals._hwndShellView)
+                MoveWindow(g_Globals._hwndShellView, 0, 0, w, h, FALSE);
+            if (_desktopBar)
+                MoveWindow(_desktopBar, 0, h - DESKTOPBARBAR_HEIGHT, w, DESKTOPBARBAR_HEIGHT, FALSE);
+            if (g_Globals._hwndShellView)
+                SendMessage(g_Globals._hwndShellView, WM_DISPLAYCHANGE, w, MAKELPARAM(w, h));
+            InvalidateRect(_hwnd, NULL, TRUE);
+            if (g_Globals._hwndShellView)
+                InvalidateRect(g_Globals._hwndShellView, NULL, TRUE);
+            if (_desktopBar)
+                InvalidateRect(_desktopBar, NULL, TRUE);
+            return 0;
+        }
         if (wparam == ID_TIMER_MICPE_SEED_PROBE) {
             KillTimer(_hwnd, ID_TIMER_MICPE_SEED_PROBE);
             MicpeSeedFirstRun();
@@ -1102,6 +1138,18 @@ LRESULT DesktopShellView::LoadWallpaper(BOOL fInitial)
     }
 
     if (_hbmWallp) {
+        // v0.7.21: skip the full-screen stretch when the screen size
+        // has not changed since the last one (display-change storms
+        // and work-area notifications re-enter here repeatedly).
+        static int s_wpW = 0, s_wpH = 0;
+        int cw = GetSystemMetrics(SM_CXSCREEN);
+        int ch = GetSystemMetrics(SM_CYSCREEN);
+        if (!fInitial && _hbrWallp && cw == s_wpW && ch == s_wpH) {
+            LeaveCriticalSection(&wpcs);
+            return TRUE;
+        }
+        s_wpW = cw;
+        s_wpH = ch;
         HBITMAP hbmp = StretchWallpaper();
         if (_hbrWallp) DeleteObject(_hbrWallp);
         _hbrWallp = CreatePatternBrush(hbmp);
@@ -1193,15 +1241,18 @@ LRESULT DesktopShellView::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
     case WM_SETTINGCHANGE: {
         if (!HandleEnvChangeBroadcast(lparam)) {
             switch (wparam) {
-            case SPI_SETWORKAREA:
+            case SPI_SETWORKAREA: {
                 RECT work_area;
-                //UINT nWorkArea;
-                //ListView_GetNumberOfWorkAreas(_hwndListView, &nWorkArea);
                 SystemParametersInfo(SPI_GETWORKAREA, 0, &work_area, 0);
+                // v0.7.21: work-area arrives via two channels per
+                // display change; unchanged means no re-arrange.
+                if (memcmp(&_work_area, &work_area, sizeof(RECT)) == 0)
+                    break;
                 _work_area = work_area;
                 ListView_SetWorkAreas(_hwndListView, 1, &work_area);
                 ArrangeIcons();
                 break;
+            }
             case SPI_SETDESKWALLPAPER:
                 //I don't know why get this message twice
                 if (!UpdateWallpaper()) return 0;

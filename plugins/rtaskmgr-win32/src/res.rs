@@ -34,6 +34,25 @@ unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Identity icon name for system processes with no icon group of
+/// their own (503 field: every such row was the generic placeholder).
+fn process_icon_name(base: &str) -> &'static str {
+    match base {
+        "svchost.exe" | "services.exe" | "sppsvc.exe" | "spoolss.exe" => "settings",
+        "winlogon.exe" | "wininit.exe" | "lsass.exe" | "csrss.exe" | "smss.exe" => "about",
+        "fontdrvhost.exe" => "text",
+        "ctfmon.exe" => "language",
+        "sihost.exe" | "taskhostw.exe" | "runtimebroker.exe" => "explorer",
+        "dwm.exe" => "display",
+        "audiodg.exe" => "sound",
+        "searchindexer.exe" | "searchhost.exe" => "explorer",
+        "conhost.exe" | "cmd.exe" => "cmd",
+        "regedit.exe" => "regedit",
+        "taskmgr.exe" => "taskmgr",
+        _ => "",
+    }
+}
+
 fn load(path: &str) -> Res {
     let mut r = Res::default();
     let w = wide(path);
@@ -66,6 +85,22 @@ fn load(path: &str) -> Res {
                 if ic != 0 && winrust_common::shell_icon::usable(ic, px) {
                     found = ic;
                     break;
+                }
+            }
+            if found == 0 {
+                // v0.7.21 (503 field): most system processes carry no
+                // icon group of their own (svchost, lsass, csrss,
+                // winlogon, ...); the official task manager gives
+                // them identity icons by name. Map by exe basename to
+                // a known direct-read icon instead of the generic
+                // placeholder for every row.
+                let base = lower.rsplit('\\').next().unwrap_or("");
+                let name = process_icon_name(base);
+                if !name.is_empty() {
+                    let ic = winrust_common::shell_icon::known(name, 20);
+                    if ic != 0 && winrust_common::shell_icon::usable(ic, 20) {
+                        found = ic;
+                    }
                 }
             }
             r.icon = found;
@@ -167,6 +202,14 @@ mod tests {
         assert!(!r.desc.is_empty(), "описание файла должно читаться");
         assert!(r.company.to_lowercase().contains("microsoft"));
         assert_ne!(r.icon, 0, "иконка должна извлекаться");
+    }
+
+    #[test]
+    fn system_processes_have_identity_icon_names() {
+        for base in ["svchost.exe", "lsass.exe", "winlogon.exe", "ctfmon.exe", "fontdrvhost.exe"] {
+            assert!(!process_icon_name(base).is_empty(), "{base}");
+        }
+        assert_eq!(process_icon_name("notepad.exe"), "");
     }
 
     #[test]

@@ -4246,6 +4246,17 @@ LRESULT CALLBACK StartMenuProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     switch (msg) {
+    case WM_CLOSE:
+        // Alt+F4 closes the menu only; never destroy the window or
+        // fall through to the desktop shutdown path.
+        HideMenu(s, false);
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_CLOSE) {
+            HideMenu(s, false);
+            return 0;
+        }
+        return DefWindowProc(hwnd, msg, wp, lp);
     case WM_CREATE: {
         s->hwnd = hwnd;
         RECT rc = {0};

@@ -2155,6 +2155,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             WM_ERASEBKGND => 1,
             WM_SIZE | WM_SETTINGCHANGE => {
+                if msg == WM_SETTINGCHANGE && !winrust_common::style::is_theme_setting_change(lp) {
+                    // work-area etc.: not a theme change, no repaint
+                    return 0;
+                }
                 if msg == WM_SETTINGCHANGE {
                     winrust_common::style::reload(); // a theme change announced on this channel repaints at once
                 }

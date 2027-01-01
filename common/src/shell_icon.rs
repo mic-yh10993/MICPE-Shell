@@ -409,6 +409,18 @@ fn direct_resource_from_module(hmodule: HMODULE, index: i32, px: i32) -> isize {
         if icon.is_null() {
             return 0;
         }
+        let accepted = accept(icon as isize, px);
+        if accepted != 0 {
+            return accepted;
+        }
+        // v0.7.21 (503 field): PNG icon entries created at an exact
+        // px can come back non-null but blank (our own task manager
+        // icon is all-PNG and rendered as the generic placeholder);
+        // accept() destroyed it. Retry at the entry's native size.
+        let icon = CreateIconFromResourceEx(bits, size, 1, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR);
+        if icon.is_null() {
+            return 0;
+        }
         accept(icon as isize, px)
     }
 }
@@ -420,12 +432,13 @@ fn direct_resource_from_module(hmodule: HMODULE, index: i32, px: i32) -> isize {
 fn direct_candidates(path: &str) -> Vec<String> {
     let mut out = vec![path.to_string()];
     let lower = path.to_lowercase();
-    if lower.ends_with("imageres.dll") || lower.ends_with("shell32.dll") {
-        out.push(format!("{path}.mun"));
-        if let Some(i) = lower.rfind("\\system32\\") {
-            let file = &path[i + "\\system32\\".len()..];
-            out.push(format!("{}\\SystemResources\\{file}.mun", &path[..i]));
-        }
+    // v0.7.21: Win11 splits icon resources into .mun files for many
+    // system exes/dlls, not only imageres/shell32; task-manager rows
+    // for those exes all fell back to the generic placeholder.
+    out.push(format!("{path}.mun"));
+    if let Some(i) = lower.rfind("\\system32\\") {
+        let file = &path[i + "\\system32\\".len()..];
+        out.push(format!("{}\\SystemResources\\{file}.mun", &path[..i]));
     }
     out
 }
@@ -573,6 +586,14 @@ fn ico_icon_uncached(path: &str, px: i32) -> isize {
         if icon.is_null() {
             icon = CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR);
         }
+        if icon.is_null() {
+            return 0;
+        }
+        let accepted = accept(icon as isize, px);
+        if accepted != 0 {
+            return accepted;
+        }
+        let icon = CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR);
         if icon.is_null() {
             return 0;
         }

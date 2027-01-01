@@ -194,7 +194,25 @@ impl App {
                     }
                     if row.icon_path.is_some() || page == Page::Processes || (page == Page::Users && row.depth > 0) {
                         let sz = g.px(16.0);
-                        let ico = row.icon_path.as_deref().and_then(|p| d.res.get(p)).map_or(0, |r| r.icon);
+                        let mut ico = row.icon_path.as_deref().and_then(|p| d.res.get(p)).map_or(0, |r| r.icon);
+                        if ico == 0 && row.icon_path.is_none() {
+                            // Registry / System / [System Process] have
+                            // no exe path at all; identity by name.
+                            let n = text.to_lowercase();
+                            let name = if n.contains("registry") {
+                                "regedit"
+                            } else if n.contains("system") {
+                                "taskmgr"
+                            } else {
+                                ""
+                            };
+                            if !name.is_empty() {
+                                let ic = unsafe { winrust_common::shell_icon::known(name, 20) };
+                                if ic != 0 && unsafe { winrust_common::shell_icon::usable(ic, 20) } {
+                                    ico = ic;
+                                }
+                            }
+                        }
                         g.icon(if ico != 0 { ico } else { d.res.generic_icon }, x, y + (row_h - sz) / 2, sz);
                         x += sz + g.px(8.0);
                     }
