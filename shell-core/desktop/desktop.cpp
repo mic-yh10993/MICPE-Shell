@@ -846,6 +846,71 @@ LRESULT DesktopWindow::WndProc(UINT nmsg, WPARAM wparam, LPARAM lparam)
         }
 
         if (hwnd) {
+            // 503: file-operation keys are ours, before DefView's
+            // accelerator turns them into shell32 verbs that cannot
+            // complete in the PE. Label edit keeps its keys.
+            if (lpmsg->message == WM_KEYDOWN && _pDesktopShellView) {
+                HWND lv = FindWindowEx(_hwnd, NULL, TEXT("SysListView32"), NULL);
+                HWND editCtl = lv ? (HWND)SendMessage(lv, LVM_GETEDITCONTROL, 0, 0) : NULL;
+                RECT editRc = {0};
+                if (editCtl) GetWindowRect(editCtl, &editRc);
+                bool editing = editCtl && GetFocus() == editCtl &&
+                               editRc.right > editRc.left && editRc.bottom > editRc.top;
+                bool ctrl = GetKeyState(VK_CONTROL) < 0;
+                bool shift = GetKeyState(VK_SHIFT) < 0;
+                WPARAM vk = lpmsg->wParam;
+                if (!editing && (vk == VK_F2 || vk == VK_DELETE ||
+                                 (ctrl && (vk == 'C' || vk == 'X' || vk == 'V' || vk == 'Z')))) {
+                    // selection paths via the view's data object
+                    std::vector<std::wstring> selPaths;
+                    IDataObject *selection = NULL;
+                    if (_pShellView && SUCCEEDED(_pShellView->GetItemObject(SVGIO_SELECTION, IID_IDataObject, (void **)&selection))) {
+                        PIDList pidList;
+                        if (SUCCEEDED(pidList.GetData(selection))) {
+                            LPIDA pida = pidList;
+                            LPCITEMIDLIST parent = (LPCITEMIDLIST)((LPBYTE)pida + pida->aoffset[0]);
+                            for (int i = 1; i <= (int)pida->cidl; ++i) {
+                                LPCITEMIDLIST child = (LPCITEMIDLIST)((LPBYTE)pida + pida->aoffset[i]);
+                                LPITEMIDLIST abs = ILCombine(parent, child);
+                                WCHAR buf[MAX_PATH * 2] = {0};
+                                if (abs && SHGetPathFromIDListW(abs, buf) && buf[1] == L':')
+                                    selPaths.push_back(buf);
+                                if (abs) ILFree(abs);
+                            }
+                        }
+                        selection->Release();
+                    }
+                    MicpeFileOpsLog(L"desktop key vk=0x%02x ctrl=%d paths=%u", (unsigned)vk, ctrl ? 1 : 0, (unsigned)selPaths.size());
+                    if (vk == VK_F2 && _pShellView) {
+                        IFolderView2 *pfv2 = NULL;
+                        if (SUCCEEDED(_pShellView->QueryInterface(IID_IFolderView2, (void **)&pfv2))) {
+                            HRESULT hr = pfv2->DoRename();
+                            MicpeFileOpsLog(L"fileops rename DoRename hr=0x%08lx", hr);
+                            pfv2->Release();
+                        }
+                        return true;
+                    }
+                    if (vk == VK_DELETE && !selPaths.empty()) {
+                        MicpeFileOpsDelete(_hwnd, selPaths, shift);
+                        if (_pShellView) _pShellView->Refresh();
+                        return true;
+                    }
+                    if (ctrl && vk == 'C' && !selPaths.empty()) { MicpeFileOpsCopyCut(_hwnd, selPaths, false); return true; }
+                    if (ctrl && vk == 'X' && !selPaths.empty()) { MicpeFileOpsCopyCut(_hwnd, selPaths, true); return true; }
+                    if (ctrl && vk == 'V') {
+                        WCHAR desk[MAX_PATH] = {0};
+                        SHGetSpecialFolderPathW(_hwnd, desk, CSIDL_DESKTOPDIRECTORY, FALSE);
+                        MicpeFileOpsPaste(_hwnd, desk);
+                        if (_pShellView) _pShellView->Refresh();
+                        return true;
+                    }
+                    if (ctrl && vk == 'Z') {
+                        MicpeFileOpsUndo(_hwnd);
+                        if (_pShellView) _pShellView->Refresh();
+                        return true;
+                    }
+                }
+            }
             int rc = TranslateAccelerator(g_Globals._hwndShellView, _hAccel, lpmsg);
             if (rc != 0) return true;
             return _pShellView->TranslateAccelerator(lpmsg) == S_OK;
@@ -1381,6 +1446,7 @@ static HRESULT DoInvokeCommand(HWND hwnd, IContextMenu *pcm, UINT idCmd)
     cmi.nShow = SW_SHOWNORMAL;
 
     HRESULT hr = pcm->InvokeCommand(&cmi);
+    MicpeFileOpsLog(L"desktop background invoke id=%u hr=0x%08lx", idCmd, hr);
     return hr;
 }
 
@@ -1508,7 +1574,7 @@ void PrintMenuInfo(HMENU hmenu, IContextMenu *pcm, const TCHAR *space)
     for (int i = 0; i < count; i++)
     {
         if (GetMenuItemInfo(hmenu, i, TRUE, &mmi)) {
-            pcm->GetCommandString(i, GCS_VERBW, NULL, (char *)verbbuffer, MAX_PATH);
+            pcm->GetCommandString(mmi.wID - FCIDM_SHVIEWFIRST, GCS_VERBW, NULL, (char *)verbbuffer, MAX_PATH);
             GetMenuString(hmenu, mmi.wID, namebuffer, MAX_PATH, MF_BYCOMMAND);
             _log_(FmtString(TEXT("%s%d |%s|%s| %x"), space, mmi.wID, verbbuffer, namebuffer, mmi.hSubMenu));
             if (mmi.hSubMenu) {
@@ -1532,7 +1598,7 @@ void SetNewSubMenu(HMENU hmenu, HMENU hnewmenu, IContextMenu *pcm)
     {
         GetMenuItemInfo(hmenu, i, TRUE, &mmi);
         if (mmi.hSubMenu) {
-            pcm->GetCommandString(mmi.wID, GCS_VERBW, NULL, (char *)verbbuffer, MAX_PATH);
+            pcm->GetCommandString(mmi.wID - FCIDM_SHVIEWFIRST, GCS_VERBW, NULL, (char *)verbbuffer, MAX_PATH);
             if (wcscmp(verbbuffer, TEXT("MicpeNew")) == 0 || wcscmp(verbbuffer, TEXT("WinXNew")) == 0) {
                 Shell_MergeMenus(mmi.hSubMenu, hnewmenu, 1, FCIDM_WINXNEW, 0xffff, 0);
                 RemoveMenu(mmi.hSubMenu, 0, MF_BYPOSITION);
@@ -1722,6 +1788,27 @@ HRESULT DesktopShellView::DoDesktopContextMenu(int x, int y)
     } else if (idCmd == FCIDM_SHVIEWLAST - 1) {
         SetMenuCursorPos(-1, -1);
         explorer_about(_hwnd);
+    } else if (idCmd && idCmd < FCIDM_WINXNEW && _cm_ifs._pctxmenu &&
+               ([](IContextMenu *pcm, UINT id) {
+                    WCHAR verb[MAX_PATH] = {0};
+                    if (FAILED(pcm->GetCommandString(id - FCIDM_SHVIEWFIRST, GCS_VERBW, NULL, (char *)verb, MAX_PATH)))
+                        return false;
+                    return _wcsicmp(verb, L"paste") == 0 || _wcsicmp(verb, L"undo") == 0;
+                })(_cm_ifs._pctxmenu, idCmd)) {
+        // 503: background paste/undo are ours (shell copy engine /
+        // undo stack do not exist in the PE)
+        WCHAR verb[MAX_PATH] = {0};
+        _cm_ifs._pctxmenu->GetCommandString(idCmd - FCIDM_SHVIEWFIRST, GCS_VERBW, NULL, (char *)verb, MAX_PATH);
+        MicpeFileOpsLog(L"desktop background fileops-intercept verb='%s'", verb);
+        if (_wcsicmp(verb, L"paste") == 0) {
+            WCHAR desk[MAX_PATH] = {0};
+            SHGetSpecialFolderPathW(_hwnd, desk, CSIDL_DESKTOPDIRECTORY, FALSE);
+            MicpeFileOpsPaste(_hwnd, desk);
+        } else {
+            MicpeFileOpsUndo(_hwnd);
+        }
+        if (_pShellView) _pShellView->Refresh();
+        SetMenuCursorPos(-1, -1);
     } else if (idCmd) {
         IContextMenu *pcm = _cm_ifs._pctxmenu;
         String menuname;

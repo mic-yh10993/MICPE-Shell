@@ -1204,3 +1204,16 @@ protected:
 
 extern HRESULT ShellFolderContextMenu(IShellFolder *shell_folder, HWND hwndParent, int cidl,
                                       LPCITEMIDLIST *ppidl, int x, int y, CtxMenuInterfaces &cm_ifs, IShellView *psv = NULL);
+
+// MICPE-Shell self-implemented file operations (503): the shell32
+// IContextMenu verb route cannot complete in the SYSTEM-session
+// PE (rename is a view verb InvokeCommand no-ops; delete/paste
+// need token/recycle/dialog chains). These run token-free with
+// kernel32/user32 only; the Rust file window has the twin
+// implementation (plugins/explorer/src/fileops.rs).
+extern void MicpeFileOpsLog(const WCHAR *fmt, ...);
+extern bool MicpeFileOpsCopyCut(HWND hwnd, const std::vector<std::wstring> &paths, bool cut);
+extern bool MicpeFileOpsPaste(HWND hwnd, const std::wstring &destDir);
+extern bool MicpeFileOpsDelete(HWND hwnd, const std::vector<std::wstring> &paths, bool permanent);
+extern bool MicpeFileOpsUndo(HWND hwnd);
+extern void MicpeFileOpsProperties(HWND hwnd, const std::wstring &path);

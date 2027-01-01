@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE};
-use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVIS_SELECTED};
+use windows_sys::Win32::UI::Controls::{EM_SETSEL, LVM_GETITEMSTATE, LVM_GETNEXTITEM, LVIS_SELECTED, LVNI_SELECTED};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -183,9 +183,17 @@ pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
 }
 
 pub fn selection_count(s: &State) -> i32 {
-    folder_view2(s)
+    let n = folder_view2(s)
         .and_then(|fv| unsafe { fv.ItemCount(SVGIO_SELECTION).ok() })
-        .unwrap_or(0)
+        .unwrap_or(0);
+    if n == 0 && !s.h_listview.is_null() {
+        // same empty-selection race as selection_pidls
+        let lv = unsafe { SendMessageW(s.h_listview, 0x1032, 0, 0) } as i32; // LVM_GETSELECTEDCOUNT
+        if lv > 0 {
+            return lv;
+        }
+    }
+    n
 }
 
 /// Absolute PIDLs of the selection (caller owns them).
@@ -205,6 +213,37 @@ pub fn selection_pidls(s: &State) -> Vec<Pidl> {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    if out.is_empty() && !s.h_listview.is_null() {
+        // Fallback (CI/503): IFolderView2 can report an empty
+        // selection (status bar "0 items") while the listview
+        // visibly has a selection - after navigation/refresh
+        // races. The listview indices + IFolderView::Item are
+        // the ground truth the user sees (same route as
+        // open_item_index).
+        if let Some(view) = &s.view {
+            unsafe {
+                use windows::core::Interface as _;
+                if let Ok(fv1) = view.cast::<windows::Win32::UI::Shell::IFolderView>() {
+                    let mut idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, -1isize as WPARAM, LVNI_SELECTED as LPARAM) as i32;
+                    while idx >= 0 {
+                        if let Ok(rel) = fv1.Item(idx) {
+                            if let Some(folder) = &s.pidl {
+                                if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                                    out.push(abs);
+                                }
+                            }
+                        }
+                        idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, idx as WPARAM, LVNI_SELECTED as LPARAM) as i32;
+                    }
+                    log(&format!("selection fallback lv={:p} count={} selcount={} n={}",
+                        s.h_listview,
+                        SendMessageW(s.h_listview, 0x1004, 0, 0),
+                        SendMessageW(s.h_listview, 0x1032, 0, 0),
+                        out.len()));
                 }
             }
         }
@@ -268,49 +307,42 @@ pub fn invoke_verb(s: &mut State, verb: &str) {
         let wverb = wide(verb);
         ici.lpVerbW = windows::core::PCWSTR(wverb.as_ptr());
         ici.nShow = SW_SHOWNORMAL as i32;
-        let _ = cm.InvokeCommand(&ici as *const _ as *const _);
+        let r = cm.InvokeCommand(&ici as *const _ as *const _);
+        log(&format!("invoke_verb verb='{verb}' hr={:?}", r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
     }
     update_status(s);
     update_command_states(s);
 }
 
 pub fn do_paste(s: &mut State) {
-    let Some(folder) = &s.folder else { return };
-    unsafe {
-        let cm: windows::Win32::UI::Shell::IContextMenu = match folder.CreateViewObject(WHWND(s.hwnd as *mut c_void)) {
-            Ok(cm) => cm,
-            Err(_) => return,
-        };
-        let mut ici: windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX = std::mem::zeroed();
-        ici.cbSize = std::mem::size_of::<windows::Win32::UI::Shell::CMINVOKECOMMANDINFOEX>() as u32;
-        ici.fMask = 0x0000_4000;
-        ici.hwnd = WHWND(s.hwnd as *mut c_void);
-        ici.lpVerb = windows::core::PCSTR(b"paste\0".as_ptr());
-        ici.lpVerbW = windows::core::PCWSTR(wide("paste").as_ptr());
-        ici.nShow = SW_SHOWNORMAL as i32;
-        let _ = cm.InvokeCommand(&ici as *const _ as *const _);
-    }
-    update_status(s);
+    crate::fileops::do_paste(s);
 }
 
 pub fn do_rename(s: &mut State) {
-    if let Some(fv) = folder_view2(s) {
-        unsafe { let _ = fv.DoRename(); }
+    // Rename is a view verb: IFolderView2::DoRename starts the
+    // label edit; InvokeCommand("rename") is a no-op (503 root
+    // cause for right-click rename). Log the result and fall
+    // back to SVSI_EDIT on the focused item.
+    let Some(fv) = folder_view2(s) else {
+        log("fileops rename: no folder view");
+        return;
+    };
+    unsafe {
+        let r = fv.DoRename();
+        let failed = r.is_err();
+        log(&format!("fileops rename DoRename hr={:?} sel={}", r.map(|_| 0).unwrap_or_else(|e| e.code().0), selection_count(s)));
+        if failed {
+            let item = crate::selected_item_index(s);
+            if item >= 0 {
+                let r2 = fv.SelectItem(item, (SVSI_SELECT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_EDIT.0) as u32);
+                log(&format!("fileops rename SVSI_EDIT item={item} hr={:?}", r2.map(|_| 0).unwrap_or_else(|e| e.code().0)));
+            }
+        }
     }
 }
 
 pub fn do_properties(s: &mut State) {
-    log(&format!("do_properties sel={}", selection_count(s)));
-    if selection_count(s) > 0 {
-        invoke_verb(s, "properties");
-    } else if let Some(p) = &s.pidl {
-        let path = p.file_path();
-        if !path.is_empty() {
-            unsafe {
-                SHObjectProperties(s.hwnd, 2 /*SHOP_FILEPATH*/, wide(&path).as_ptr(), null_mut());
-            }
-        }
-    }
+    crate::fileops::do_properties(s);
 }
 
 // ---------------------------------------------------------------------------

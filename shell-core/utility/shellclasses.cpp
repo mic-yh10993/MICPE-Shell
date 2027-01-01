@@ -527,6 +527,485 @@ IContextMenu *CtxMenuInterfaces::query_interfaces(IContextMenu *pcm1)
 }
 
 
+// ---------------------------------------------------------------------------
+// MICPE-Shell self-implemented file operations (503 field failure:
+// right-click rename/delete/etc. could not complete in the PE).
+// Twin of plugins/explorer/src/fileops.rs; keep the log lines and
+// semantics in step. GPL-3.0-or-later.
+// ---------------------------------------------------------------------------
+#include <sddl.h>
+
+void MicpeFileOpsLog(const WCHAR *fmt, ...)
+{
+    WCHAR buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, ap);
+    va_end(ap);
+    WCHAR path[MAX_PATH];
+    if (GetTempPathW(MAX_PATH, path)) {
+        wcscat_s(path, L"micpe-open.log");
+        FILE *f = NULL;
+        if (_wfopen_s(&f, path, L"a") == 0 && f) {
+            fwprintf(f, L"core-fileops: %s\n", buf);
+            fclose(f);
+        }
+    }
+}
+
+namespace {
+
+struct MicpeUndoOp {
+    int kind; // 0 move pairs, 1 copy-created, 2 recycle triples
+    std::vector<std::wstring> a, b, c;
+};
+std::vector<MicpeUndoOp> &MicpeUndoStack()
+{
+    static std::vector<MicpeUndoOp> stack;
+    return stack;
+}
+void MicpePushUndo(const MicpeUndoOp &op)
+{
+    std::vector<MicpeUndoOp> &s = MicpeUndoStack();
+    s.push_back(op);
+    if (s.size() > 32)
+        s.erase(s.begin());
+    MicpeFileOpsLog(L"fileops undo-stack depth=%u", (unsigned)s.size());
+}
+
+std::wstring MicpeLeaf(const std::wstring &path)
+{
+    size_t pos = path.find_last_of(L"\\/");
+    return pos == std::wstring::npos ? path : path.substr(pos + 1);
+}
+bool MicpeExists(const std::wstring &path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+bool MicpeIsDir(const std::wstring &path)
+{
+    DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+unsigned long long MicpePathSize(const std::wstring &path, int depth = 0)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad))
+        return 0;
+    if (!(fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+    if (depth > 16)
+        return 0;
+    unsigned long long total = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW((path + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+            continue;
+        total += MicpePathSize(path + L"\\" + fd.cFileName, depth + 1);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return total;
+}
+bool MicpeRemovePath(const std::wstring &path)
+{
+    DWORD a = GetFileAttributesW(path.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES)
+        return false;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((path + L"\\*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                    continue;
+                MicpeRemovePath(path + L"\\" + fd.cFileName);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+        return RemoveDirectoryW(path.c_str()) != 0;
+    }
+    SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+    return DeleteFileW(path.c_str()) != 0;
+}
+bool MicpeCopyPath(const std::wstring &src, const std::wstring &dst)
+{
+    if (MicpeIsDir(src)) {
+        CreateDirectoryW(dst.c_str(), NULL);
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((src + L"\\*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE)
+            return MicpeExists(dst);
+        bool ok = true;
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L".."))
+                continue;
+            if (!MicpeCopyPath(src + L"\\" + fd.cFileName, dst + L"\\" + fd.cFileName))
+                ok = false;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+        return ok;
+    }
+    return CopyFileW(src.c_str(), dst.c_str(), FALSE) != 0;
+}
+bool MicpeMovePath(const std::wstring &src, const std::wstring &dst)
+{
+    if (MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_COPY_ALLOWED))
+        return true;
+    if (MicpeCopyPath(src, dst))
+        return MicpeRemovePath(src);
+    return false;
+}
+std::wstring MicpeUniqueDest(const std::wstring &dir, const std::wstring &name)
+{
+    size_t dot = name.find_last_of(L'.');
+    std::wstring stem = dot == std::wstring::npos ? name : name.substr(0, dot);
+    std::wstring ext = dot == std::wstring::npos ? L"" : name.substr(dot);
+    std::wstring cand = dir + L"\\" + stem + L" - 副本" + ext;
+    if (!MicpeExists(cand))
+        return cand;
+    for (int i = 2; i < 1000; ++i) {
+        WCHAR buf[MAX_PATH];
+        _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%s\\%s - 副本 (%d)%s",
+                     dir.c_str(), stem.c_str(), i, ext.c_str());
+        if (!MicpeExists(buf))
+            return buf;
+    }
+    return cand;
+}
+std::wstring MicpeCurrentSid()
+{
+    HANDLE tok = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok))
+        return L"S-1-5-18";
+    DWORD need = 0;
+    GetTokenInformation(tok, TokenUser, NULL, 0, &need);
+    std::vector<BYTE> buf(need > 64 ? need : 64);
+    std::wstring sid = L"S-1-5-18";
+    if (GetTokenInformation(tok, TokenUser, buf.data(), (DWORD)buf.size(), &need)) {
+        LPWSTR psz = NULL;
+        if (ConvertSidToStringSidW(((TOKEN_USER *)buf.data())->User.Sid, &psz) && psz) {
+            sid = psz;
+            LocalFree(psz);
+        }
+    }
+    CloseHandle(tok);
+    return sid;
+}
+bool MicpeRecycleOne(const std::wstring &path, std::wstring &rOut, std::wstring &iOut)
+{
+    if (path.size() < 3 || path[1] != L':')
+        return false;
+    std::wstring bin = path.substr(0, 2) + L"\\$Recycle.Bin\\" + MicpeCurrentSid();
+    // create $Recycle.Bin\<SID> level by level
+    CreateDirectoryW((path.substr(0, 2) + L"\\$Recycle.Bin").c_str(), NULL);
+    CreateDirectoryW(bin.c_str(), NULL);
+    if (!MicpeIsDir(bin))
+        return false;
+    std::wstring leaf = MicpeLeaf(path);
+    size_t dot = leaf.find_last_of(L'.');
+    std::wstring ext = dot == std::wstring::npos ? L"" : leaf.substr(dot);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    unsigned long long stamp = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    for (int i = 0; i < 100; ++i) {
+        WCHAR tag[64];
+        _snwprintf_s(tag, _countof(tag), _TRUNCATE, L"%llX%X", stamp & 0xFFFFFFFFFFFFULL, i);
+        std::wstring r = bin + L"\\$R" + tag + ext;
+        std::wstring ip = bin + L"\\$I" + tag + ext;
+        if (MicpeExists(r) || MicpeExists(ip))
+            continue;
+        // $I v2: version, size, deletion FILETIME, path chars, path
+        HANDLE hf = CreateFileW(ip.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (hf == INVALID_HANDLE_VALUE)
+            return false;
+        long long version = 2;
+        long long size = (long long)MicpePathSize(path);
+        int chars = (int)path.size() + 1;
+        DWORD wrote = 0;
+        WriteFile(hf, &version, 8, &wrote, NULL);
+        WriteFile(hf, &size, 8, &wrote, NULL);
+        WriteFile(hf, &ft, 8, &wrote, NULL);
+        WriteFile(hf, &chars, 4, &wrote, NULL);
+        WriteFile(hf, path.c_str(), chars * 2, &wrote, NULL);
+        CloseHandle(hf);
+        if (MoveFileExW(path.c_str(), r.c_str(), 0)) {
+            MicpeFileOpsLog(L"fileops recycle ok '%s' -> '%s'", path.c_str(), r.c_str());
+            rOut = r;
+            iOut = ip;
+            return true;
+        }
+        DeleteFileW(ip.c_str());
+        MicpeFileOpsLog(L"fileops recycle move failed '%s' err=%lu", path.c_str(), GetLastError());
+        return false;
+    }
+    return false;
+}
+
+} // namespace
+
+bool MicpeFileOpsCopyCut(HWND hwnd, const std::vector<std::wstring> &paths, bool cut)
+{
+    if (paths.empty())
+        return false;
+    size_t chars = 1;
+    for (size_t i = 0; i < paths.size(); ++i)
+        chars += paths[i].size() + 1;
+    HGLOBAL hdrop = GlobalAlloc(GMEM_MOVEABLE, 20 + chars * 2);
+    if (!hdrop)
+        return false;
+    BYTE *mem = (BYTE *)GlobalLock(hdrop);
+    if (!mem) {
+        GlobalFree(hdrop);
+        return false;
+    }
+    memset(mem, 0, 20 + chars * 2);
+    *(DWORD *)mem = 20;      // DROPFILES.pFiles
+    *(int *)(mem + 16) = 1;  // fWide
+    WCHAR *dst = (WCHAR *)(mem + 20);
+    for (size_t i = 0; i < paths.size(); ++i) {
+        wcscpy_s(dst, paths[i].size() + 1, paths[i].c_str());
+        dst += paths[i].size() + 1;
+    }
+    GlobalUnlock(hdrop);
+    HGLOBAL heff = GlobalAlloc(GMEM_MOVEABLE, 4);
+    if (heff) {
+        DWORD *m = (DWORD *)GlobalLock(heff);
+        if (m) {
+            *m = cut ? 2 : 1;
+            GlobalUnlock(heff);
+        }
+    }
+    bool ok = false;
+    if (OpenClipboard(hwnd)) {
+        EmptyClipboard();
+        ok = SetClipboardData(CF_HDROP, hdrop) != NULL;
+        if (ok && heff) {
+            UINT fmt = RegisterClipboardFormatW(L"Preferred DropEffect");
+            if (!fmt || !SetClipboardData(fmt, heff))
+                GlobalFree(heff);
+        } else if (heff) {
+            GlobalFree(heff);
+        }
+        CloseClipboard();
+    }
+    if (!ok)
+        GlobalFree(hdrop);
+    MicpeFileOpsLog(L"fileops %s paths=%u clipboard=%d first='%s'",
+                    cut ? L"cut" : L"copy", (unsigned)paths.size(), ok ? 1 : 0,
+                    paths[0].c_str());
+    return ok;
+}
+
+bool MicpeFileOpsPaste(HWND hwnd, const std::wstring &destDir)
+{
+    std::vector<std::wstring> paths;
+    bool cut = false;
+    if (OpenClipboard(hwnd)) {
+        HANDLE h = GetClipboardData(CF_HDROP);
+        if (h) {
+            UINT n = DragQueryFileW((HDROP)h, 0xFFFFFFFF, NULL, 0);
+            for (UINT i = 0; i < n; ++i) {
+                WCHAR buf[MAX_PATH * 2];
+                if (DragQueryFileW((HDROP)h, i, buf, _countof(buf)))
+                    paths.push_back(buf);
+            }
+            UINT fmt = RegisterClipboardFormatW(L"Preferred DropEffect");
+            HANDLE he = fmt ? GetClipboardData(fmt) : NULL;
+            if (he) {
+                DWORD *m = (DWORD *)GlobalLock(he);
+                if (m) {
+                    cut = (*m & 2) != 0;
+                    GlobalUnlock(he);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    if (paths.empty()) {
+        MicpeFileOpsLog(L"fileops paste: clipboard empty");
+        return false;
+    }
+    MicpeFileOpsLog(L"fileops paste dest='%s' paths=%u cut=%d",
+                    destDir.c_str(), (unsigned)paths.size(), cut ? 1 : 0);
+    MicpeUndoOp undo;
+    undo.kind = cut ? 0 : 1;
+    int okCount = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::wstring &src = paths[i];
+        if (!MicpeExists(src))
+            continue;
+        std::wstring dst = destDir + L"\\" + MicpeLeaf(src);
+        if (dst == src) {
+            if (cut)
+                continue;
+            dst = MicpeUniqueDest(destDir, MicpeLeaf(src));
+        } else if (MicpeExists(dst)) {
+            std::wstring parent = src.substr(0, src.find_last_of(L"\\/"));
+            if (parent == destDir && !cut) {
+                dst = MicpeUniqueDest(destDir, MicpeLeaf(src));
+            } else {
+                std::wstring text = L"目标已存在同名项目：\n" + dst +
+                                    L"\n\n是 = 替换，否 = 跳过，取消 = 取消全部";
+                int r = MessageBoxW(hwnd, text.c_str(), L"替换或跳过文件",
+                                    MB_YESNOCANCEL | MB_ICONWARNING);
+                MicpeFileOpsLog(L"fileops conflict dst='%s' answer=%d", dst.c_str(), r);
+                if (r == IDCANCEL)
+                    break;
+                if (r != IDYES)
+                    continue;
+                MicpeRemovePath(dst);
+            }
+        }
+        bool ok = cut ? MicpeMovePath(src, dst) : MicpeCopyPath(src, dst);
+        MicpeFileOpsLog(L"fileops paste %s '%s' -> '%s'", ok ? L"ok" : L"failed",
+                        src.c_str(), dst.c_str());
+        if (ok) {
+            ++okCount;
+            undo.a.push_back(src);
+            undo.b.push_back(dst);
+            SHChangeNotify(cut ? SHCNE_RENAMEITEM : SHCNE_CREATE, SHCNF_PATH,
+                           dst.c_str(), NULL);
+        } else {
+            MessageBoxW(hwnd, (L"无法" + std::wstring(cut ? L"移动 " : L"复制 ") +
+                               MicpeLeaf(src)).c_str(),
+                        L"文件操作", MB_OK | MB_ICONERROR);
+        }
+    }
+    if (cut && okCount > 0 && OpenClipboard(hwnd)) {
+        EmptyClipboard();
+        CloseClipboard();
+    }
+    if (!undo.b.empty())
+        MicpePushUndo(undo);
+    MicpeFileOpsLog(L"fileops paste done ok=%d/%u", okCount, (unsigned)paths.size());
+    return okCount > 0;
+}
+
+bool MicpeFileOpsDelete(HWND hwnd, const std::vector<std::wstring> &paths, bool permanent)
+{
+    if (paths.empty())
+        return false;
+    std::wstring names;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        if (i)
+            names += L"\n";
+        names += MicpeLeaf(paths[i]);
+    }
+    std::wstring text = permanent
+        ? L"确定要永久删除以下项目吗？此操作无法撤销。\n\n" + names
+        : L"确定要删除以下项目吗？\n\n" + names;
+    int r = MessageBoxW(hwnd, text.c_str(),
+                        permanent ? L"永久删除文件" : L"删除文件",
+                        MB_YESNO | MB_ICONWARNING);
+    MicpeFileOpsLog(L"fileops delete confirm permanent=%d paths=%u answer=%d",
+                    permanent ? 1 : 0, (unsigned)paths.size(), r);
+    if (r != IDYES)
+        return false;
+    MicpeUndoOp undo;
+    undo.kind = 2;
+    int okCount = 0;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const std::wstring &path = paths[i];
+        if (!MicpeExists(path))
+            continue;
+        std::wstring rp, ip;
+        if (!permanent && MicpeRecycleOne(path, rp, ip)) {
+            undo.a.push_back(path);
+            undo.b.push_back(rp);
+            undo.c.push_back(ip);
+            ++okCount;
+            SHChangeNotify(SHCNE_DELETE, SHCNF_PATH, path.c_str(), NULL);
+            continue;
+        }
+        if (!permanent)
+            MicpeFileOpsLog(L"fileops delete recycle unavailable, permanent fallback '%s'", path.c_str());
+        if (MicpeRemovePath(path)) {
+            ++okCount;
+            MicpeFileOpsLog(L"fileops delete permanent ok '%s'", path.c_str());
+            SHChangeNotify(SHCNE_DELETE, SHCNF_PATH, path.c_str(), NULL);
+        } else {
+            MicpeFileOpsLog(L"fileops delete failed '%s' err=%lu", path.c_str(), GetLastError());
+            MessageBoxW(hwnd, (L"无法删除 " + MicpeLeaf(path)).c_str(),
+                        L"删除文件", MB_OK | MB_ICONERROR);
+        }
+    }
+    if (!undo.a.empty())
+        MicpePushUndo(undo);
+    MicpeFileOpsLog(L"fileops delete done ok=%d/%u", okCount, (unsigned)paths.size());
+    return okCount > 0;
+}
+
+bool MicpeFileOpsUndo(HWND hwnd)
+{
+    (void)hwnd;
+    std::vector<MicpeUndoOp> &s = MicpeUndoStack();
+    if (s.empty()) {
+        MicpeFileOpsLog(L"fileops undo: stack empty");
+        return false;
+    }
+    MicpeUndoOp op = s.back();
+    s.pop_back();
+    int ok = 0;
+    if (op.kind == 0) {
+        for (size_t i = 0; i < op.a.size(); ++i) {
+            if (MicpeExists(op.b[i]) && !MicpeExists(op.a[i]) && MicpeMovePath(op.b[i], op.a[i])) {
+                ++ok;
+                MicpeFileOpsLog(L"fileops undo move '%s' -> '%s'", op.b[i].c_str(), op.a[i].c_str());
+            }
+        }
+    } else if (op.kind == 1) {
+        for (size_t i = 0; i < op.b.size(); ++i) {
+            if (MicpeRemovePath(op.b[i])) {
+                ++ok;
+                MicpeFileOpsLog(L"fileops undo copy removed '%s'", op.b[i].c_str());
+            }
+        }
+    } else {
+        for (size_t i = 0; i < op.a.size(); ++i) {
+            if (MicpeExists(op.b[i]) && !MicpeExists(op.a[i]) &&
+                MoveFileExW(op.b[i].c_str(), op.a[i].c_str(), MOVEFILE_COPY_ALLOWED)) {
+                DeleteFileW(op.c[i].c_str());
+                ++ok;
+                MicpeFileOpsLog(L"fileops undo recycle '%s' -> '%s'", op.b[i].c_str(), op.a[i].c_str());
+            }
+        }
+    }
+    MicpeFileOpsLog(L"fileops undo done ok=%d depth=%u", ok, (unsigned)s.size());
+    return ok > 0;
+}
+
+void MicpeFileOpsProperties(HWND hwnd, const std::wstring &path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA fad = {0};
+    GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad);
+    bool isDir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    std::wstring leaf = MicpeLeaf(path);
+    size_t dot = leaf.find_last_of(L'.');
+    std::wstring kind = isDir ? L"文件夹"
+        : (dot == std::wstring::npos ? L"文件" : leaf.substr(dot + 1) + L" 文件");
+    std::wstring parent = path.substr(0, path.find_last_of(L"\\/"));
+    unsigned long long size = MicpePathSize(path);
+    SYSTEMTIME st;
+    WCHAR when[64] = L"-";
+    FILETIME local;
+    if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &local) &&
+        FileTimeToSystemTime(&local, &st)) {
+        _snwprintf_s(when, _countof(when), _TRUNCATE, L"%04d-%02d-%02d %02d:%02d:%02d",
+                     st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    }
+    WCHAR text[2048];
+    _snwprintf_s(text, _countof(text), _TRUNCATE,
+                 L"名称：%s\n类型：%s\n位置：%s\n大小：%llu 字节\n修改时间：%s\n只读：%s",
+                 leaf.c_str(), kind.c_str(), parent.c_str(), size, when,
+                 (fad.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? L"是" : L"否");
+    MicpeFileOpsLog(L"fileops properties self-dialog path='%s' size=%llu", path.c_str(), size);
+    MessageBoxW(hwnd, text, (leaf + L" 属性").c_str(), MB_OK | MB_ICONINFORMATION);
+}
+
+
 HRESULT ShellFolderContextMenu(IShellFolder *shell_folder, HWND hwndParent, int cidl,
                                LPCITEMIDLIST *apidl, int x, int y, CtxMenuInterfaces &cm_ifs, IShellView *psv)
 {
@@ -555,16 +1034,50 @@ HRESULT ShellFolderContextMenu(IShellFolder *shell_folder, HWND hwndParent, int 
 
                 if (idCmd) {
                     WCHAR namebuffer[MAX_PATH + 1] = {0};
-                    pcm->GetCommandString(idCmd, GCS_VERBW, NULL, (char *)namebuffer, MAX_PATH);
-                    //GetMenuString(hmenu, idCmd, namebuffer, MAX_PATH, MF_BYCOMMAND);
+                    // 503 root cause (desktop rename): GetCommandString
+                    // takes the verb *offset*, not the menu id. Passing
+                    // idCmd (FCIDM_SHVIEWFIRST-based) always failed, so
+                    // "rename" never matched and fell through to
+                    // InvokeCommand, which no-ops the view verb.
+                    pcm->GetCommandString(idCmd - FCIDM_SHVIEWFIRST, GCS_VERBW, NULL, (char *)namebuffer, MAX_PATH);
+                    // filesystem paths of the selection, for the
+                    // self-implemented file verbs below
+                    std::vector<std::wstring> selPaths;
+                    for (int i = 0; i < cidl; ++i) {
+                        STRRET sr;
+                        if (SUCCEEDED(shell_folder->GetDisplayNameOf(apidl[i],
+                                SHGDN_FORPARSING, &sr))) {
+                            WCHAR buf[MAX_PATH * 2] = {0};
+                            if (SUCCEEDED(StrRetToBufW(&sr, apidl[i], buf, _countof(buf))) &&
+                                buf[1] == L':')
+                                selPaths.push_back(buf);
+                        }
+                    }
+                    bool shiftDown = GetKeyState(VK_SHIFT) < 0;
                     if (_wcsicmp(namebuffer, L"rename") == 0) {
+                        MicpeFileOpsLog(L"context menu fileops-intercept verb='rename' paths=%u", (unsigned)selPaths.size());
                         if (psv) {
                             IFolderView2 *pfv2 = NULL;
                             hr = psv->QueryInterface(IID_IFolderView2, (void**)&pfv2);
                             if (SUCCEEDED(hr)) {
-                                pfv2->DoRename();
+                                hr = pfv2->DoRename();
+                                MicpeFileOpsLog(L"fileops rename DoRename hr=0x%08lx", hr);
+                                pfv2->Release();
                             }
                         }
+                    } else if (!selPaths.empty() && _wcsicmp(namebuffer, L"delete") == 0) {
+                        MicpeFileOpsLog(L"context menu fileops-intercept verb='delete'");
+                        MicpeFileOpsDelete(hwndParent, selPaths, shiftDown);
+                        if (psv) psv->Refresh();
+                    } else if (!selPaths.empty() && _wcsicmp(namebuffer, L"cut") == 0) {
+                        MicpeFileOpsLog(L"context menu fileops-intercept verb='cut'");
+                        MicpeFileOpsCopyCut(hwndParent, selPaths, true);
+                    } else if (!selPaths.empty() && _wcsicmp(namebuffer, L"copy") == 0) {
+                        MicpeFileOpsLog(L"context menu fileops-intercept verb='copy'");
+                        MicpeFileOpsCopyCut(hwndParent, selPaths, false);
+                    } else if (!selPaths.empty() && _wcsicmp(namebuffer, L"properties") == 0) {
+                        MicpeFileOpsLog(L"context menu fileops-intercept verb='properties'");
+                        MicpeFileOpsProperties(hwndParent, selPaths[0]);
                     } else {
                         CMINVOKECOMMANDINFO cmi = { 0 };
                         cmi.cbSize = sizeof(CMINVOKECOMMANDINFO);
@@ -576,6 +1089,7 @@ HRESULT ShellFolderContextMenu(IShellFolder *shell_folder, HWND hwndParent, int 
                         cmi.nShow = SW_SHOWNORMAL;
 
                         hr = pcm->InvokeCommand(&cmi);
+                        MicpeFileOpsLog(L"context menu invoke verb='%s' hr=0x%08lx", namebuffer, hr);
                         if (hr == COPYENGINE_E_USER_CANCELLED) hr = S_OK;
                     }
                 } else {
