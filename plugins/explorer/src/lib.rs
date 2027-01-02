@@ -33,7 +33,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
-use windows_sys::Win32::UI::Controls::{LVM_GETVIEW, LVM_GETCOUNTPERPAGE, LVM_GETTOPINDEX, LVM_ISGROUPVIEWENABLED, LV_VIEW_DETAILS, LV_VIEW_LIST};
+use windows_sys::Win32::UI::Controls::{LVM_GETVIEW, LVM_GETCOUNTPERPAGE, LVM_GETTOPINDEX, LVM_ISGROUPVIEWENABLED, LV_VIEW_DETAILS, CDDS_ITEMPREPAINT, CDRF_NOTIFYPOSTPAINT, CDRF_NOTIFYITEMDRAW};
 use windows_sys::Win32::UI::Controls::{EM_GETMARGINS, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -431,13 +431,13 @@ pub struct State {
     // 503 flicker/freeze fix: change notifications are coalesced
     // into one deferred Refresh (timer 78) instead of a synchronous
     // full re-enumeration per event. refresh_gen invalidates the
-    // per-index item-path cache after a refresh reorders items;
-    // pidl_hex caches the folder identity paint used to re-hex
-    // per visible item per frame.
+    // per-index item-path cache after a refresh reorders items.
     pub refresh_pending_since: Option<std::time::Instant>,
     pub refresh_coalesced: u32,
     pub refresh_gen: u64,
-    pub pidl_hex: String,
+    // The native control knows the dirty items even for non-contiguous
+    // layouts (tiles, grouped lists, horizontally scrolling columns).
+    paint_rows: std::cell::RefCell<Vec<i32>>,
 }
 
 impl State {
@@ -701,7 +701,7 @@ pub fn run() {
             refresh_pending_since: None,
             refresh_coalesced: 0,
             refresh_gen: 0,
-            pidl_hex: String::new(),
+            paint_rows: std::cell::RefCell::new(Vec::new()),
         });
         let state_ptr = Box::into_raw(state);
 
@@ -746,8 +746,8 @@ pub fn run() {
         // Show the frame BEFORE the first navigation: DefView defers
         // enumeration while its parent chain is hidden (the base host
         // window is created WS_VISIBLE for the same reason), so a
-        // hidden frame would leave the view empty. On navigation
-        // failure the process exits and the base falls back.
+        // hidden frame would leave the view empty. The launcher reports
+        // the process exit code if initial navigation fails.
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         let hr = browser::navigate(s, target, true);
@@ -775,12 +775,7 @@ pub fn run() {
         s.signal_ready();
 
         let mut msg: MSG = std::mem::zeroed();
-        let mut loop_n = 0;
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            loop_n += 1;
-            if loop_n <= 60 {
-                log(&format!("loop[{loop_n}] msg=0x{:04X} hwnd={:p}", msg.message, msg.hwnd));
-            }
             if !pretranslate(s, &msg) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
@@ -1011,8 +1006,7 @@ unsafe extern "system" {
 // SHGetFileInfo (or any shell extraction) on the UI thread: each
 // item draws the placeholder request_file_icon returns at once,
 // and WM_FE_ICON_READY replaces it with the resolved icon and
-// repaints only the affected icon rects. Item paths are cached
-// per (folder, item count) so paint does no per-item COM calls.
+// invalidates the visible view. Resolve a path only on cache miss.
 // The navigation pane keeps the synchronous known() direct-read
 // route (chrome::draw_glyph). GPL-3.0-or-later.
 // ---------------------------------------------------------------------------
@@ -1026,126 +1020,50 @@ enum IconSlot {
 thread_local! {
     static ICON_SLOTS: std::cell::RefCell<std::collections::HashMap<(String, i32), IconSlot>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
-    // 503 fix: per-index item paths, filled incrementally for the
-    // items paint actually asks about. The old cache rebuilt the
-    // whole folder (one COM Item(i) + ILCombine + is_dir per item,
-    // thousands in System32) synchronously inside paint whenever
-    // the count changed, and stayed stale by position when a
-    // refresh reordered items at the same count. Key is
-    // (folder hex, item count, refresh generation).
-    static ITEM_PATHS: std::cell::RefCell<((String, i32, u64), std::collections::HashMap<i32, (String, bool)>)> =
-        std::cell::RefCell::new(((String::new(), -1, 0), std::collections::HashMap::new()));
-    static ITEM_PATHS_META: std::cell::RefCell<(String, i32, Option<std::time::Instant>)> =
-        std::cell::RefCell::new((String::new(), -1, None));
+    // No folder hex allocation per item and no COM call under RefCell's
+    // borrow. Comparing the actual label catches same-count reordering.
+    static ITEM_PATHS: std::cell::RefCell<((usize, u64), std::collections::HashMap<i32, (String, String)>)> =
+        std::cell::RefCell::new(((0, 0), std::collections::HashMap::new()));
 }
 
-/// One list item's (path, is_folder), resolved lazily per index
-/// and cached until the folder, count, or refresh generation
-/// changes. Paint therefore never enumerates the whole folder:
-/// a 4000-item System32 costs only the visible rows' lookups.
-fn cached_item_path(s: &State, item: i32) -> (String, bool) {
-    if item < 0 {
-        return (String::new(), false);
+// Item(i) follows listview order; Items(SVGIO_ALLVIEW) does not. Rename
+// must query the current path, not trust an index saved by an earlier paint.
+fn item_path(s: &State, item: i32) -> Option<String> {
+    use windows::core::Interface as _;
+    let folder = s.pidl.as_ref()?;
+    let fv = s.view.as_ref()?.cast::<windows::Win32::UI::Shell::IFolderView>().ok()?;
+    unsafe {
+        let rel = Pidl::from_raw(fv.Item(item).ok()? as *mut ITEMIDLIST)?;
+        let abs = Pidl::from_raw(ILCombine(folder.as_ptr(), rel.as_ptr()))?;
+        let path = abs.file_path();
+        Some(if path.is_empty() { abs.name(SIGDN_DESKTOPABSOLUTEPARSING) } else { path })
     }
-    let folder_hex = if !s.pidl_hex.is_empty() {
-        s.pidl_hex.clone()
-    } else {
-        s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default()
-    };
-    let count = ITEM_PATHS_META.with_borrow_mut(|(hex, count, tick)| {
-        // Re-check the item count at most twice a second, and
-        // immediately on a folder change; paint reads the cache.
-        let stale = tick.map(|t| t.elapsed().as_millis() >= 500).unwrap_or(true);
-        if *hex != folder_hex || stale {
-            *hex = folder_hex.clone();
-            *tick = Some(std::time::Instant::now());
-            *count = commands::folder_view2(s)
-                .and_then(|fv| unsafe { fv.ItemCount(windows::Win32::UI::Shell::SVGIO_ALLVIEW).ok() })
-                .unwrap_or(0);
-        }
-        *count
-    });
-    let key = (folder_hex, count, s.refresh_gen);
+}
+
+fn cached_item_path(s: &State, item: i32, label: &str) -> String {
+    let key = (s.h_listview as usize, s.refresh_gen);
     if let Some(hit) = ITEM_PATHS.with_borrow(|(k, v)| {
-        if *k == key { v.get(&item).cloned() } else { None }
-    }) {
-        return hit;
-    }
-    // Cache miss for this index only: one Item(i) lookup.
-    // Paths are indexed by listview position, so they must come
-    // from IFolderView::Item(i); Items(SVGIO_ALLVIEW) order
-    // differs (run 287).
-    let mut path = String::new();
-    if let Some(fv) = commands::folder_view2(s) {
-        unsafe {
-            use windows::core::Interface as _;
-            if let Ok(fv1) = fv.cast::<windows::Win32::UI::Shell::IFolderView>() {
-                if let Ok(rel) = fv1.Item(item) {
-                    let rel = Pidl::from_raw(rel as *mut ITEMIDLIST);
-                    if let (Some(folder), Some(rel)) = (s.pidl.as_ref(), rel) {
-                        if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel.as_ptr())) {
-                            path = abs.file_path();
-                            if path.is_empty() {
-                                path = abs.name(SIGDN_DESKTOPABSOLUTEPARSING);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // Only a hint for the placeholder. Never stat paths (possibly offline
-    // drives or UNC names) in paint. The worker resolves real directories.
-    let is_folder = path.starts_with("::{") || path.starts_with("shell:") || path.ends_with(['\\', '/']);
-    let out = (path, is_folder);
+        if *k != key { return None; }
+        let (old, path) = v.get(&item)?;
+        (old == label).then(|| path.clone())
+    }) { return hit; }
+    let path = item_path(s, item).unwrap_or_default();
+    if path.is_empty() { return path; }
     ITEM_PATHS.with_borrow_mut(|(k, v)| {
         if *k != key {
             *k = key;
             v.clear();
             ICON_SLOTS.with_borrow_mut(|slots| slots.clear());
         }
-        // Bound the cache: visible-window lookups only in
-        // practice; a scroll through a huge folder must not
-        // grow it without limit.
-        if v.len() < 4096 {
-            v.insert(item, out.clone());
-        }
+        // Keep caching after scrolling past row 4096, not just at the top.
+        if v.len() >= 4096 { v.clear(); }
+        v.insert(item, (label.to_owned(), path.clone()));
     });
-    out
+    path
 }
 
-/// Built-in icon kind for one list item (folder / drive / by extension).
-fn fallback_kind(s: &State, item: i32, text: &str) -> &'static str {
-    let (path, is_folder) = cached_item_path(s, item);
-    let low = path.to_lowercase();
-    let b = path.as_bytes();
-    if b.len() >= 2 && b[1] == b':' && b.len() <= 3 {
-        return "drive";
-    }
-    if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
-        return "thispc";
-    }
-    if low.contains("645ff040-5081-101b-9f08-00aa002f954e") {
-        return "recycle";
-    }
-    if is_folder {
-        return if low.ends_with("\\desktop") {
-            "desktop"
-        } else if low.ends_with("\\documents") {
-            "documents"
-        } else if low.ends_with("\\downloads") {
-            "downloads"
-        } else if low.ends_with("\\pictures") {
-            "pictures"
-        } else if low.ends_with("\\music") {
-            "music"
-        } else if low.ends_with("\\videos") {
-            "videos"
-        } else {
-            "folder"
-        };
-    }
-    let name = if path.is_empty() { text } else { &path };
+/// Only used when no path is available. Known paths use the async chain.
+fn fallback_kind(name: &str) -> &'static str {
     let ext = std::path::Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "bmp" | "gif" | "webp" | "tif" | "tiff" | "heic" | "avif" => "image",
@@ -1226,11 +1144,11 @@ unsafe fn draw_item_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) 
     // at every rect size the layout happens to produce.
     let raw = w.min(h).clamp(12, 64);
     let px = [16, 24, 32, 48, 64].into_iter().find(|&q| q >= raw).unwrap_or(64);
-    let (path, _) = cached_item_path(s, item);
+    let path = cached_item_path(s, item, text);
     let icon = if !path.is_empty() {
         async_icon(s, &path, px)
     } else {
-        winrust_common::shell_icon::known(fallback_kind(s, item, text), px)
+        winrust_common::shell_icon::known(fallback_kind(text), px)
     };
     if icon != 0 {
         DrawIconEx(hdc, rc.left + (w - px) / 2, rc.top + (h - px) / 2, icon as HICON, px, px, 0, null_mut(), DI_NORMAL);
@@ -1443,7 +1361,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     let mut len = 0usize;
                     while *psz.add(len) != 0 && len < 260 { len += 1; }
                     let new_leaf = String::from_utf16_lossy(std::slice::from_raw_parts(psz, len));
-                    let (old_path, _) = cached_item_path(s, item);
+                    let old_path = item_path(s, item).unwrap_or_default();
                     if !new_leaf.is_empty() && !old_path.is_empty() {
                         let parent = std::path::Path::new(&old_path).parent().map(|v| v.to_path_buf());
                         if let Some(parent) = parent {
@@ -1491,56 +1409,48 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     let s = &*(refdata as *const State);
                     let lv = *(lp as *const HWND);
                     let hdc = *((lp as *const u8).add(32) as *const HDC);
-                    // v0.7.8: postpaint draws every item's icon
-                    // through the async route (placeholder first,
-                    // resolved icon after WM_FE_ICON_READY); dark
-                    // also repaints labels. No SHGetFileInfo, no
-                    // per-item COM on this path.
+                    // The final pass covers only the dirty native items.
+                    // Never retain a RefCell borrow across a window message.
                     if !hdc.is_null() {
                         let count = SendMessageW(lv, 0x1004, 0, 0) as i32;
                         let font = SendMessageW(lv, WM_GETFONT, 0, 0);
                         let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
                         SetBkMode(hdc, TRANSPARENT as i32);
                         SetTextColor(hdc, s.theme.text);
-                        // Only flat Details/List views have a contiguous page.
-                        // Keep partially visible edge rows/columns. With icons
-                        // or groups the display order can differ from indices.
                         let mut lvrc: RECT = std::mem::zeroed();
                         GetClientRect(lv, &mut lvrc);
                         let view = SendMessageW(lv, LVM_GETVIEW, 0, 0) as u32;
-                        let rows = if matches!(view, LV_VIEW_DETAILS | LV_VIEW_LIST)
+                        let mut rows = s.paint_rows.take();
+                        // Some older controls omit item notifications. Only
+                        // a flat report view has a reliable linear fallback.
+                        if rows.is_empty() && view == LV_VIEW_DETAILS
                             && SendMessageW(lv, LVM_ISGROUPVIEWENABLED, 0, 0) == 0 {
                             let first = SendMessageW(lv, LVM_GETTOPINDEX, 0, 0) as i32;
                             let page = SendMessageW(lv, LVM_GETCOUNTPERPAGE, 0, 0) as i32;
                             if first >= 0 && first < count && page > 0 {
-                                let margin = if view == LV_VIEW_LIST {
-                                    let mut bounds: RECT = std::mem::zeroed();
-                                    SendMessageW(lv, LVM_GETITEMRECT, first as WPARAM, &mut bounds as *mut _ as LPARAM);
-                                    (lvrc.bottom / (bounds.bottom - bounds.top).max(1)) + 1
-                                } else { 1 };
-                                (first - margin).max(0)..count.min(first.saturating_add(page).saturating_add(margin))
-                            } else { 0..count }
-                        } else { 0..count };
+                                rows.extend((first - 1).max(0)..count.min(first.saturating_add(page).saturating_add(1)));
+                            }
+                        }
                         let mut fetched = 0;
-                        for item in rows.clone() {
+                        for &item in &rows {
+                            if item < 0 || item >= count { continue; }
                             let mut lrc: RECT = std::mem::zeroed();
                             lrc.left = 2; // LVIR_LABEL
                             if SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut lrc as *mut _ as LPARAM) == 0 {
                                 continue;
                             }
-                            if lrc.bottom <= lvrc.top || lrc.top >= lvrc.bottom || lrc.right <= lvrc.left {
-                                continue;
-                            }
                             let mut irc: RECT = std::mem::zeroed();
                             irc.left = 1; // LVIR_ICON
                             SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM);
-                            if irc.left.min(lrc.left) >= lvrc.right { continue; }
+                            let visible = |r: &RECT| r.bottom > lvrc.top && r.top < lvrc.bottom
+                                && r.right > lvrc.left && r.left < lvrc.right;
+                            if !visible(&lrc) && !visible(&irc) { continue; }
                             fetched += 1;
                             let st = SendMessageW(lv, LVM_GETITEMSTATE, item as WPARAM, LVIS_SELECTED as LPARAM);
                             let face = if st & LVIS_SELECTED as isize != 0 { s.theme.sel_bg } else { s.theme.view_bg };
                             let mut text = [0u16; 260];
                             let mut lvi: LVITEMW = std::mem::zeroed();
-                            lvi.mask = LVIF_TEXT | 0x0002;
+                            lvi.mask = LVIF_TEXT;
                             lvi.iItem = item;
                             lvi.pszText = text.as_mut_ptr();
                             lvi.cchTextMax = 260;
@@ -1566,6 +1476,8 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                                 }
                             }
                         }
+                        rows.clear();
+                        s.paint_rows.replace(rows);
                         if !of.is_null() {
                             SelectObject(hdc, of);
                         }
@@ -1577,6 +1489,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                     // the system window colour; repaint it with our
                     // view background before items draw over it.
                     let s = &*(refdata as *const State);
+                    s.paint_rows.borrow_mut().clear();
                     let lv = *(lp as *const HWND);
                     let hdc = *((lp as *const u8).add(32) as *const HDC);
                     let rc = *((lp as *const u8).add(40) as *const RECT);
@@ -1587,11 +1500,15 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         FillRect(hdc, &fr, brush);
                         DeleteObject(brush as _);
                     }
-                    return r | 0x10; // CDRF_NOTIFYPOSTPAINT: need the postpaint stage
+                    return r | (CDRF_NOTIFYITEMDRAW | CDRF_NOTIFYPOSTPAINT) as LRESULT;
                 }
                 if stage & 0x00010000 != 0 || stage & 0x00020000 != 0 {
                     let s = &*(refdata as *const State);
                     let p = lp as *mut u8;
+                    if stage == CDDS_ITEMPREPAINT {
+                        let item = *(p.add(56) as *const usize) as i32;
+                        s.paint_rows.borrow_mut().push(item);
+                    }
                     *(p.add(80) as *mut u32) = s.theme.text;
                     *(p.add(84) as *mut u32) = s.theme.view_bg;
                     // DefView paints the name-column label background
@@ -2061,9 +1978,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             create_controls(s);
             return 0;
         }
-        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
-            log(&format!("wndproc entry msg=0x{msg:04X} wp={wp} hwnd={hwnd:p} userdata={:p}", state_of(hwnd)));
-        }
         if msg == WM_SYSCOMMAND {
             // Handle before the state check: taskbar minimize/restore
             // must work even if frame state lookup ever fails.
@@ -2081,7 +1995,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let s = &mut *sp;
         if msg == WM_SETTEXT || msg == WM_GETTEXT || msg == WM_GETTEXTLENGTH {
             let r = DefWindowProcW(hwnd, msg, wp, lp);
-            log(&format!("wndproc text msg=0x{msg:04X} wp={wp} -> {r}"));
             if msg == WM_SETTEXT {
                 // v0.7.8: DefWindowProc redraws the system caption
                 // (Win7 buttons) on a text change; our caption is
@@ -2136,9 +2049,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 _ => {}
             }
-        }
-        if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP {
-            log(&format!("pre-match msg=0x{msg:04X} stylemsg=0x{:04X}", winrust_common::style::msg()));
         }
         if msg == winrust_common::style::msg() {
             s.theme = load_theme();
@@ -2215,10 +2125,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         if msg == WM_LBUTTONDOWN {
-            log("LBUTTONDOWN pre-match handler");
             let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
             let (zone, sub) = chrome::hit_test(s, pt);
-            log(&format!("LBUTTONDOWN pt={} ,{} zone={zone} sub={sub}", pt.x, pt.y));
             s.press_zone = zone;
             s.press_sub = sub;
             if zone != chrome::ZONE_NONE { SetCapture(hwnd); }
@@ -2226,7 +2134,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         if msg == WM_LBUTTONUP {
-            log("LBUTTONUP pre-match handler");
             if s.drag_ht != 0 {
                 log(&format!("drag end ht={} (client up)", s.drag_ht));
                 drag_end(s);
@@ -2239,7 +2146,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             s.press_sub = -1;
             ReleaseCapture();
             s.invalidate();
-            log(&format!("LBUTTONUP pt={} ,{} zone={zone} sub={sub} press={pz}/{ps}", pt.x, pt.y));
             if zone == pz && zone != chrome::ZONE_NONE {
                 chrome::on_click(s, zone, sub, ps);
             }
@@ -2357,31 +2263,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     return 0;
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
-            }
-            WM_LBUTTONDOWN => {
-                log("LBUTTONDOWN arm entered");
-                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-                let (zone, sub) = chrome::hit_test(s, pt);
-                log(&format!("LBUTTONDOWN pt={} ,{} zone={zone} sub={sub}", pt.x, pt.y));
-                s.press_zone = zone;
-                s.press_sub = sub;
-                if zone != chrome::ZONE_NONE { SetCapture(hwnd); }
-                s.invalidate();
-                0
-            }
-            WM_LBUTTONUP => {
-                let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-                let (zone, sub) = chrome::hit_test(s, pt);
-                let (pz, ps) = (s.press_zone, s.press_sub);
-                s.press_zone = chrome::ZONE_NONE;
-                s.press_sub = -1;
-                ReleaseCapture();
-                s.invalidate();
-                log(&format!("LBUTTONUP pt={} ,{} zone={zone} sub={sub} press={pz}/{ps}", pt.x, pt.y));
-                if zone == pz && zone != chrome::ZONE_NONE {
-                    chrome::on_click(s, zone, sub, ps);
-                }
-                0
             }
             WM_MOUSEWHEEL => {
                 let mut pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };

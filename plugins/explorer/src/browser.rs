@@ -1005,7 +1005,6 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         // DefView presents items in raw enumeration order, so a
         // refresh of a large folder visibly reshuffled rows.
         commands::set_sort(s, s.sort_field, s.sort_asc, false);
-        s.pidl_hex = s.pidl.as_ref().map(|p| p.to_hex()).unwrap_or_default();
         s.refresh_gen = s.refresh_gen.wrapping_add(1);
         cancel_pending_refresh(s);
         register_notify(s);

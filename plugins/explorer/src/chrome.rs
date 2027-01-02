@@ -632,6 +632,10 @@ pub fn attach_listview(s: &mut State) {
             SetWindowSubclass(s.view_hwnd, Some(crate::view_subclass_proc), 2, s as *mut State as usize);
         }
         if !s.h_listview.is_null() {
+            // Preserve DefView's other styles. Older comctl32 ignores this
+            // bit; supported builds present a single composed list frame.
+            SendMessageW(s.h_listview, LVM_SETEXTENDEDLISTVIEWSTYLE,
+                         LVS_EX_DOUBLEBUFFER as WPARAM, LVS_EX_DOUBLEBUFFER as LPARAM);
             // Win11 context menu: subclass the listview so right-clicks
             // render our menu surface over the system IContextMenu
             // chain (falls back to DefView's menu on any failure).

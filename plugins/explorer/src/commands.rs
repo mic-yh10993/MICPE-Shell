@@ -200,7 +200,10 @@ pub fn on_apply_view(s: &mut State) {
 pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
     s.sort_field = field;
     s.sort_asc = ascending;
-    if mark_custom { s.sort_custom = true; }
+    if mark_custom {
+        s.sort_custom = true;
+        s.refresh_gen = s.refresh_gen.wrapping_add(1);
+    }
     if let Some(fv) = folder_view2(s) {
         let propkey = match field {
             1 => PKEY_DateModified,
@@ -618,6 +621,7 @@ pub fn apply_search_filter(s: &mut State) {
     let query = String::from_utf16_lossy(&buf[..len as usize]);
     if query == s.search_text { return; }
     s.search_text = query;
+    s.refresh_gen = s.refresh_gen.wrapping_add(1);
     // Filtering itself happens in ICommDlgBrowser::IncludeObject
     // (browser.rs) against s.search_text; a refresh re-enumerates.
     if let Some(v) = &s.view {
