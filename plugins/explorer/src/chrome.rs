@@ -160,6 +160,65 @@ pub fn view_rect(s: &State) -> RECT {
     }
 }
 
+// Shared between the window and the geometry regression checks. Input
+// rectangles carry measured natural widths (including label padding).
+fn position_commands(buttons: &mut [CmdBtn], bar: RECT, scale: f32) {
+    let sc = |v: i32| (v as f32 * scale).round() as i32;
+    let mut cx = bar.left + sc(12);
+    for b in buttons {
+        if matches!(b.id, FEC_CUT | FEC_SORT | FEC_MORE) { cx += sc(13); }
+        let width = b.rc.right - b.rc.left;
+        b.rc.left = cx;
+        b.rc.right = cx + width;
+        cx += width + sc(4);
+    }
+}
+
+fn fit_crumbs(widths: &mut [i32], available: i32, arrow: i32, _overflow: i32) -> usize {
+    let mut total: i32 = widths.iter().map(|w| w + arrow).sum();
+    let mut first = 0;
+    while total > available && first + 1 < widths.len() {
+        total -= widths[first] + arrow;
+        first += 1;
+    }
+    first
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn all_commands_reachable_at_minimum_width() {
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            let sc = |n: i32| (n as f32 * scale).round() as i32;
+            let mut buttons: Vec<_> = (FEC_NEW..=FEC_MORE).map(|id| {
+                let dropdown = matches!(id, FEC_NEW | FEC_SORT | FEC_VIEW);
+                CmdBtn { id, glyph: 0, text: if dropdown { "查看" } else { "" }, dropdown,
+                    enabled: true, rc: rect(0, 0, sc(if dropdown { 96 } else { 40 }), sc(CMDBTN_H)) }
+            }).collect();
+            let bar = rect(0, 0, sc(560), sc(CMDBAR_H));
+            position_commands(&mut buttons, bar, scale);
+            assert!(buttons.windows(2).all(|b| b[0].rc.right <= b[1].rc.left));
+            assert!(buttons.iter().all(|b| b.rc.right - b.rc.left >= sc(32)));
+            let right = buttons.last().unwrap().rc.right;
+            assert!(right <= bar.right - sc(4), "More ends at {right} in {}px", bar.right);
+        }
+    }
+
+    #[test]
+    fn long_leaf_stays_inside_address_field() {
+        for mut widths in [vec![420], vec![80, 90, 420], vec![80, 80, 56]] {
+            let first = fit_crumbs(&mut widths, 156, 14, 22);
+            assert!(first < widths.len());
+            let visible = &widths[first..];
+            let occupied = visible.iter().sum::<i32>() + (visible.len() as i32 - 1) * 14
+                + if first > 0 { 22 } else { 0 };
+            assert!(occupied <= 156, "breadcrumb needs {occupied}px in 156px");
+        }
+    }
+}
+
 pub fn layout(s: &mut State) {
     unsafe {
         let mut rc: RECT = std::mem::zeroed();
@@ -220,18 +279,16 @@ pub fn layout(s: &mut State) {
             (FEC_VIEW, G_VIEW, "查看", true),
             (FEC_MORE, G_MORE, "", false),
         ];
-        let mut cx = x0 + sc(12);
         let cy = cmd_y + (sc(CMDBAR_H) - sc(CMDBTN_H)) / 2;
         for (id, glyph, text, dropdown) in specs {
-            if id == FEC_CUT || id == FEC_SORT || id == FEC_MORE { cx += sc(13); }
             let bw = if !text.is_empty() {
                 sc(12) + sc(20) + sc(8) + text_width(hdc, text) + sc(4) + sc(12) + sc(12)
             } else {
                 sc(40)
             };
-            s.cmd_btns.push(CmdBtn { id, glyph, text, dropdown, enabled: true, rc: rect(cx, cy, bw, sc(CMDBTN_H)) });
-            cx += bw + sc(4);
+            s.cmd_btns.push(CmdBtn { id, glyph, text, dropdown, enabled: true, rc: rect(0, cy, bw, sc(CMDBTN_H)) });
         }
+        position_commands(&mut s.cmd_btns, s.rc_cmd_bar, scale);
         SelectObject(hdc, of);
         ReleaseDC(s.hwnd, hdc);
         commands::update_command_states(s);
@@ -244,18 +301,8 @@ pub fn layout(s: &mut State) {
             let hdc = GetDC(s.hwnd);
             let of = SelectObject(hdc, s.font_nav);
             let avail = (s.rc_crumb_bar.right - s.rc_crumb_bar.left) - sc(28);
-            let mut widths = Vec::new();
-            let mut total = 0;
-            for c in &s.crumbs {
-                let w = text_width(hdc, &c.name) + sc(16) + sc(14);
-                widths.push(w);
-                total += w;
-            }
-            let mut first = 0usize;
-            while total > avail && first + 1 < s.crumbs.len() {
-                total -= widths[first];
-                first += 1;
-            }
+            let mut widths: Vec<_> = s.crumbs.iter().map(|c| text_width(hdc, &c.name) + sc(16)).collect();
+            let first = fit_crumbs(&mut widths, avail, sc(14), sc(22));
             s.crumb_overflow = first;
             let mut sx = s.rc_crumb_bar.left + sc(28);
             if first > 0 {
@@ -264,8 +311,7 @@ pub fn layout(s: &mut State) {
             } else {
                 s.rc_crumb_overflow = rect(0, 0, 0, 0);
             }
-            for i in first..s.crumbs.len() {
-                let tw = text_width(hdc, &s.crumbs[i].name) + sc(16);
+            for &tw in &widths[first..] {
                 s.crumb_rects.push(rect(sx, s.rc_crumb_bar.top + sc(4), tw, sc(FIELD_H) - sc(8)));
                 sx += tw;
                 s.crumb_chevrons.push(rect(sx, s.rc_crumb_bar.top + sc(4), sc(14), sc(FIELD_H) - sc(8)));

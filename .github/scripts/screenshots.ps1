@@ -4374,7 +4374,7 @@ public static class U32D {
   # ---- hardlink launches (explorer.exe / Taskmgr.exe) ----
   # links must live on the same volume as the install dir (C:); RUNNER_TEMP is on D: and
   # hardlinks cannot cross volumes (run 80 failed here). Fall back to symlinks.
-  $linkDir = Join-Path $env:SystemRoot 'Temp\micpe-links'
+  $linkDir = Join-Path $env:SystemRoot "Temp\micpe-links-$PID"
   New-Item -ItemType Directory -Force $linkDir | Out-Null
   function MakeLink($link, $target) {
     if (Test-Path $link) { Remove-Item $link -Force }
@@ -4384,14 +4384,18 @@ public static class U32D {
   }
   MakeLink (Join-Path $linkDir 'explorer.exe') $core
   MakeLink (Join-Path $linkDir 'Taskmgr.exe') (Join-Path $install 'MICPE-TaskMgr.exe')
+  Assert (!(Test-Path (Join-Path $linkDir 'MICPE-Explorer.exe'))) 'no component next to the two PE aliases'
   $lt = Start-Process (Join-Path $linkDir 'Taskmgr.exe') -PassThru
   $ltWin = WaitWindow 'taskmgr via Taskmgr.exe link' 20 { [U32]::FindMainWindow([uint32]$lt.Id) }
   Assert ($ltWin -ne [IntPtr]::Zero) 'Taskmgr.exe hardlink launches task manager'
   [U32]::PostMessage($ltWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
-  Start-Process (Join-Path $linkDir 'explorer.exe') -ArgumentList "`"$testDir`"" | Out-Null
-  $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains('micpe-test', 0) }
+  $aliasTarget = Join-Path $testDir "pe1-link-$PID"
+  New-Item -ItemType Directory -Path $aliasTarget -Force | Out-Null
+  Start-Process (Join-Path $linkDir 'explorer.exe') -ArgumentList "`"$aliasTarget`"" -WorkingDirectory $linkDir | Out-Null
+  $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains("pe1-link-$PID", 0) }
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
+  Assert ((Get-Process -Id ([U32]::PidOf($le))).Path -eq (Join-Path $install 'MICPE-Explorer.exe')) 'alias launched the installed Rust window'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
   # ---- v0.7.8 gates (run 350 field fixes) ----

@@ -65,9 +65,15 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Build components (Rust)
+        id: rust_build
         run: cargo build --release
 
+      - name: Audit PE imports (all six executables)
+        shell: pwsh
+        run: .github/scripts/pe-imports.ps1
+
       - name: Test components (Rust)
+        if: ${{ !cancelled() && steps.rust_build.outcome == 'success' }}
         run: cargo test --release
 
       - name: Brand and wallpaper gates
