@@ -1307,7 +1307,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPTSTR lpCmdL
         delete pSSOThread;
     }
 
-    FileExplorerWindow::ReleaseHook();
     MicpeRemoveSasHook();
 
     if (!any_desktop_running) {
