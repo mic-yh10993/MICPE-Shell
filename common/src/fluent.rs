@@ -14,7 +14,61 @@
 //! "draw nothing": a slim PE without the icon font or usable system icon
 //! resources must still show a recognisable glyph.
 
-use crate::fluent_index::{ENCODING_RAW, ENCODING_RLE, FLUENT_MASKS, FluentMask, fluent_data};
+use crate::fluent_index::{ENCODING_RAW, ENCODING_RLE, FLUENT_MASKS, FluentMask};
+use std::io::Read;
+use std::sync::OnceLock;
+
+// Only the length and build fingerprint are linked, not the 110 KiB blob.
+// This detects accidental version skew/corruption, not authenticity.
+const SIZE: usize = include_bytes!("fluent_data.bin").len();
+const EXPECTED: u64 = fingerprint(include_bytes!("fluent_data.bin"));
+const fn fingerprint(data: &[u8]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    let mut i = 0;
+    while i < data.len() {
+        h = (h ^ data[i] as u64).wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    h
+}
+
+fn read_masks(reader: impl Read) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(SIZE + 1);
+    reader.take(SIZE as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() == SIZE && fingerprint(&bytes) == EXPECTED).then_some(bytes)
+}
+
+static MASK_DATA: OnceLock<Vec<u8>> = OnceLock::new();
+
+/// Start before window creation. Paint must never wait for removable media,
+/// nor probe the build tree or an environment-supplied path on the UI thread.
+pub fn preload() {
+    use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::InvalidateRect,
+        System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::EnumThreadWindows};
+    unsafe extern "system" fn repaint(hwnd: HWND, _: isize) -> i32 {
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0); }
+        1
+    }
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let ui = unsafe { GetCurrentThreadId() };
+        let _ = std::thread::Builder::new().spawn(move || {
+            let data = std::fs::File::open(crate::exe_dir().join("fluent_data.bin"))
+                .ok().and_then(read_masks).unwrap_or_default();
+            let loaded = !data.is_empty();
+            if MASK_DATA.set(data).is_ok() && loaded {
+                unsafe { EnumThreadWindows(ui, Some(repaint), 0); }
+            }
+        });
+    });
+}
+
+fn fluent_data() -> &'static [u8] {
+    #[cfg(test)]
+    { include_bytes!("fluent_data.bin") }
+    #[cfg(not(test))]
+    { MASK_DATA.get().map_or(&[], Vec::as_slice) }
+}
 
 /// Parsed `MICPFLT1` header (32 bytes, little-endian; see the README).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -296,6 +350,7 @@ mod win {
             return v;
         }
         let v = make_bitmap(icon_id, filled, key.2, color);
+        if v == 0 { return 0; } // loading is not a permanent negative cache entry
         BITMAPS.with_borrow_mut(|c| *c.entry(key).or_insert(v))
     }
 
@@ -335,6 +390,7 @@ mod win {
             return v;
         }
         let v = build_icon(icon_id, filled, px, color);
+        if v == 0 { return 0; }
         ICONS.with_borrow_mut(|c| *c.entry(key).or_insert(v))
     }
 
@@ -354,9 +410,7 @@ mod win {
             if !mask.is_null() {
                 DeleteObject(mask as _);
             }
-            // Pixel validation at build time: a blank icon is destroyed
-            // and cached as 0, so callers fall through to the next chain
-            // link instead of drawing nothing.
+            // A blank icon is destroyed; callers try the next chain link.
             crate::shell_icon::accept(ic, px)
         }
     }
@@ -392,6 +446,22 @@ pub fn icon(_icon_id: u16, _filled: bool, _px: i32, _color: u32) -> isize {
 mod tests {
     use super::*;
     use crate::fluent_index::{FLUENT_MASK_SIZES, VARIANT_FILLED, VARIANT_REGULAR};
+
+    #[test]
+    fn masks_reject_missing_truncated_mismatched_and_oversized_data() {
+        let good = fluent_data();
+        assert_eq!(read_masks(good).as_deref(), Some(good));
+        assert!(read_masks(&[][..]).is_none());
+        assert!(read_masks(&good[..SIZE - 1]).is_none());
+        for i in [8, 32, SIZE - 1] {
+            let mut bad = good.to_vec();
+            bad[i] ^= 1;
+            assert!(read_masks(bad.as_slice()).is_none());
+        }
+        let mut extra = good.chain(std::io::repeat(0).take(8192));
+        assert!(read_masks(&mut extra).is_none());
+        assert_eq!(extra.bytes().count(), 8191);
+    }
 
     #[test]
     fn header_parses() {

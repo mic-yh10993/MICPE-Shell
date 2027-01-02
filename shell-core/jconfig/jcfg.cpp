@@ -1,4 +1,4 @@
-﻿// WinXShell project file (slorelee), distributed with PExplorer under
+// WinXShell project file (slorelee), distributed with PExplorer under
 // LGPL-2.1-or-later; see shell-core/README.md for provenance.
 // Modified for MICPE-Shell, distributed under GPL-3.0-or-later.
 
@@ -34,19 +34,17 @@ static int g_JCfg_desktopbar_height = -1;
 //default jcfg data
 const wstring def_jcfg = L"{\"JS_SYSTEMINFO\":{\"langid\":\"0\"},"
                          L"\"JS_VERBMENUNAME\":{\"2052\":{\"refresh\":\"刷新(&E)\",\"rename\":\"重命名(&M)\"}},"
-                         L"\"JS_FILEEXPLORER\":{\"3rd_filename\":\"\"},"
+                         L"\"JS_FILEEXPLORER\":{\"open_interval\":500},"
                          L"\"JS_DESKTOP\":{"
                          L"\"bkcolor\":[0,0,0],\"wallpaperstyle\":0,"
-                         L"\"wallpaper\":\"##{JVAR_MODULEPATH}\\\\wallpaper.bmp\","
-//                         L"\"cascademenu\":{\"MicpeNew\":\"Directory\\Background\\shell\\MicpeNew\"},"
-                         L"\"dummy\":0"
+                         L"\"wallpaper\":\"##{JVAR_MODULEPATH}\\\\wallpaper.jpg\""
                          L"},"
                          L"\"JS_THEME\":{\"mode\":\"light\",\"accent\":[0,95,184],\"radius\":8,\"transparency\":true},"
                          L"\"JS_TASKBAR\":{\"notaskbar\":false,\"theme\":\"light\",\"bkcolor\":[243,243,243],\"bkcolor2\":[0,95,184],\"textcolor\":\"0x1b1b1b\","
                          L"\"userebar\":false,\"rebarlock\":false,\"padding-top\":0,\"show_labels\":false,"
                          L"\"smallicon\":false,\"height\":40,\"icon_size\":32,\"*x600\":{\"height\":32,\"icon_size\":16}},"
                          L"\"JS_STARTMENU\":{\"text\":\"\"},"
-                         L"\"JS_QUICKLAUNCH\":{\"3rd_startup_arguments\":\"\",\"maxiconsinrow\":8},"
+                         L"\"JS_QUICKLAUNCH\":{\"maxiconsinrow\":8},"
                          L"\"JS_NOTIFYAREA\":{\"notifyicon_size\":16,\"padding-left\":20,\"padding-right\":20}}";
 
 
@@ -219,7 +217,6 @@ Load_JCfg(string_t filename)
         Update_KeyName(&jcfg);
         Merge_JCfg(&jcfg, &def_config, JCFG_MERGEFLAG_NONE);
     }
-    Object test = jcfg[TEXT("JS_DESKTOP")].ToObject();
     g_JCfg = jcfg;
 
     JCfg_init();

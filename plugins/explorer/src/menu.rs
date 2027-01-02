@@ -40,6 +40,7 @@ const ID_LAST: u32 = 0x7FFF;
 #[derive(Clone)]
 struct Item {
     id: u32,
+    position: i32, // original HMENU position, before filtering and separator cleanup
     text: String,
     access: Option<char>,
     submenu: HMENU,
@@ -517,6 +518,26 @@ mod tests {
     }
 
     #[test]
+    fn hover_replaces_pending_open_even_without_an_existing_child() {
+        assert_eq!(submenu_timer(2, true, false), (2, 280));
+        // Moving to a leaf, disabled submenu or separator cancels that open.
+        assert_eq!(submenu_timer(3, false, false), (-1, 0));
+        assert_eq!(submenu_timer(-1, false, false), (-1, 0));
+        assert_eq!(submenu_timer(3, false, true), (-2, 350));
+    }
+
+    #[test]
+    fn first_up_starts_at_last_selectable_row() {
+        let selectable = |i| i == 1 || i == 3;
+        assert_eq!(next_hover(4, -1, -1, selectable), 3);
+        assert_eq!(next_hover(4, -1, 1, selectable), 1);
+        assert_eq!(next_hover(4, 3, 1, selectable), 1);
+        assert_eq!(next_hover(4, 1, -1, selectable), 3);
+        assert_eq!(next_hover(0, -1, -1, selectable), -1);
+        assert_eq!(next_hover(4, -1, -1, |_| false), -1);
+    }
+
+    #[test]
     fn powershell_item_filtered() {
         // 503: PE has no PowerShell; verb or text match drops it.
         assert!(is_powershell_item("Powershell", "在此处打开 Powershell 窗口(&S)"));
@@ -762,6 +783,7 @@ fn enumerate(hmenu: HMENU, pcm: &IContextMenu, bg: u32) -> Vec<Item> {
             };
             items.push(Item {
                 id,
+                position: i,
                 text,
                 access,
                 submenu: mii.hSubMenu,
@@ -992,7 +1014,7 @@ fn paint(hwnd: HWND, s: &MenuState) {
                     let mut tr = r;
                     tr.left = sc(s.scale, 38);
                     let txt = wide(&it.text);
-                    DrawTextW(mem, txt.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                    DrawTextW(mem, txt.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                     SelectObject(mem, of);
                 }
                 continue;
@@ -1028,7 +1050,7 @@ fn paint(hwnd: HWND, s: &MenuState) {
             tr.left = sc(s.scale, 38);
             tr.right -= sc(s.scale, 28);
             let txt = wide(&it.text);
-            DrawTextW(mem, txt.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+            DrawTextW(mem, txt.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
             SelectObject(mem, of);
             if !it.submenu.is_null() {
                 let cr = RECT {
@@ -1100,9 +1122,19 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
         if it.submenu.is_null() || it.disabled {
             return;
         }
+        // Clicking or pressing Right before the hover delay must not
+        // initialise the same extension twice or replace a focused child.
+        cancel_submenu_timer(hwnd, s);
+        if !s.child.is_null() {
+            let child = state_of(s.child);
+            if !child.is_null() && (*child).hmenu == it.submenu {
+                return;
+            }
+        }
         close_child(hwnd, s);
-        // lazy submenu population
-        let _ = handle_menu_msg(s, WM_INITMENUPOPUP, it.submenu as WPARAM, idx as LPARAM);
+        // WM_INITMENUPOPUP's low word is the position in the native parent,
+        // not our display index after filtering empty/PowerShell entries.
+        let _ = handle_menu_msg(s, WM_INITMENUPOPUP, it.submenu as WPARAM, it.position as LPARAM);
         let pcm = s.pcm.clone();
         let Some(pcm) = pcm else { return };
         let mut child_state = Box::new(MenuState {
@@ -1134,6 +1166,9 @@ fn open_submenu(hwnd: HWND, s: &mut MenuState, idx: i32) {
             log(&format!("submenu item idx={i} id={} text='{}' submenu={} disabled={} verb={} icon={}", cit.id, cit.text, !cit.submenu.is_null(), cit.disabled, cit.verb, icon_source_name(cit)));
         }
         log_menu_icons(&child_state.items, "rust-sub");
+        if child_state.items.is_empty() {
+            return;
+        }
         measure(&mut child_state);
         let mut wr: RECT = std::mem::zeroed();
         GetWindowRect(hwnd, &mut wr);
@@ -1228,20 +1263,35 @@ fn select_item(hwnd: HWND, s: &mut MenuState, idx: i32) {
     close_chain(s, it.id);
 }
 
-fn move_hover(s: &mut MenuState, delta: i32) {
-    let n = s.items.len() as i32;
-    if n == 0 {
-        return;
-    }
-    let mut i = s.hover;
+fn next_hover(n: i32, hover: i32, delta: i32, selectable: impl Fn(i32) -> bool) -> i32 {
+    // No selection yet: Up starts at the very last row, not the penultimate.
+    let mut i = if hover < 0 && delta < 0 { n } else { hover };
     for _ in 0..n {
         i = (i + delta).rem_euclid(n);
-        let it = &s.items[i as usize];
-        if !it.separator && !it.disabled {
-            s.hover = i;
-            return;
+        if selectable(i) {
+            return i;
         }
     }
+    -1
+}
+
+fn move_hover(s: &mut MenuState, delta: i32) {
+    s.hover = next_hover(s.items.len() as i32, s.hover, delta, |i| {
+        let it = &s.items[i as usize];
+        !it.separator && !it.disabled
+    });
+}
+
+fn cancel_submenu_timer(hwnd: HWND, s: &mut MenuState) {
+    if s.submenu_timer_item != -1 {
+        unsafe { KillTimer(hwnd, 1) };
+        s.submenu_timer_item = -1;
+    }
+}
+
+// (action, delay_ms): nonnegative = open row, -2 = close, -1 = idle.
+fn submenu_timer(idx: i32, can_open: bool, has_child: bool) -> (i32, u32) {
+    if can_open { (idx, 280) } else if has_child { (-2, 350) } else { (-1, 0) }
 }
 
 unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1287,25 +1337,32 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                         log(&format!("menu-hover surface={} idx={idx} text='{}' submenu={}", if hwnd == s.root { "root" } else { "sub" }, it.text, !it.submenu.is_null()));
                     }
                     InvalidateRect(hwnd, null_mut(), 0);
-                    if idx >= 0 && !s.items[idx as usize].submenu.is_null() {
-                        s.submenu_timer_item = idx;
-                        SetTimer(hwnd, 1, 280, None);
-                    } else if !s.child.is_null() {
-                        // hovering a leaf: close submenu after a grace tick
-                        s.submenu_timer_item = -2;
-                        SetTimer(hwnd, 1, 350, None);
+                    cancel_submenu_timer(hwnd, s);
+                    let can_open = idx >= 0 && !s.items[idx as usize].disabled && !s.items[idx as usize].submenu.is_null();
+                    let (action, delay) = submenu_timer(idx, can_open, !s.child.is_null());
+                    if delay != 0 && SetTimer(hwnd, 1, delay, None) != 0 {
+                        s.submenu_timer_item = action;
                     }
                 }
                 0
             }
-            WM_TIMER => {
-                KillTimer(hwnd, 1);
-                if s.submenu_timer_item >= 0 {
-                    let idx = s.submenu_timer_item;
-                    s.submenu_timer_item = -1;
+            WM_TIMER if wp == 1 => {
+                let idx = s.submenu_timer_item;
+                cancel_submenu_timer(hwnd, s);
+                // The pointer may have crossed a neighbouring row on its
+                // way to the child. Never replace/close it under the pointer.
+                let mut pt = POINT::default();
+                if GetCursorPos(&mut pt) != 0 && WindowFromPoint(pt) != hwnd {
+                    if s.child.is_null() && idx >= 0 && idx == s.hover {
+                        // Re-entering this same row must arm a fresh timer.
+                        s.hover = -1;
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                    return 0;
+                }
+                if idx >= 0 && idx == s.hover {
                     open_submenu(hwnd, s, idx);
-                } else if s.submenu_timer_item == -2 {
-                    s.submenu_timer_item = -1;
+                } else if idx == -2 {
                     close_child(hwnd, s);
                 }
                 0
@@ -1335,6 +1392,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 0
             }
             WM_KEYDOWN => {
+                cancel_submenu_timer(hwnd, s);
                 match wp as u16 {
                     v if v == VK_ESCAPE => {
                         if hwnd == s.root {
@@ -1377,7 +1435,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     v if v == VK_RIGHT => {
                         let idx = s.hover;
-                        if idx >= 0 && (idx as usize) < s.items.len() && !s.items[idx as usize].submenu.is_null() {
+                        if idx >= 0 && (idx as usize) < s.items.len() && !s.items[idx as usize].disabled && !s.items[idx as usize].submenu.is_null() {
                             open_submenu(hwnd, s, idx);
                             if !s.child.is_null() {
                                 SetFocus(s.child);
@@ -1409,7 +1467,9 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 0
             }
             WM_CHAR => {
-                let ch = (wp as u16 as u8 as char).to_ascii_lowercase();
+                // Do not truncate a Chinese character to a spurious ASCII
+                // access key (e.g. U+6253 would otherwise invoke 'S').
+                let ch = char::from_u32(wp as u32).unwrap_or(char::REPLACEMENT_CHARACTER).to_ascii_lowercase();
                 // access keys first, then the extension's WM_MENUCHAR
                 let mut matches = 0;
                 let mut found = -1;
@@ -1460,6 +1520,12 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let child = s.child;
                 s.child = null_mut();
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                HOOK_ROOT.with(|r| {
+                    let mut root = r.borrow_mut();
+                    if *root == sp {
+                        *root = null_mut();
+                    }
+                });
                 if !child.is_null() {
                     destroy_menu(child);
                 }
@@ -1581,31 +1647,42 @@ pub fn track(s: &State, hmenu: HMENU, pcm: &IContextMenu, pt: POINT) -> u32 {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         SetFocus(hwnd);
+        if state_of(hwnd) != root_ptr {
+            return 0;
+        }
         log_menu_icons(&(*root_ptr).items, "rust");
         HOOK_ROOT.with(|r| *r.borrow_mut() = root_ptr);
         let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(menu_mouse_hook), GetModuleHandleW(null_mut()), 0);
         InvalidateRect(hwnd, null_mut(), 1);
         UpdateWindow(hwnd);
         log(&format!("context menu shown items={item_count} at {x},{y}"));
-        for it in (*root_ptr).items.iter() {
-            log(&format!("menu item id={} text='{}' access={:?} submenu={} disabled={} verb={} icon={}", it.id, it.text, it.access, !it.submenu.is_null(), it.disabled, it.verb, icon_source_name(it)));
+        if state_of(hwnd) == root_ptr {
+            for it in (*root_ptr).items.iter() {
+                log(&format!("menu item id={} text='{}' access={:?} submenu={} disabled={} verb={} icon={}", it.id, it.text, it.access, !it.submenu.is_null(), it.disabled, it.verb, icon_source_name(it)));
+            }
         }
-        // modal loop (TrackPopupMenu semantics)
+        // Dispatching a close for the owner also destroys its popups and
+        // frees their state. Revalidate before dereferencing the root.
         let mut msg: MSG = std::mem::zeroed();
-        while !(*root_ptr).done {
+        while state_of(hwnd) == root_ptr && !(*root_ptr).done {
             let r = GetMessageW(&mut msg, null_mut(), 0, 0);
             if r <= 0 {
+                if r == 0 {
+                    PostQuitMessage(msg.wParam as i32);
+                }
                 break;
             }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let result = (*root_ptr).result;
+        let result = if state_of(hwnd) == root_ptr { (*root_ptr).result } else { 0 };
         if !hook.is_null() {
             UnhookWindowsHookEx(hook);
         }
         HOOK_ROOT.with(|r| *r.borrow_mut() = null_mut());
-        destroy_menu(hwnd);
+        if state_of(hwnd) == root_ptr {
+            destroy_menu(hwnd);
+        }
         log(&format!("context menu result={result}"));
         result
     }

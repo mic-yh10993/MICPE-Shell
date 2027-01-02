@@ -388,6 +388,7 @@ pub struct State {
     pub view_mode: i32,
     pub view_icon_size: i32,
     pub view_apply_pending: bool,
+    pub selection_pending: bool,
     pub sort_field: i32,
     pub sort_asc: bool,
     pub sort_custom: bool,
@@ -560,6 +561,7 @@ pub fn run() {
         log("MICPE_EXPLORER_FORCE_FAIL=1: exiting 3 (no-fallback gate)");
         std::process::exit(3);
     }
+    winrust_common::fluent::preload();
     let mut pidl_hex: Option<String> = None;
     let mut path: Option<String> = None;
     let mut ready_name: Option<String> = None;
@@ -669,6 +671,7 @@ pub fn run() {
             view_mode: 4, // FVM_DETAILS
             view_icon_size: 48,
             view_apply_pending: false,
+            selection_pending: false,
             sort_field: 0,
             sort_asc: true,
             sort_custom: false,
@@ -1077,8 +1080,9 @@ fn cached_item_path(s: &State, item: i32) -> (String, bool) {
             use windows::core::Interface as _;
             if let Ok(fv1) = fv.cast::<windows::Win32::UI::Shell::IFolderView>() {
                 if let Ok(rel) = fv1.Item(item) {
-                    if let Some(folder) = s.pidl.as_ref() {
-                        if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                    let rel = Pidl::from_raw(rel as *mut ITEMIDLIST);
+                    if let (Some(folder), Some(rel)) = (s.pidl.as_ref(), rel) {
+                        if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel.as_ptr())) {
                             path = abs.file_path();
                             if path.is_empty() {
                                 path = abs.name(SIGDN_DESKTOPABSOLUTEPARSING);
@@ -1089,18 +1093,15 @@ fn cached_item_path(s: &State, item: i32) -> (String, bool) {
             }
         }
     }
-    let is_folder = if path.starts_with("::{") {
-        true
-    } else if !path.is_empty() {
-        std::path::Path::new(&path).is_dir()
-    } else {
-        false
-    };
+    // Only a hint for the placeholder. Never stat paths (possibly offline
+    // drives or UNC names) in paint. The worker resolves real directories.
+    let is_folder = path.starts_with("::{") || path.starts_with("shell:") || path.ends_with(['\\', '/']);
     let out = (path, is_folder);
     ITEM_PATHS.with_borrow_mut(|(k, v)| {
         if *k != key {
             *k = key;
             v.clear();
+            ICON_SLOTS.with_borrow_mut(|slots| slots.clear());
         }
         // Bound the cache: visible-window lookups only in
         // practice; a scroll through a huge folder must not
@@ -1190,19 +1191,28 @@ fn note_fallback_icon(path: &str, px: i32) {
 }
 
 fn async_icon(s: &State, path: &str, px: i32) -> isize {
+    use winrust_common::shell_icon::{file_icon_cached, request_file_icon};
     let key = (path.to_lowercase(), px);
-    if let Some(slot) = ICON_SLOTS.with_borrow(|c| c.get(&key).copied()) {
-        return match slot {
-            IconSlot::Ready(i) => i,
-            IconSlot::Pending(ph) => ph,
-        };
-    }
-    let ph = winrust_common::shell_icon::request_file_icon(path, px, s.hwnd as isize, WM_FE_ICON_READY);
+    let slot = ICON_SLOTS.with_borrow(|c| c.get(&key).copied());
+    if let Some(IconSlot::Ready(i)) = slot { return i; }
+    // Only visible rows consume completions. A saturated queue can be
+    // retried here; in-flight requests are deduplicated across windows.
+    let icon = request_file_icon(path, px, s.hwnd as isize, WM_FE_ICON_READY);
+    let next = if let Some(resolved) = file_icon_cached(path, px) {
+        note_fallback_icon(path, px);
+        IconSlot::Ready(if resolved != 0 { resolved } else {
+            match slot { Some(IconSlot::Pending(ph)) => ph, _ => icon }
+        })
+    } else {
+        IconSlot::Pending(icon)
+    };
     ICON_SLOTS.with_borrow_mut(|c| {
-        c.insert(key, IconSlot::Pending(ph));
+        if c.len() >= 4096 { c.clear(); }
+        c.insert(key, next);
     });
-    note_fallback_icon(path, px);
-    ph
+    match next {
+        IconSlot::Ready(i) | IconSlot::Pending(i) => i,
+    }
 }
 
 /// Draw `item`'s icon centred in `rc`: the async resolved icon or
@@ -1226,34 +1236,9 @@ unsafe fn draw_item_icon(hdc: HDC, s: &State, item: i32, text: &str, rc: &RECT) 
     }
 }
 
-/// WM_FE_ICON_READY: at least one pending icon resolved. Re-query
-/// the pending set (request_file_icon now returns the cached real
-/// icon), mark the changed ones Ready, and repaint only their
-/// icon rects in the listview.
-fn on_icon_ready(s: &mut State, wp: WPARAM, lp: LPARAM) {
-    let _ = (wp, lp);
-    let pending: Vec<((String, i32), isize)> = ICON_SLOTS.with_borrow(|c| {
-        c.iter()
-            .filter_map(|(k, v)| match v {
-                IconSlot::Pending(ph) => Some((k.clone(), *ph)),
-                IconSlot::Ready(_) => None,
-            })
-            .collect()
-    });
-    let mut changed: Vec<String> = Vec::new();
-    for ((path, px), ph) in pending {
-        let v = winrust_common::shell_icon::request_file_icon(&path, px, s.hwnd as isize, WM_FE_ICON_READY);
-        if v != 0 && v != ph {
-            ICON_SLOTS.with_borrow_mut(|c| {
-                c.insert((path.clone(), px), IconSlot::Ready(v));
-            });
-            note_fallback_icon(&path, px);
-            changed.push(path);
-        }
-    }
-    if changed.is_empty() {
-        return;
-    }
+/// WM_FE_ICON_READY is a wake-up, not a request to resubmit every
+/// unresolved path, including stale items from a previous directory.
+fn on_icon_ready(s: &mut State, _wp: WPARAM, _lp: LPARAM) {
     // v0.7.16 lag fix: one coalesced invalidate of the listview
     // client area. The old code scanned every item's path for
     // every icon that resolved (O(items x icons) on the UI
@@ -1398,9 +1383,10 @@ pub fn open_item_index(s: &mut State, item: i32, mode: OpenMode) {
     let Some(view) = s.view.as_ref() else { return };
     unsafe {
         if let Ok(fv) = view.cast::<windows::Win32::UI::Shell::IFolderView>() {
-            if let Ok(rel) = fv.Item(item) {
+            if let Ok(rel) = fv.Item(item)
+                && let Some(rel) = Pidl::from_raw(rel as *mut ITEMIDLIST) {
                 if let Some(folder) = s.pidl.as_ref() {
-                    if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel as *const ITEMIDLIST)) {
+                    if let Some(abs) = Pidl::from_raw(ILCombine(folder.as_ptr(), rel.as_ptr())) {
                         open_pidl(s, abs, mode);
                         return;
                     }
@@ -1694,9 +1680,10 @@ pub unsafe extern "system" fn lv_subclass_proc(hwnd: HWND, msg: u32, wp: WPARAM,
             let item = lv_hit_item(hwnd, lp);
             if item >= 0 {
                 let s = &mut *(refdata as *mut State);
-                let (path, is_folder) = cached_item_path(s, item);
-                log(&format!("lv middleclick item={item} path='{path}' folder={} (new-window request)", is_folder as u8));
-                open_item_index(s, item, if is_folder { OpenMode::NewWindow } else { OpenMode::Default });
+                // open_pidl applies NewWindow to folders only. Do not
+                // probe the path twice or rely on paint's folder hint.
+                log(&format!("lv middleclick item={item} (new-window request)"));
+                open_item_index(s, item, OpenMode::NewWindow);
                 return 0;
             }
         }
@@ -2183,6 +2170,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         if msg == WM_FE_SELCHANGED {
+            s.selection_pending = false;
             commands::update_command_states(s);
             commands::update_status(s);
             s.invalidate();
@@ -2442,20 +2430,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_SETFOCUS => {
                 if !s.view_hwnd.is_null() { SetFocus(s.view_hwnd); }
-                0
-            }
-            WM_FE_SELCHANGED => {
-                commands::update_command_states(s);
-                commands::update_status(s);
-                s.invalidate();
-                0
-            }
-            WM_FE_SHELLNOTIFY => {
-                browser::on_shell_notify(s, wp, lp);
-                0
-            }
-            WM_TIMER => {
-                if wp == 77 { on_timer77(s, hwnd); }
                 0
             }
             WM_SYSCOMMAND => DefWindowProcW(hwnd, msg, wp, lp),

@@ -11,7 +11,7 @@
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use winrust_common::dynapi::dwm;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -164,22 +164,39 @@ pub fn view_rect(s: &State) -> RECT {
 // rectangles carry measured natural widths (including label padding).
 fn position_commands(buttons: &mut [CmdBtn], bar: RECT, scale: f32) {
     let sc = |v: i32| (v as f32 * scale).round() as i32;
+    let separated = |id| matches!(id, FEC_CUT | FEC_SORT | FEC_MORE);
+    let space = bar.right - bar.left - 2 * sc(12)
+        - buttons.len().saturating_sub(1) as i32 * sc(4)
+        - buttons.iter().filter(|b| separated(b.id)).count() as i32 * sc(13);
+    let natural = |b: &CmdBtn| b.rc.right - b.rc.left;
+    let compact = |b: &CmdBtn| if b.dropdown { natural(b) - sc(14) } else { sc(34) };
+    let tight = buttons.iter().map(natural).sum::<i32>() > space;
+    // Very wide fallback fonts: keep both the glyph and dropdown indicator.
+    let icons_only = tight && buttons.iter().map(compact).sum::<i32>() > space;
     let mut cx = bar.left + sc(12);
     for b in buttons {
-        if matches!(b.id, FEC_CUT | FEC_SORT | FEC_MORE) { cx += sc(13); }
-        let width = b.rc.right - b.rc.left;
+        if separated(b.id) { cx += sc(13); }
+        let width = if icons_only && b.dropdown {
+            b.text = "";
+            sc(48)
+        } else if tight { compact(b) } else { natural(b) };
         b.rc.left = cx;
         b.rc.right = cx + width;
         cx += width + sc(4);
     }
 }
 
-fn fit_crumbs(widths: &mut [i32], available: i32, arrow: i32, _overflow: i32) -> usize {
-    let mut total: i32 = widths.iter().map(|w| w + arrow).sum();
+fn fit_crumbs(widths: &mut [i32], available: i32, arrow: i32, overflow: i32) -> usize {
+    if widths.is_empty() { return 0; }
+    let mut total = widths.iter().sum::<i32>() + (widths.len() as i32 - 1) * arrow;
     let mut first = 0;
     while total > available && first + 1 < widths.len() {
+        if first == 0 { total += overflow; }
         total -= widths[first] + arrow;
         first += 1;
+    }
+    if total > available {
+        widths[first] = (widths[first] - (total - available)).max(0);
     }
     first
 }
@@ -216,6 +233,9 @@ mod layout_tests {
                 + if first > 0 { 22 } else { 0 };
             assert!(occupied <= 156, "breadcrumb needs {occupied}px in 156px");
         }
+        assert_eq!(fit_crumbs(&mut [], 156, 14, 22), 0);
+        assert_eq!(fit_crumbs(&mut [80, 62], 156, 14, 22), 0);
+        assert_eq!(fit_crumbs(&mut [90, 72, 50], 156, 14, 22), 2);
     }
 }
 
@@ -282,7 +302,7 @@ pub fn layout(s: &mut State) {
         let cy = cmd_y + (sc(CMDBAR_H) - sc(CMDBTN_H)) / 2;
         for (id, glyph, text, dropdown) in specs {
             let bw = if !text.is_empty() {
-                sc(12) + sc(20) + sc(8) + text_width(hdc, text) + sc(4) + sc(12) + sc(12)
+                sc(34) + text_width(hdc, text) + sc(20) + sc(14)
             } else {
                 sc(40)
             };
@@ -300,8 +320,11 @@ pub fn layout(s: &mut State) {
         {
             let hdc = GetDC(s.hwnd);
             let of = SelectObject(hdc, s.font_nav);
-            let avail = (s.rc_crumb_bar.right - s.rc_crumb_bar.left) - sc(28);
-            let mut widths: Vec<_> = s.crumbs.iter().map(|c| text_width(hdc, &c.name) + sc(16)).collect();
+            let avail = (s.rc_crumb_bar.right - s.rc_crumb_bar.left) - sc(28) - sc(4);
+            let mut widths: Vec<_> = s.crumbs.iter().enumerate().map(|(i, c)| {
+                if i + 1 == s.crumbs.len() { SelectObject(hdc, s.font_semi); }
+                text_width(hdc, &c.name) + sc(16)
+            }).collect();
             let first = fit_crumbs(&mut widths, avail, sc(14), sc(22));
             s.crumb_overflow = first;
             let mut sx = s.rc_crumb_bar.left + sc(28);
@@ -311,11 +334,13 @@ pub fn layout(s: &mut State) {
             } else {
                 s.rc_crumb_overflow = rect(0, 0, 0, 0);
             }
-            for &tw in &widths[first..] {
+            for (i, &tw) in widths.iter().enumerate().skip(first) {
                 s.crumb_rects.push(rect(sx, s.rc_crumb_bar.top + sc(4), tw, sc(FIELD_H) - sc(8)));
                 sx += tw;
-                s.crumb_chevrons.push(rect(sx, s.rc_crumb_bar.top + sc(4), sc(14), sc(FIELD_H) - sc(8)));
-                sx += sc(14);
+                if i + 1 < widths.len() {
+                    s.crumb_chevrons.push(rect(sx, s.rc_crumb_bar.top + sc(4), sc(14), sc(FIELD_H) - sc(8)));
+                    sx += sc(14);
+                }
             }
             SelectObject(hdc, of);
             ReleaseDC(s.hwnd, hdc);
@@ -343,19 +368,18 @@ pub fn layout(s: &mut State) {
 
 pub fn apply_corner(s: &State) {
     unsafe {
-        let mut dwm_corner = false;
         let pref: u32 = 2; // DWMWCP_ROUND
-        if DwmSetWindowAttribute(s.hwnd, 33, &pref as *const u32 as *const _, 4) == 0 {
-            dwm_corner = true;
-        }
-        if IsZoomed(s.hwnd) != 0 || dwm_corner {
+        if IsZoomed(s.hwnd) != 0 || (dwm::composition_enabled()
+            && dwm::set_window_attribute(s.hwnd as isize, 33, &pref as *const u32 as *const _, 4) == 0) {
             SetWindowRgn(s.hwnd, null_mut(), 1);
             return;
         }
         let mut rc: RECT = std::mem::zeroed();
-        GetWindowRect(s.hwnd, &mut rc);
+        if GetWindowRect(s.hwnd, &mut rc) == 0 { return; }
         let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left + 1, rc.bottom - rc.top + 1, s.sc(CORNER) * 2, s.sc(CORNER) * 2);
-        SetWindowRgn(s.hwnd, rgn, 1);
+        if !rgn.is_null() && SetWindowRgn(s.hwnd, rgn, 1) == 0 {
+            DeleteObject(rgn); // ownership transfers only on success
+        }
     }
 }
 
@@ -427,7 +451,7 @@ pub fn hit_test(s: &State, pt: POINT) -> (i32, i32) {
         }
         for i in 0..s.crumb_rects.len() {
             let ci = s.crumb_overflow as i32 + i as i32;
-            if pt_in(&s.crumb_chevrons[i], pt) { return (ZONE_CRUMB_CHEVRON, ci); }
+            if s.crumb_chevrons.get(i).is_some_and(|r| pt_in(r, pt)) { return (ZONE_CRUMB_CHEVRON, ci); }
             if pt_in(&s.crumb_rects[i], pt) { return (ZONE_CRUMB, ci); }
         }
         return (ZONE_CRUMB_BAR, -1);
@@ -541,6 +565,8 @@ pub fn update_tooltip(s: &State, pt: POINT) {
             ZONE_BACK => Some("后退 (Alt+←)"),
             ZONE_FORWARD => Some("前进 (Alt+→)"),
             ZONE_UP => Some("上移 (Alt+↑)"),
+            ZONE_CRUMB_OVERFLOW => Some("显示上级路径"),
+            ZONE_CRUMB => s.crumbs.get(s.hover_sub as usize).map(|c| c.name.as_str()),
             ZONE_CMD => match s.hover_sub {
                 FEC_NEW => Some("新建"),
                 FEC_CUT => Some("剪切 (Ctrl+X)"),
@@ -993,14 +1019,14 @@ pub fn paint(s: &State, hdc: HDC) {
                     SetTextColor(hdc, s.theme.text);
                     let mut tr = s.crumb_rects[i];
                     tr.left += sc(8);
+                    tr.right -= sc(4);
+                    let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
                     if last {
                         let bf = SelectObject(hdc, s.font_semi);
-                        draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                        draw_text(hdc, &s.crumbs[ci].name, &tr, flags);
                         SelectObject(hdc, bf);
                     } else {
-                        draw_text(hdc, &s.crumbs[ci].name, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                    }
-                    if !last {
+                        draw_text(hdc, &s.crumbs[ci].name, &tr, flags);
                         let cr = s.crumb_chevrons[i];
                         if s.hover_zone == ZONE_CRUMB_CHEVRON && s.hover_sub == ci as i32 {
                             btn_back(hdc, &cr, sc(4), s.theme.hover);
@@ -1030,15 +1056,14 @@ pub fn paint(s: &State, hdc: HDC) {
                     btn_back(hdc, &b.rc, sc(4), if s.press_zone == ZONE_CMD { s.theme.pressed } else { s.theme.hover });
                 }
                 let gc = if b.enabled { s.theme.glyph } else { s.theme.text2 };
-                if b.text.is_empty() {
-                    let gr = rect(b.rc.left + sc(10), b.rc.top + sc(8), sc(20), sc(20));
-                    draw_glyph(hdc, b.glyph, gr, gc);
-                } else {
-                    let gr = rect(b.rc.left + sc(12), b.rc.top + sc(8), sc(20), sc(20));
-                    draw_glyph(hdc, b.glyph, gr, gc);
+                let gx = if b.dropdown { b.rc.left + sc(8) } else { (b.rc.left + b.rc.right - sc(20)) / 2 };
+                draw_glyph(hdc, b.glyph, rect(gx, b.rc.top + sc(8), sc(20), sc(20)), gc);
+                if b.dropdown {
                     SetTextColor(hdc, if b.enabled { s.theme.text } else { s.theme.text2 });
-                    let tr = rect(b.rc.left + sc(40), b.rc.top, (b.rc.right - b.rc.left) - sc(56), sc(CMDBTN_H));
-                    draw_text(hdc, b.text, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    if !b.text.is_empty() {
+                        let tr = rect(b.rc.left + sc(34), b.rc.top, (b.rc.right - b.rc.left) - sc(34) - sc(20), sc(CMDBTN_H));
+                        draw_text(hdc, b.text, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    }
                     let cr = rect(b.rc.right - sc(16), b.rc.top + sc(12), sc(12), sc(12));
                     draw_glyph(hdc, G_CHEVRON_D, cr, gc);
                 }

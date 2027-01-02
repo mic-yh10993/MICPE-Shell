@@ -98,12 +98,12 @@ void ExplorerGlobals::load_config()
     String strPath = TEXT("");
     String strFileName = TEXT("");
     DWORD dwRet = GetModuleFileName(NULL, szFile, COUNTOF(szFile));
-    if (dwRet != 0) {
-        strPath = szFile;
-        size_t nPos = strPath.rfind(TEXT('\\'));
-        if (nPos != -1) {
-            strFileName = strPath.substr(nPos + 1);
-            strPath = strPath.substr(0, nPos);
+    if (dwRet && dwRet < COUNTOF(szFile)) {
+        strFileName = PathFindFileName(szFile);
+        if (MicpeModuleDirPath(szFile, COUNTOF(szFile))) {
+            strPath = szFile;
+            if (!_tcsicmp(strFileName.c_str(), TEXT("explorer.exe")))
+                strFileName = TEXT("MICPE-Shell.exe");
         }
     }
     JVAR("JVAR_MODULEPATH") = strPath;
@@ -770,7 +770,11 @@ bool ExplorerCmd::ParseCmdLine(LPCTSTR lpCmdLine)
                 break;
         }
 
-        if (p > b) {
+        if (p == b) {
+            // An empty option (e.g. /e,,C:\) must still consume its comma.
+            if (!*p) break;
+            ++b;
+        } else {
             intptr_t l = p - b;
 
             // remove trailing space

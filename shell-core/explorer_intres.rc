@@ -88,11 +88,10 @@ BEGIN
     "END\r\n"
     "#endif\r\n"
     "#ifndef _DEBUG\r\n"
-    "CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST DISCARDABLE PURE ""explorer.exe.manifest""\r\n"
+    "CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST DISCARDABLE PURE ""MICPE-Shell.exe.manifest""\r\n"
     "#endif\r\n"
     "\r\n"
     "#include ""explorer-en.rc""\r\n"
-    "#include ""explorer-ja.rc""\r\n"
     "\r\n"
     "#pragma code_page(65001)"
     "#include ""explorer-zh.rc""\r\n"
@@ -230,8 +229,6 @@ END
 //
 // Generated from the TEXTINCLUDE 3 resource.
 //
-#ifndef ROSSHELL
-#endif
 #ifndef __REACTOS__
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 STRINGTABLE DISCARDABLE 
@@ -250,9 +247,6 @@ CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST DISCARDABLE PURE "MICPE-Shell.exe
 
 #ifdef LANGUAGE_EN_US
 #include "explorer-en.rc"
-#endif
-#ifdef LANGUAGE_JA_JP
-#include "explorer-ja.rc"
 #endif
 
 #pragma code_page(65001)

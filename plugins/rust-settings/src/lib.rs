@@ -1,4 +1,4 @@
-﻿// rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
+// rust-settings [page]   A small Settings window that does not need Explorer or the Store Settings app.
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
@@ -2757,6 +2757,7 @@ pub fn run_with_args(args: Vec<String>) {
     }
     let started = std::time::Instant::now();
     OPEN_STARTED.set(Some(started));
+    winrust_common::fluent::preload();
     audio::init();
     unsafe {
         let (mut token, mut input): (usize, winrust_common::dynapi::gdip::GdiplusStartupInput) = (0, std::mem::zeroed());

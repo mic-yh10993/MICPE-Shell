@@ -15,6 +15,7 @@ using System.Text;
 public static class U32 {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int height, bool repaint);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
@@ -254,6 +255,20 @@ function CaptureWindow($hwnd, $name) {
   $bmp.Save((Join-Path $shots $name), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
   Log "captured $name ($($size[0])x$($size[1]))"
+}
+function CaptureNarrow($hwnd, $name) {
+  $r = New-Object U32+RECT
+  [U32]::GetWindowRect($hwnd, [ref]$r) | Out-Null
+  try {
+    Assert ([U32]::MoveWindow($hwnd, 30, 30, 560, 420, $true)) 'resize Explorer to PE minimum width'
+    Start-Sleep -Milliseconds 400
+    CaptureWindow $hwnd $name
+    Assert (([U32]::WindowSize($hwnd))[0] -eq 560) "${name}: 560px actual window width"
+    $px = NonBgPixels (Join-Path $shots $name) 15 94 544 120
+    Assert ($px -gt 100) "${name}: narrow command bar renders ($px pixels)"
+  } finally {
+    [U32]::MoveWindow($hwnd, $r.Left, $r.Top, ($r.Right-$r.Left), ($r.Bottom-$r.Top), $true) | Out-Null
+  }
 }
 function CaptureScreen($name) {
   $sb = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -3186,6 +3201,7 @@ public static class U32C {
   Assert ($vlum -lt 90) 'dark theme applies to explorer list view'
   Log "dark explorer nav luminance=$lum"
   Assert ($lum -lt 90) 'dark theme applies to explorer window'
+  CaptureNarrow $dw 'explorer-narrow-dark.png'
   CaptureWindow $tray 'taskbar-dark.png'
   $tlum = AvgLum (Join-Path $shots 'taskbar-dark.png') 200 5 600 30
   Log "dark taskbar luminance=$tlum"
@@ -4390,12 +4406,14 @@ public static class U32D {
   Assert ($ltWin -ne [IntPtr]::Zero) 'Taskmgr.exe hardlink launches task manager'
   [U32]::PostMessage($ltWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
-  $aliasTarget = Join-Path $testDir "pe1-link-$PID"
+  $aliasTarget = Join-Path $testDir "pe1-link-$PID 中文, A & B - long breadcrumb with spaces and punctuation"
   New-Item -ItemType Directory -Path $aliasTarget -Force | Out-Null
   Start-Process (Join-Path $linkDir 'explorer.exe') -ArgumentList "`"$aliasTarget`"" -WorkingDirectory $linkDir | Out-Null
   $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains("pe1-link-$PID", 0) }
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
   Assert ((Get-Process -Id ([U32]::PidOf($le))).Path -eq (Join-Path $install 'MICPE-Explorer.exe')) 'alias launched the installed Rust window'
+  Assert ([U32]::TitleOf($le).Contains((Split-Path $aliasTarget -Leaf))) 'quoted alias path preserved including commas and ampersands'
+  CaptureNarrow $le 'explorer-narrow-path.png'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
   # ---- v0.7.8 gates (run 350 field fixes) ----
@@ -4769,6 +4787,8 @@ public static class U32D {
   # v0.5.1: keep the open-chain log with the evidence
   if (Test-Path $openLog) { Copy-Item $openLog (Join-Path $shots 'micpe-open.log') -Force }
 
+  $switches = @([regex]::Matches($logNow, 'view-switch mode=\d+ size=-?\d+ set_ms=(\d+) hr=(-?\d+)'))
+  foreach ($m in $switches) { Log $m.Value }
   Log 'ALL ACCEPTANCE GATES PASSED'
 }
 finally {

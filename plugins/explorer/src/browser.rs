@@ -746,7 +746,11 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
     fn OnStateChange(&self, _ppshv: Ref<IShellView>, uchange: u32) -> Result<()> {
         // CDBOSC_SELCHANGE = 1, CDBOSC_RENAME = 3
         if uchange == 1 || uchange == 3 {
-            unsafe { PostMessageW(self.st().hwnd, WM_FE_SELCHANGED, 0, 0) };
+            // A bulk selection can signal once per row. The consumer reads
+            // the current selection, so only one notification is needed.
+            let s = self.st();
+            let hwnd = s.hwnd;
+            commands::post_once(&mut s.selection_pending, || unsafe { PostMessageW(hwnd, WM_FE_SELCHANGED, 0, 0) != 0 });
         }
         Ok(())
     }
@@ -1020,6 +1024,7 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
 }
 
 pub fn destroy_view(s: &mut State) {
+    commands::flush_view_settings(s);
     cancel_pending_refresh(s);
     unregister_notify(s);
     if let Some(v) = s.view.take() {

@@ -4,6 +4,8 @@
 #include <precomp.h>
 
 #include "fileexplorer.h"
+#include "../micpe/micpe_components.h"
+#include <memory>
 
 #define CLSID_MyComputerName     TEXT("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
 #define CLSID_RecycleBinName     TEXT("::{645FF040-5081-101B-9F08-00AA002F954E}")
@@ -127,11 +129,13 @@ static HWND MicpeFindRustExplorerWindow(DWORD pid)
     return NULL;
 }
 
-static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
+static BOOL MicpeLaunchRustExplorer(LPCTSTR path, DWORD& launchedPid)
 {
     TCHAR exeDir[MAX_PATH] = {0};
-    GetModuleFileName(NULL, exeDir, MAX_PATH);
-    PathRemoveFileSpec(exeDir);
+    if (!MicpeModuleDirPath(exeDir, COUNTOF(exeDir))) {
+        MicpeOpenLog(TEXT("explorer-failed reason=exe-missing invalid module path; no classic fallback"));
+        return FALSE;
+    }
     String rustExe = String(exeDir) + TEXT("\\MICPE-Explorer.exe");
     if (!PathFileExists(rustExe.c_str())) {
         MicpeOpenLog(TEXT("explorer-failed reason=exe-missing exe=%s target=%s; no classic fallback, no window opened"),
@@ -185,7 +189,7 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
     PROCESS_INFORMATION pi = {0};
     std::vector<TCHAR> cmdBuf(cmd.begin(), cmd.end());
     cmdBuf.push_back(0);
-    BOOL ok = CreateProcess(NULL, cmdBuf.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    BOOL ok = CreateProcess(rustExe.c_str(), cmdBuf.data(), NULL, NULL, FALSE, 0, NULL, exeDir, &si, &pi);
     if (!ok) {
         MicpeOpenLog(TEXT("explorer-failed reason=createprocess-failed err=%lu target=%s; no classic fallback, no window opened"),
                      (unsigned long)GetLastError(), path);
@@ -193,6 +197,7 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
         if (pidl) ILFree(pidl);
         return FALSE;
     }
+    launchedPid = pi.dwProcessId;
     const DWORD budgetMs = 20000;
     MicpeOpenLog(TEXT("rust-explorer launched pid=%lu target=%s budget_ms=%lu"),
                  (unsigned long)pi.dwProcessId, path, (unsigned long)budgetMs);
@@ -250,9 +255,10 @@ static BOOL MicpeLaunchRustExplorer(LPCTSTR path)
 HWND FileExplorerWindow::Create(HWND hwnd, String path)
 {
     (void)hwnd;
-    if (!MicpeLaunchRustExplorer(path.c_str()))
+    DWORD launchedPid = 0;
+    if (!MicpeLaunchRustExplorer(path.c_str(), launchedPid))
         return NULL;
-    HWND rustWnd = FindWindow(TEXT("MicpeExplorerWindowClass"), NULL);
+    HWND rustWnd = MicpeFindRustExplorerWindow(launchedPid);
     return rustWnd ? rustWnd : (HWND)(INT_PTR)1;
 }
 
@@ -282,6 +288,56 @@ void explorer_show_frame(int cmdShow, LPTSTR lpCmdLine)
 }
 #endif
 
+// Keep COM and the borrowed CIDA on the desktop STA. The pool only owns
+// copied command lines, never a view pointer, PIDL, HWND or config object.
+struct DesktopLaunchBatch {
+    std::vector<String> arguments;
+    DWORD interval;
+    int show;
+};
+
+static DWORD WINAPI LaunchDesktopBatch(void *context)
+{
+    std::unique_ptr<DesktopLaunchBatch> batch(static_cast<DesktopLaunchBatch *>(context));
+    TCHAR exe[MAX_PATH];
+    DWORD n = GetModuleFileName(NULL, exe, COUNTOF(exe));
+    if (!n || n >= COUNTOF(exe)) {
+        MicpeOpenLog(TEXT("desktop-launch failed: module path unavailable"));
+        return 0;
+    }
+    for (size_t i = 0; i < batch->arguments.size(); ++i) {
+        if (i && batch->interval) Sleep(batch->interval);
+        String cmd = String(TEXT("\"")) + exe + TEXT("\" ") + batch->arguments[i];
+        std::vector<TCHAR> buf(cmd.begin(), cmd.end());
+        buf.push_back(0);
+        STARTUPINFO si = {sizeof(si)};
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = (WORD)batch->show;
+        PROCESS_INFORMATION pi = {0};
+        if (!CreateProcess(exe, buf.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            MicpeOpenLog(TEXT("desktop-launch createprocess-failed err=%lu"), GetLastError());
+            continue;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    return 0;
+}
+
+static void QueueDesktopLaunch(std::vector<String>& args, int show, int interval)
+{
+    if (args.empty()) return;
+    DesktopLaunchBatch *batch = new(std::nothrow) DesktopLaunchBatch;
+    if (batch) {
+        batch->arguments.swap(args);
+        batch->show = show;
+        batch->interval = interval > 0 ? (DWORD)interval : 0;
+        if (QueueUserWorkItem(LaunchDesktopBatch, batch, WT_EXECUTEDEFAULT)) return;
+        delete batch;
+    }
+    MicpeOpenLog(TEXT("desktop-launch failed: could not queue batch"));
+}
+
 // Returns 1 when the caller should run the message loop (desktop
 // process), 0 when this process was only a file-window launcher and
 // should exit once the Rust window is up (or has failed, logged).
@@ -297,7 +353,6 @@ int explorer_open_frame(int cmdShow, LPTSTR lpCmdLine, int mode)
         return 0;
     }
 
-    String explorer_path = JVAR("JVAR_MODULEPATH").ToString() + TEXT("\\") + JVAR("JVAR_MODULENAME").ToString();
     String explorer_open;
     if (mode == EXPLORER_OPEN_NORMAL) {
         explorer_open = JCFG2_DEF("JS_FILEEXPLORER", "open_arguments", TEXT("%s")).ToString();
@@ -305,15 +360,17 @@ int explorer_open_frame(int cmdShow, LPTSTR lpCmdLine, int mode)
     else if (mode == EXPLORER_OPEN_QUICKLAUNCH) {
         explorer_open = JCFG2_DEF("JS_QUICKLAUNCH", "open_arguments", TEXT("")).ToString();
     }
-    String explorer_parameters = FmtString(explorer_open, lpCmdLine);
-    launch_file(g_Globals._hwndDesktop, explorer_path.c_str(), cmdShow, explorer_parameters.c_str());
+    std::vector<String> args(1, FmtString(explorer_open, lpCmdLine));
+    QueueDesktopLaunch(args, cmdShow, 0);
     return 1;
 }
 
 int OpenShellFolders(HWND hwnd, LPIDA pida)
 {
     (void)hwnd;
-    int cnt = 0;
+    std::vector<String> args;
+    const int interval = JCFG2_DEF("JS_FILEEXPLORER", "open_interval", 500).ToInt();
+    String explorer_open = JCFG2_DEF("JS_DESKTOP", "open_arguments", TEXT("\"%s\"")).ToString();
 
     LPCITEMIDLIST parent_pidl = (LPCITEMIDLIST)((LPBYTE)pida + pida->aoffset[0]);
     ShellFolder parentfolder(parent_pidl);
@@ -324,9 +381,6 @@ int OpenShellFolders(HWND hwnd, LPIDA pida)
 
         SFGAOF attribs = SFGAO_FOLDER;
         HRESULT hr = parentfolder->GetAttributesOf(1, &pidl, &attribs);
-
-        int mutil_open_interval = JCFG2_DEF("JS_FILEEXPLORER", "open_interval", 500).ToInt();
-        String explorer_open = JCFG2_DEF("JS_DESKTOP", "open_arguments", TEXT("%s")).ToString();
 
         if (SUCCEEDED(hr)) {
             if (attribs & SFGAO_FOLDER) {
@@ -353,17 +407,14 @@ int OpenShellFolders(HWND hwnd, LPIDA pida)
                     } else {
                         explorer_parameters = FmtString(explorer_open, (LPCTSTR)FileSysShellPath(pidl_abs));
                     }
-                    // Short-lived launcher copy of the core: the
-                    // ready handshake must not block the desktop.
-                    String explorer_path = JVAR("JVAR_MODULEPATH").ToString() + TEXT("\\") + JVAR("JVAR_MODULENAME").ToString();
-                    launch_file(g_Globals._hwndDesktop, explorer_path.c_str(), SW_SHOWNORMAL, explorer_parameters.c_str());
-                    if (i > 1) Sleep(mutil_open_interval);
-                    ++cnt;
+                    args.push_back(explorer_parameters);
                 } catch (COMException &e) {
                     HandleException(e, g_Globals._hMainWnd);
                 }
             }
         }
     }
-    return cnt;
+    const int count = (int)args.size();
+    QueueDesktopLaunch(args, SW_SHOWNORMAL, interval);
+    return count;
 }

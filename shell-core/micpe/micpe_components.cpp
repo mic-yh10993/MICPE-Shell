@@ -115,6 +115,13 @@ BOOL MicpeModuleDirPath(LPTSTR buffer, DWORD bufferChars)
     LPTSTR slash = _tcsrchr(buffer, TEXT('\\'));
     if (!slash)
         return FALSE;
+    // A hard link has no canonical target path. PECMD creates only the two
+    // public aliases, never a parallel set of components in System32.
+    if (!_tcsicmp(slash + 1, TEXT("explorer.exe"))) {
+        UINT n = GetSystemDirectory(buffer, bufferChars);
+        return n && n < bufferChars &&
+               SUCCEEDED(StringCchCat(buffer, bufferChars, TEXT("\\MICPE\\MICPE-Shell")));
+    }
     *slash = TEXT('\0');
     return TRUE;
 }

@@ -110,6 +110,11 @@ jobs:
           Write-Host "brand gate: no WinXShell/PExplorer string literals"
           if (Test-Path shell-core/WinXShell.jcfg) { throw "old theme config name still present" }
           if (-not (Test-Path shell-core/MICPEShellthemes.mic)) { throw "MICPEShellthemes.mic missing" }
+          $config = Get-Content shell-core/MICPEShellthemes.mic -Raw | ConvertFrom-Json
+          if (!$config.JS_THEME.mode -or !$config.JS_DESKTOP.wallpaper) { throw 'Incomplete shell theme' }
+          if (Select-String -Path README.md,packaging/说明文档.md,packaging/PECMD.ini,packaging/startnet.cmd -Pattern 'WinXShell|PExplorer|WinRust|FreeMan' -Quiet) {
+            throw 'Legacy branding in packaged instructions'
+          }
           $badNames = Get-ChildItem -Recurse -File | Where-Object { $_.FullName -notmatch '\\target\\|\\.git\\' -and $_.Name -match 'WinXShell|PExplorer|WinRust' }
           if ($badNames) {
             $badNames | ForEach-Object { Write-Host $_.FullName }
@@ -233,10 +238,12 @@ jobs:
             @{ src = "packaging/PECMD.ini";           dst = "PECMD.ini" },
             @{ src = "packaging/startnet.cmd";        dst = "startnet.cmd" },
             @{ src = "packaging/说明文档.md";          dst = "说明文档.md" },
+            @{ src = "staging/imports.md";            dst = "imports.md" },
             @{ src = "LICENSE";                       dst = "LICENSE" },
             @{ src = "LICENSE-MIT";                   dst = "LICENSE-MIT" },
             @{ src = "LICENSE-APACHE";                dst = "LICENSE-APACHE" },
             @{ src = "third_party/fluentui-system-icons/LICENSE"; dst = "LICENSES/Fluent-Icons-MIT.txt" },
+            @{ src = "shell-core/vendor/LICENSE";      dst = "LICENSES/SuperEasyJSON-MIT.txt" },
             @{ src = "README.md";                     dst = "README.md" }
           )
           foreach ($f in $files) {
@@ -248,6 +255,7 @@ jobs:
             Write-Host "$($f.dst)`t$((Get-Item $f.src).Length) bytes"
           }
           $zip = "dist/MICPE-Shell.zip"
+          if ((Get-FileHash "$dist/fluent_data.bin").Hash -ne (Get-FileHash 'common/src/fluent_data.bin').Hash) { throw 'Mask data mismatch' }
           Compress-Archive -Path "$dist/*" -DestinationPath $zip -Force
           $zsize = (Get-Item $zip).Length
           Write-Host "MICPE-Shell.zip`t$zsize bytes"

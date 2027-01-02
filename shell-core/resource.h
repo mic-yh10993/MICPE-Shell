@@ -3,7 +3,6 @@
 // Used by explorer_intres.rc
 //
 #define IDS_TITLE                       1
-#define MANIFEST_RESOURCE_ID            1
 #define IDS_START                       2
 #define IDS_LOGOFF                      3
 #define IDS_SHUTDOWN                    4
@@ -56,15 +55,12 @@
 #define IDI_COMPUTER                    101
 #define IDI_EMPTY                       103
 #define IDA_EXPLORER                    104
-#define ID_ACTIVATE                     105
 #define IDD_SEARCH_PROGRAM              105
 #define IDD_EXECUTE                     108
-#define IDR_MAINFRAME                   109
 #define IDM_MDIFRAME                    110
 #define ID_EXECUTE                      111
 #define IDM_SDIFRAME                    113
 #define IDI_LOGOFF                      124
-#define IDI_FOLDERARROW                 125
 #define IDI_ARROW                       125
 #define IDI_ARROW_SELECTED              126
 #define IDI_SHUTDOWN                    127
@@ -134,9 +130,6 @@
 #define IDI_NOTIFY_R_B                  203
 #define IDI_STARTMENU_W                 210
 #define IDI_STARTMENU_B                 211
-#define ID_VIEW_NAME                    401
-#define ID_VIEW_ALL_ATTRIBUTES          402
-#define ID_VIEW_SELECTED_ATTRIBUTES     403
 #define ID_VIEW_STATUSBAR               503
 #define ID_VIEW_DRIVE_BAR               507
 #define ID_VIEW_TOOL_BAR                508
@@ -150,15 +143,12 @@
 #define IDC_NOTIFY_SHOW                 1024
 #define IDC_NOTIFY_HIDE                 1025
 #define IDC_NOTIFY_AUTOHIDE             1026
-#define ID_HIDE_INACTIVE_ICONS          1027
 #define IDC_LAST_CHANGE                 1028
-#define ID_SHOW_CLOCK                   1029
 #define IDC_LABEL1                      1050
 #define IDC_LABEL2                      1051
 #define IDC_LABEL3                      1052
 #define IDC_LABEL4                      1053
 #define IDC_LABEL6                      1054
-#define IDC_BUTTON1                     1055
 #define IDC_FILTER                      1060
 #define IDC_PROGRAMS_FOUND              1061
 #define IDC_PICTURE                     1062
@@ -169,28 +159,16 @@
 #define ID_REFRESH                      1704
 #define IDS_VERSION_STR                 5000
 #define IDS_EXPLORER_VERSION_STR        5001
-#define IDC_FILETREE                    10001
 #define ID_EXPLORER_FAQ                 10002
-#define ID_WEB_WINDOW                   10003
 #define ID_WINDOW_AUTOSORT              0x8003
 #define ID_VIEW_FULLSCREEN              0x8004
-#define ID_PREFERED_SIZES               0x8005
-#define ID_DRIVE_DESKTOP                0x9000
-#define ID_DRIVE_SHELL_NS               0x9001
-#define ID_DRIVE_UNIX_FS                0x9002
-#define ID_DRIVE_NTOBJ_NS               0x9003
-#define ID_DRIVE_REGISTRY               0x9004
-#define ID_DRIVE_FAT                    0x9005
-#define ID_DRIVE_FIRST                  0x9006
 #define ID_ABOUT_WINDOWS                40002
 #define ID_ABOUT_EXPLORER               40003
 #define ID_DESKTOPBAR_SETTINGS          40004
 #define ID_GO_BACK                      40005
 #define ID_GO_FORWARD                   40006
 #define ID_GO_HOME                      40007
-#define ID_GO_SEARCH                    40008
 #define ID_GO_UP                        40009
-#define ID_STOP                         40010
 #define ID_MINIMIZE_ALL                 40011
 #define ID_EXPLORE                      40012
 #define ID_TASKMGR                      40013
@@ -209,17 +187,12 @@
 #define ID_TB_CLOSE                     40032
 #define ID_TB_CLOSEALL                  40033
 #define ID_TB_TASKMGR                   40034
-#define ID_SWITCH_DESKTOP_1             50000
 #define ID_WINDOW_NEW                   0xE130
 #define ID_WINDOW_ARRANGE               0xE131
 #define ID_WINDOW_CASCADE               0xE132
 #define ID_WINDOW_TILE_HORZ             0xE133
 #define ID_WINDOW_TILE_VERT             0xE134
-#define ID_WINDOW_SPLIT                 0xE135
-#define ID_EDIT_PROPERTIES              57656
 #define ID_FILE_EXIT                    0xE141
-#define ID_HELP_USING                   0xE144
-#define ID_HELP                         0xE146
 #define IDC_STATIC                      -1
 
 // Next default values for new objects

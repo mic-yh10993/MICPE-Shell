@@ -118,6 +118,7 @@ pub fn run_with_args(args: Vec<String>) {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
         return;
     }
+    winrust_common::fluent::preload();
     // Без прав администратора диспетчер не закроет защищённые процессы (Malwarebytes и т.п.): перезапускаемся через
     // задачу планировщика — с правами и без UAC. "--tray" передаём файлом: у задачи нет аргументов.
     let tray_flag = store::dir().join("tray.flag");

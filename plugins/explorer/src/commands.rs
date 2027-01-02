@@ -94,6 +94,31 @@ fn persist_settings(s: &State) {
 // ---------------------------------------------------------------------------
 // folder view helpers
 // ---------------------------------------------------------------------------
+/// One pending message per window and update kind. A failed post must
+/// leave the next request free to retry, not latch the pending flag.
+pub(crate) fn post_once(pending: &mut bool, post: impl FnOnce() -> bool) -> bool {
+    if !*pending {
+        *pending = post();
+    }
+    *pending
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_updates_coalesce_and_recover_after_a_failed_post() {
+        let mut pending = false;
+        assert!(!post_once(&mut pending, || false));
+        assert!(!pending, "a full message queue must not wedge future updates");
+        assert!(post_once(&mut pending, || true));
+        assert!(post_once(&mut pending, || panic!("duplicate message")));
+        assert!(std::mem::take(&mut pending));
+        assert!(!post_once(&mut pending, || false));
+    }
+}
+
 pub fn folder_view2(s: &State) -> Option<IFolderView2> {
     s.view.as_ref().and_then(|v| v.cast::<IFolderView2>().ok())
 }
@@ -120,18 +145,13 @@ pub fn apply_view_mode(s: &State) {
             let t0 = std::time::Instant::now();
             let mut cur0 = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
             let mut sz0 = 0;
-            let _ = fv.GetViewModeAndIconSize(&mut cur0, &mut sz0);
-            if cur0.0 == mode && sz0 == icon_size {
+            if fv.GetViewModeAndIconSize(&mut cur0, &mut sz0).is_ok() && cur0.0 == mode && sz0 == icon_size {
                 crate::log(&format!("view-switch noop mode={mode} size={icon_size}"));
                 return;
             }
             let r = fv.SetViewModeAndIconSize(windows::Win32::UI::Shell::FOLDERVIEWMODE(mode), icon_size);
-            crate::log(&format!("view-switch mode={mode} size={icon_size} set_ms={}", t0.elapsed().as_millis()));
-            crate::log(&format!("SetViewModeAndIconSize mode={mode} size={} hr={:?}", s.view_icon_size, r.map(|_| 0).unwrap_or_else(|e| e.code().0)));
-            let mut cur = windows::Win32::UI::Shell::FOLDERVIEWMODE(0);
-            let mut sz = 0;
-            let _ = fv.GetViewModeAndIconSize(&mut cur, &mut sz);
-            crate::log(&format!("current viewmode={} iconsize={sz}", cur.0));
+            let hr = r.map(|_| 0).unwrap_or_else(|e| e.code().0);
+            crate::log(&format!("view-switch mode={mode} size={icon_size} set_ms={} hr={hr}", t0.elapsed().as_millis()));
             // v0.7.15: erase the whole view after a mode switch;
             // without it the previous layout's icons/labels ghost
             // through in the no-DWM PE (field large-icons ghost).
@@ -146,24 +166,35 @@ pub fn apply_view_mode(s: &State) {
 fn set_view_mode_choice(s: &mut State, mode: i32, icon_size: i32) {
     s.view_mode = mode;
     s.view_icon_size = icon_size;
-    persist_settings(s);
-    update_status(s);
+    // Chrome paints the mode label from State. Recomputing selection
+    // sizes here would synchronously query every selected item's PKEY_Size.
+    unsafe { InvalidateRect(s.hwnd, &s.rc_status, 0) };
     // Async apply (field: view switch especially laggy): post to
     // ourselves so the menu closes and the current frame presents
     // first; coalesce rapid switches into one DefView re-layout.
     // SetViewModeAndIconSize itself must stay on the UI thread
     // (STA view), so this is deferred, not off-thread.
-    if !s.view_apply_pending {
-        s.view_apply_pending = true;
-        unsafe { PostMessageW(s.hwnd, crate::WM_FE_APPLY_VIEW, 0, 0) };
-        crate::log(&format!("view-switch deferred mode={mode} size={icon_size}"));
+    let hwnd = s.hwnd;
+    if !post_once(&mut s.view_apply_pending, || unsafe { PostMessageW(hwnd, crate::WM_FE_APPLY_VIEW, 0, 0) != 0 }) {
+        // Queue exhausted: honour the choice on this same STA.
+        persist_settings(s);
+        apply_view_mode(s);
+    }
+}
+
+/// Also called at teardown if WM_CLOSE beat the deferred apply.
+pub fn flush_view_settings(s: &mut State) {
+    if std::mem::take(&mut s.view_apply_pending) {
+        persist_settings(s);
     }
 }
 
 /// WM_FE_APPLY_VIEW: apply the latest stored mode once.
 pub fn on_apply_view(s: &mut State) {
-    s.view_apply_pending = false;
-    apply_view_mode(s);
+    if s.view_apply_pending {
+        flush_view_settings(s);
+        apply_view_mode(s);
+    }
 }
 
 pub fn set_sort(s: &mut State, field: i32, ascending: bool, mark_custom: bool) {
@@ -236,6 +267,7 @@ pub fn selection_pidls(s: &State) -> Vec<Pidl> {
                                     out.push(abs);
                                 }
                             }
+                            windows_sys::Win32::System::Com::CoTaskMemFree(rel as *const c_void);
                         }
                         idx = SendMessageW(s.h_listview, LVM_GETNEXTITEM, idx as WPARAM, LVNI_SELECTED as LPARAM) as i32;
                     }

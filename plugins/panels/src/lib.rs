@@ -130,6 +130,7 @@ pub fn run() {
     if !single_instance() {
         return;
     }
+    winrust_common::fluent::preload();
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
         let (mut token, mut input): (usize, winrust_common::dynapi::gdip::GdiplusStartupInput) = (0, std::mem::zeroed());

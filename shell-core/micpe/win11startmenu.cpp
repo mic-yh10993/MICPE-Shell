@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // MICPE-Shell Win11 start menu window; see win11startmenu.h.
 //
 // Behaviour basis (Win11 start menu, adapted to the PE/SYSTEM session):
@@ -2970,8 +2970,6 @@ void LaunchCell(SmState *s, int sec, int pos)
 
 void RunPowerCommand(SmState *s, LPCTSTR which)
 {
-    // JCFG_SMC_DEF wraps its key in TEXT(), so a runtime key name goes
-    // through JCfg_GetValue directly.
     String command = JCfg_GetValue(&g_JCfg, TEXT("JS_STARTMENU"), TEXT("commands"),
                                    which, TEXT("command"), Value(TEXT(""))).ToString().c_str();
     String params = JCfg_GetValue(&g_JCfg, TEXT("JS_STARTMENU"), TEXT("commands"),

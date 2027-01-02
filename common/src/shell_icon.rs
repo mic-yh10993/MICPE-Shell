@@ -46,7 +46,7 @@ use windows_sys::Win32::{
     Graphics::Gdi::{
         AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAP, BITMAPINFO, BLENDFUNCTION,
         CreateCompatibleDC, CreateDIBSection, CreatePen,
-        CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, Ellipse, GetObjectW, HBRUSH,
+        CreateSolidBrush, DIB_RGB_COLORS, DeleteDC, DeleteObject, Ellipse, GdiFlush, GetObjectW, HBRUSH,
         HPEN, LineTo, MoveToEx, PS_SOLID, Polygon, Rectangle, SelectObject,
     },
     Storage::FileSystem::GetDriveTypeW,
@@ -214,6 +214,12 @@ fn cached(key: String, make: impl FnOnce() -> isize) -> isize {
     *c.entry(key).or_insert(v)
 }
 
+// DrawIconEx may rewrite the reserved byte even for transparent pixels.
+// Judge the composited RGB instead: a legacy AND/XOR icon needs no alpha.
+fn painted(pixel: u32) -> bool {
+    pixel & 0x00FF_FFFF != 0x00FF_00FF
+}
+
 /// True when `icon` really draws something at `px`: the icon is rendered over a magenta DIB and
 /// the changed pixels are counted. A blank HICON (the PE failure mode) changes nothing.
 pub unsafe fn usable(icon: isize, px: i32) -> bool {
@@ -268,13 +274,14 @@ pub unsafe fn usable(icon: isize, px: i32) -> bool {
     let old = SelectObject(dc, bmp as _);
     let pixels = std::slice::from_raw_parts_mut(bits as *mut u32, (px * px) as usize);
     pixels.fill(0xFFFF_00FF);
-    DrawIconEx(dc, 0, 0, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
-    let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
+    let drawn = DrawIconEx(dc, 0, 0, icon as _, px, px, 0, std::ptr::null_mut(), DI_NORMAL);
+    GdiFlush();
+    let changed = pixels.iter().filter(|&&p| painted(p)).count();
     SelectObject(dc, old);
     DeleteObject(bmp as _);
     DeleteDC(dc);
     cleanup(&ii);
-    changed >= ((px * px / 200).max(3) as usize)
+    drawn != 0 && changed >= ((px * px / 200).max(3) as usize)
 }
 
 /// Keeps `icon` when it draws something, destroys it and returns 0 when it is blank. For owned
@@ -551,8 +558,9 @@ fn ico_entries(data: &[u8]) -> Option<Vec<IcoEntry>> {
             bytes: u32le(at + 8)?,
             offset: u32le(at + 12)?,
         };
-        // The entry payload must lie inside the file.
+        // Never hand directory fields to the native bitmap/PNG decoder.
         if entry.bytes > 0
+            && entry.offset as usize >= 6 + count * 16
             && (entry.offset as usize).checked_add(entry.bytes as usize).is_some_and(|end| end <= data.len())
         {
             out.push(entry);
@@ -711,9 +719,10 @@ fn icon_signature16(icon: isize) -> Option<[u32; 256]> {
             std::ptr::null_mut(),
             DI_NORMAL,
         );
+        GdiFlush();
         let mut sig = [0xFFFF_00FFu32; 256];
         sig.copy_from_slice(pixels);
-        let changed = pixels.iter().filter(|&&p| p != 0xFFFF_00FF).count();
+        let changed = pixels.iter().filter(|&&p| painted(p)).count();
         SelectObject(dc, old);
         DeleteObject(bmp as _);
         DeleteDC(dc);
@@ -727,7 +736,7 @@ fn signature_match(a: &[u32; 256], b: &[u32; 256]) -> bool {
     // across icon sizes, where exact hashes do not survive)
     let (mut union_px, mut agree) = (0usize, 0usize);
     for i in 0..256 {
-        if a[i] == 0xFFFF_00FF && b[i] == 0xFFFF_00FF {
+        if !painted(a[i]) && !painted(b[i]) {
             continue;
         }
         union_px += 1;
@@ -1093,7 +1102,7 @@ fn icon_from_location(path: &str, index: i32, px: i32) -> (isize, IconSource) {
         return (0, IconSource::None);
     }
     let src = if is_our_core_icon(path) { IconSource::Builtin } else { IconSource::Registry };
-    (ic, src)
+    reject_generic((ic, src))
 }
 
 /// Extract + pixel-check the icon a registry DefaultIcon value names.
@@ -1403,9 +1412,7 @@ fn registry_icon_for_ext(ext: &str, px: i32, self_path: &str) -> (isize, IconSou
 
 /// The ProgID an extension resolves to (UserChoice first, then
 /// HKCR\<ext>), lower-cased, "" when unassociated. Cached per
-/// extension for the file-icon cache key (v0.7.13): the key is
-/// computed on UI threads, so the registry is read once per
-/// extension per process, like the icons themselves.
+/// extension for the worker's type key. Never queried by paint.
 fn progid_for_ext(ext: &str) -> String {
     static PROGIDS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     let ext = ext.to_lowercase();
@@ -1523,7 +1530,15 @@ fn known_name_for_parsing(path: &str, low: &str) -> Option<&'static str> {
 /// the header IconIndex, LinkInfo LocalBasePath/CommonPathSuffix,
 /// and the StringData ICON_LOCATION / RELATIVE_PATH entries.
 fn lnk_parse(path: &str) -> Option<(Option<(String, i32)>, Option<String>)> {
-    let data = std::fs::read(path).ok()?;
+    use std::io::Read;
+    const MAX_LINK: u64 = 4 * 1024 * 1024;
+    let mut data = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_LINK + 1).read_to_end(&mut data).ok()?;
+    if data.len() as u64 > MAX_LINK { return None; }
+    lnk_parse_bytes(path, &data)
+}
+
+fn lnk_parse_bytes(path: &str, data: &[u8]) -> Option<(Option<(String, i32)>, Option<String>)> {
     if data.len() < 76 || u32::from_le_bytes(data[0..4].try_into().ok()?) != 0x4C {
         return None;
     }
@@ -1540,30 +1555,25 @@ fn lnk_parse(path: &str) -> Option<(Option<(String, i32)>, Option<String>)> {
         let li = off;
         let li_size = u32::from_le_bytes(data.get(li..li + 4)?.try_into().ok()?) as usize;
         let li_hdr = u32::from_le_bytes(data.get(li + 4..li + 8)?.try_into().ok()?) as usize;
+        if !(0x1c..=li_size).contains(&li_hdr) { return None; }
+        let info = data.get(li..li.checked_add(li_size)?)?;
         let ansi_at = |rel: usize| -> Option<String> {
-            if rel == 0 {
-                return None;
-            }
-            let start = li + rel;
-            let end = data[start..].iter().position(|&b| b == 0)? + start;
-            Some(data[start..end].iter().map(|&b| b as char).collect())
+            if rel < li_hdr { return None; }
+            let bytes = info.get(rel..)?;
+            let end = bytes.iter().position(|&b| b == 0)?;
+            Some(decode_ini_bytes(&bytes[..end]))
         };
         let wide_at = |rel: usize| -> Option<String> {
-            if rel == 0 {
-                return None;
-            }
-            let start = li + rel;
+            if rel < li_hdr { return None; }
             let mut units = Vec::new();
-            let mut i = start;
-            while i + 1 < data.len() {
-                let u = u16::from_le_bytes(data[i..i + 2].try_into().ok()?);
+            for pair in info.get(rel..)?.chunks_exact(2) {
+                let u = u16::from_le_bytes([pair[0], pair[1]]);
                 if u == 0 {
-                    break;
+                    return Some(String::from_utf16_lossy(&units));
                 }
                 units.push(u);
-                i += 2;
             }
-            Some(String::from_utf16_lossy(&units))
+            None
         };
         let (mut base, mut suffix) = (None, None);
         if li_hdr >= 0x24 {
@@ -1887,59 +1897,32 @@ pub fn file_source(path: &str, px: i32) -> IconSource {
 /// None while the icon is still unresolved. UI threads use this
 /// for fallback accounting without ever blocking on extraction.
 pub fn file_source_cached(path: &str, px: i32) -> Option<IconSource> {
-    lock(sources()).get(&file_cache_key(path, px)).copied()
+    let key = request_key(path, px);
+    lock(sources()).get(&key).copied()
 }
 
-/// The synchronous fast-path placeholder for `request_file_icon`:
-/// direct resource reads and built-in icons only — no registry
-/// walks, no shell services, nothing that can block a UI thread.
+/// A completed async result, including a negative lookup. No target I/O.
+pub fn file_icon_cached(path: &str, px: i32) -> Option<isize> {
+    cache_get(&request_key(path, px))
+}
+
+fn request_key(path: &str, px: i32) -> String {
+    format!("file:{}:{px}:{}", path.to_lowercase(), theme_tag())
+}
+
+/// No target metadata, volume probing, registry lookups or resource mapping in paint.
 fn placeholder_icon(path: &str, px: i32) -> isize {
     let low = path.to_lowercase();
-    unsafe {
-        if low.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") || low == "shell:mycomputerfolder" {
-            let ic = dll(&sys32("imageres.dll"), -109, px);
-            return if ic != 0 {
-                ic
-            } else {
-                builtin_known("thispc", px).0
-            };
-        }
-        if low.contains("645ff040-5081-101b-9f08-00aa002f954e") || low == "shell:recyclebinfolder" {
-            let ic = dll(&sys32("imageres.dll"), -55, px);
-            return if ic != 0 {
-                ic
-            } else {
-                builtin_known("recycle", px).0
-            };
-        }
-        if is_drive_root(path) {
-            let ic = drive_resource(path, px);
-            return if ic != 0 {
-                ic
-            } else {
-                builtin_known("drive", px).0
-            };
-        }
-        if path.ends_with('\\') || path.ends_with('/') || std::path::Path::new(path).is_dir() {
-            let ic = dll(&sys32("shell32.dll"), 3, px);
-            return if ic != 0 {
-                ic
-            } else {
-                builtin_known("folder", px).0
-            };
-        }
-        let ext = std::path::Path::new(path)
-            .extension()
-            .map(|e| e.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        if matches!(ext.as_str(), "exe" | "dll" | "ico" | "cpl" | "scr" | "ocx") {
-            let ic = direct_resource(path, 0, px);
-            if ic != 0 {
-                return ic;
-            }
-        }
-        builtin_known(kind_for_ext(&ext), px).0
-    }
+    let kind = if is_drive_root(path) {
+        "drive"
+    } else if let Some(name) = known_name_for_parsing(path, &low) {
+        name
+    } else if path.ends_with(['\\', '/']) {
+        "folder"
+    } else {
+        kind_for_ext(std::path::Path::new(&low).extension().and_then(|e| e.to_str()).unwrap_or(""))
+    };
+    builtin_known(kind, px).0
 }
 
 // ---------------------------------------------------------------------------
@@ -2132,6 +2115,42 @@ fn known_parsing(name: &str) -> Option<&'static str> {
     })
 }
 
+// Serialize resolution so a hung Shell opens the breaker before another
+// request starts. try_send keeps even a full queue off the caller's wait path.
+type IconJob = Box<dyn FnOnce() + Send>;
+
+fn queue_icon(job: impl FnOnce() + Send + 'static) -> bool {
+    use std::sync::mpsc::{SyncSender, sync_channel};
+    static JOBS: OnceLock<Option<SyncSender<IconJob>>> = OnceLock::new();
+    JOBS.get_or_init(|| {
+        let (tx, rx) = sync_channel::<IconJob>(128);
+        std::thread::Builder::new().name("icon-resolver".into()).spawn(move || {
+            for job in rx { job(); }
+        }).ok()?;
+        Some(tx)
+    }).as_ref().is_some_and(|tx| tx.try_send(Box::new(job)).is_ok())
+}
+
+type IconWaiter = (isize, u32, isize);
+
+#[derive(Default)]
+struct PendingIcons(HashMap<String, Vec<IconWaiter>>);
+
+impl PendingIcons {
+    fn watch(&mut self, key: &str, hwnd: isize, msg: u32, seq: isize) -> bool {
+        let first = !self.0.contains_key(key);
+        let waiters = self.0.entry(key.to_owned()).or_default();
+        if hwnd != 0 && msg != 0 && !waiters.iter().any(|&(h, m, _)| (h, m) == (hwnd, msg)) {
+            waiters.push((hwnd, msg, seq));
+        }
+        first
+    }
+
+    fn finish(&mut self, key: &str) -> Vec<IconWaiter> {
+        self.0.remove(key).unwrap_or_default()
+    }
+}
+
 /// Warm one `known` place through the system chain in the
 /// background (once per cache key): the caller already returned the
 /// direct/built-in icon, and a successful official result replaces
@@ -2147,7 +2166,8 @@ fn warm_known_system_chain(name: &str, px: i32) {
     if !lock(warmed).insert(key.clone()) {
         return;
     }
-    std::thread::spawn(move || {
+    let retry_key = key.clone();
+    if !queue_icon(move || {
         if let Some(ic) = system_chain_timed(parsing, px) {
             cache_system_chain(
                 &key,
@@ -2155,58 +2175,57 @@ fn warm_known_system_chain(name: &str, px: i32) {
                 format!("shgetfileinfo+imagelist {parsing} (async upgrade)"),
             );
         }
-    });
+    }) {
+        lock(warmed).remove(&retry_key);
+    }
 }
 
-/// Request `path`'s icon without blocking the caller (v0.7.8).
-///
-/// Protocol: returns a placeholder immediately — the
-/// process-cached icon when this path already resolved, otherwise
-/// a fast direct/built-in placeholder. The full resolution runs
-/// on a worker thread; when it produces a different icon than the
-/// placeholder, the worker posts `msg` to `hwnd` with wParam =
-/// the resolved HICON (as isize; process-cached, do not destroy
-/// it) and lParam = the request sequence number (monotonically
-/// increasing from 1), so the caller can match the completion to
-/// the item that asked. No message is posted when the placeholder
-/// already is the resolved icon, when resolution yields nothing
-/// better (the placeholder stands), or when `hwnd`/`msg` are 0
-/// (the worker still warms the cache). The synchronous `file()`
-/// remains available and does only registry/file reads plus our
-/// own extraction (v0.7.13: no shell icon services anywhere).
+/// Borrow a process-owned icon immediately. Completion is signalled even
+/// when the final fallback handle equals the placeholder. Repeated paints
+/// subscribe just once per window; saturation leaves the next paint free to retry.
 pub fn request_file_icon(path: &str, px: i32, hwnd: isize, msg: u32) -> isize {
+    static PENDING: OnceLock<Mutex<PendingIcons>> = OnceLock::new();
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if let Some(v) = cache_get(&file_cache_key(path, px)) {
+    let pending = PENDING.get_or_init(|| Mutex::new(PendingIcons::default()));
+    let key = request_key(path, px);
+    if let Some(v) = cache_get(&key) {
         return v;
     }
     let placeholder = placeholder_icon(path, px);
+    let mut requests = lock(pending);
+    if let Some(v) = cache_get(&key) { return v; }
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as isize;
+    if !requests.watch(&key, hwnd, msg, seq) { return placeholder; }
     let owned_path = path.to_string();
-    std::thread::spawn(move || {
-        // icon-identity-503: official system chain first (worker
-        // thread, timeout + breaker in system_chain_timed), then
-        // the direct-read/registry/built-in resolution. Shortcuts
-        // skip the chain: their icon must stay arrow-free.
+    let alias = key.clone();
+    if !queue_icon(move || {
+        // Only the worker may stat the target or resolve a ProgID. Multiple
+        // paths of one ordinary type share its resolved handle and extraction.
+        let canonical = file_cache_key(&owned_path, px);
         let low = owned_path.to_lowercase();
-        let icon = if low.ends_with(".lnk") || low.ends_with(".url") {
-            0
-        } else {
-            system_chain_timed(&owned_path, px).unwrap_or(0)
-        };
-        let icon = if icon != 0 {
-            cache_system_chain(
-                &file_cache_key(&owned_path, px),
-                icon,
-                format!("shgetfileinfo+imagelist path={owned_path}"),
-            );
-            icon
-        } else {
+        let icon = cache_get(&canonical).unwrap_or_else(|| {
+            if !low.ends_with(".lnk") && !low.ends_with(".url") {
+                if let Some(ic) = system_chain_timed(&owned_path, px) {
+                    cache_system_chain(&canonical, ic, format!("shgetfileinfo+imagelist path={owned_path}"));
+                    return ic;
+                }
+            }
             unsafe { file_with_source(&owned_path, px) }.0
-        };
-        if icon != 0 && icon != placeholder && hwnd != 0 && msg != 0 {
-            unsafe { PostMessageW(hwnd as _, msg, icon as usize, seq as isize) };
+        });
+        if alias != canonical {
+            let mut src = lock(sources());
+            let source = src.get(&canonical).copied().unwrap_or(IconSource::None);
+            src.insert(alias.clone(), source);
+            drop(src);
+            lock(cache()).insert(alias.clone(), icon);
         }
-    });
+        let waiters = lock(pending).finish(&alias);
+        for (window, message, id) in waiters {
+            unsafe { PostMessageW(window as _, message, icon as usize, id) };
+        }
+    }) {
+        requests.finish(&key);
+    }
     placeholder
 }
 
@@ -3319,6 +3338,15 @@ mod tests {
     }
 
     #[test]
+    fn ico_never_decodes_directory_bytes_as_a_frame() {
+        let mut data = ico_bytes(&[(32, 32, 32, 40), (48, 48, 32, 40)]);
+        data[18..22].copy_from_slice(&6u32.to_le_bytes());
+        let frames = ico_entries(&data).unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].width, 48);
+    }
+
+    #[test]
     fn ico_pick_prefers_smallest_sufficient_then_depth() {
         let data = ico_bytes(&[(16, 16, 32, 10), (32, 32, 8, 10), (32, 32, 32, 10), (0, 0, 32, 10)]);
         let entries = ico_entries(&data).unwrap();
@@ -3327,6 +3355,22 @@ mod tests {
         assert_eq!(ico_pick(&entries, 20), Some(2)); // downscale 32 beats upscale 16
         assert_eq!(ico_pick(&entries, 48), Some(3)); // only 256 is not below target
         assert_eq!(ico_pick(&entries, 256), Some(3));
+    }
+
+    #[test]
+    fn malformed_linkinfo_offsets_do_not_hide_a_valid_icon_location() {
+        let mut data = vec![0; 76 + 28];
+        data[0] = 76;
+        data[20] = 0x42; // LinkInfo + ANSI IconLocation
+        data[76] = 28;
+        data[80] = 28;
+        data[92..96].copy_from_slice(&u32::MAX.to_le_bytes());
+        data.extend_from_slice(b"\x05\x00a.ico");
+        let (location, target) = lnk_parse_bytes("tool.lnk", &data).unwrap();
+        assert_eq!(location, Some(("a.ico".into(), 0)));
+        assert_eq!(target, None);
+        data[76] = 255;
+        assert!(lnk_parse_bytes("tool.lnk", &data).is_none());
     }
 
     #[test]
@@ -3397,6 +3441,28 @@ mod tests {
         assert_eq!(resolve_relative_to(r"icons\a.ico", r"D:\folder"), r"D:\folder\icons\a.ico");
         assert_eq!(resolve_relative_to(r"C:\x\a.ico", r"D:\folder"), r"C:\x\a.ico");
         assert_eq!(resolve_relative_to("a.ico", r"E:\"), r"E:\a.ico");
+    }
+
+    #[test]
+    fn duplicate_paints_share_one_job_and_notify_each_window_once() {
+        let mut pending = PendingIcons::default();
+        assert!(pending.watch("first", 1, 9, 1));
+        assert!(!pending.watch("first", 1, 9, 2));
+        assert!(!pending.watch("first", 2, 9, 3));
+        assert_eq!(pending.finish("first"), [(1, 9, 1), (2, 9, 3)]);
+        assert!(pending.watch("first", 0, 0, 4));
+        assert!(pending.finish("first").is_empty());
+    }
+
+    #[test]
+    fn signature_ignores_alpha_only_writes_outside_the_mask() {
+        let mut mask = [0x00FF_00FF; 256];
+        assert!(!signature_match(&mask, &mask), "untouched RGB has no identity");
+        mask[..48].fill(0x0000_0000);
+        assert!(signature_match(&mask, &mask), "legacy AND/XOR mask still draws");
+        let mut other = mask;
+        other[..48].fill(0x00FF_FFFF);
+        assert!(!signature_match(&mask, &other));
     }
 
     #[test]

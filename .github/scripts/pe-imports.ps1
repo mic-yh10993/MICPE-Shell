@@ -20,6 +20,12 @@ foreach ($name in 'Shell','Explorer','TaskMgr','Settings','Panels','Archive') {
     $rows += "| $exe | $($dlls -join ', ') |"
     Write-Host $rows[-1]
     if ($dlls -contains 'dwmapi.dll') { $blocked += $exe }
+    $xaml = @($dlls -match '^(?:windows\.ui\.xaml|microsoft\.ui\.|microsoft\.windowsappruntime|windowsappruntime|coremessagingxp|wincorlib)')
+    if ($xaml) { throw "PE1 requires native Win32: $exe imports $xaml" }
+    # Sharing the blob only saves space if it is not ALSO embedded.
+    $bytes = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path "$dir/$exe").Path))
+    $blob = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path 'common/src/fluent_data.bin').Path))
+    if ($bytes.Contains($blob)) { throw "Duplicated mask file in $exe" }
 }
 $rows | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 $rows | Set-Content -Encoding utf8 'staging/imports.md'
