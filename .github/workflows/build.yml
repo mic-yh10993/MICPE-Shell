@@ -12,6 +12,8 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -112,6 +114,7 @@ jobs:
           if (-not (Test-Path shell-core/MICPEShellthemes.mic)) { throw "MICPEShellthemes.mic missing" }
           $config = Get-Content shell-core/MICPEShellthemes.mic -Raw | ConvertFrom-Json
           if (!$config.JS_THEME.mode -or !$config.JS_DESKTOP.wallpaper) { throw 'Incomplete shell theme' }
+          if ($config.JS_JMACRO.JKEYNAME | Where-Object { $_[0] -like '3rd_*' }) { throw 'Obsolete file manager alias in shipped config' }
           if (Select-String -Path README.md,packaging/说明文档.md,packaging/PECMD.ini,packaging/startnet.cmd -Pattern 'WinXShell|PExplorer|WinRust|FreeMan' -Quiet) {
             throw 'Legacy branding in packaged instructions'
           }
@@ -215,6 +218,76 @@ jobs:
           }
           Write-Host "ico gate: $($icos.Count) ICOs parse with >=5 sizes"
 
+      - name: Build native PE probe (test media only)
+        if: github.ref == 'refs/heads/pe1/compat-win11'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          if (!$vs) { throw 'Visual Studio not found' }
+          cmd /c "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" && cl /nologo /std:c++17 /MT /utf-8 /EHsc /O1 /DUNICODE /D_UNICODE .github\scripts\pe-probe.cpp /Festaging\pe-probe.exe /link /SUBSYSTEM:WINDOWS"
+          if ($LASTEXITCODE -or !(Test-Path staging/pe-probe.exe)) { throw 'PE probe build failed' }
+
+      - name: Share identical executables across both test systems
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-inputs
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            staging/
+            target/release/MICPE-*.exe
+
+  pe1:
+    if: github.ref == 'refs/heads/pe1/compat-win11' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-inputs
+      - name: Prepare isolated QEMU runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 seabios wimtools xorriso mtools fdisk python3-pil acl tesseract-ocr tesseract-ocr-chi-sim
+          if [ -e /dev/kvm ]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
+          mkdir pe-work
+          curl --fail --location --retry 3 --silent --show-error -o pe-work/base.iso https://github.com/mic-yh10993/MICPE-builder/releases/download/micpe-builder-536/MICPE.iso
+          echo '00f525b9d4ad7948ab18a0fffe94eda1b1074522e3845575bc4ff5a442bc53f6  pe-work/base.iso' | sha256sum -c -
+      - name: Strip optional environments and verify the embedded build
+        run: /usr/bin/python3 -u .github/scripts/pe-stage.py
+      - name: Boot PE and verify native shell interactions
+        run: /usr/bin/python3 -u .github/scripts/pe-boot.py
+      - name: Read captured PE display text for diagnosis
+        if: always()
+        run: |
+          for frame in pe-evidence/*.png; do
+            [ -f "$frame" ] || continue
+            echo "Display: $frame"
+            tesseract "$frame" stdout -l chi_sim+eng --psm 11 2>/dev/null | cut -c 1-180 | awk 'NF && ++n<=45 {print "  " $0}'
+          done
+      - name: Upload evidence only (never the image)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PE1-evidence
+          path: pe-evidence/
+          if-no-files-found: ignore
+
+  acceptance:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-inputs
       - name: Screenshots
         shell: pwsh
         run: .github/scripts/screenshots.ps1
