@@ -104,15 +104,15 @@ fn bring_running_forward(hidden: bool) -> bool {
     }
 }
 
-pub fn run() { run_with_args(winrust_common::host::args()) }
+pub fn run() { run_with_args(std::env::args().skip(1).collect()) }
 
 pub fn run_with_args(args: Vec<String>) {
-    winrust_common::host::set_args(args);
-    if let Some(i) = winrust_common::host::argv().into_iter().position(|a| a == "--net-selftest")
-        && let Some(out) = winrust_common::host::argv().into_iter().nth(i + 1) {
+    let argv: Vec<String> = std::iter::once("MICPE-TaskMgr.exe".to_string()).chain(args.iter().cloned()).collect();
+    if let Some(i) = argv.clone().into_iter().position(|a| a == "--net-selftest")
+        && let Some(out) = argv.clone().into_iter().nth(i + 1) {
             return net_selftest(&out);
         }
-    let args: Vec<String> = winrust_common::host::argv().into_iter().skip(1).collect();
+    let args: Vec<String> = args;
     // повторный вызов с правами администратора из start_real_taskmgr: только открыть системный диспетчер
     if args.first().is_some_and(|a| a == "--real-taskmgr") {
         sys::start_real_taskmgr(&args[1..].join(" "), false);
@@ -135,8 +135,7 @@ pub fn run_with_args(args: Vec<String>) {
     // Мы подменяем системный диспетчер: если упадём, Ctrl+Shift+Esc не должен остаться без ответа.
     // (panic = "abort" всё равно сначала вызывает этот хук.)
     let fallback_args = ifeo.clone().unwrap_or_default();
-    // hosted, a process-wide panic hook would pollute the whole shell process: only the standalone exe installs it
-    if !winrust_common::host::hosted() {
+    {
         std::panic::set_hook(Box::new(move |info| {
             let dir = store::dir();
             let _ = std::fs::create_dir_all(&dir);

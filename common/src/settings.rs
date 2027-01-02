@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     UI::{
         Input::KeyboardAndMouse::keybd_event,
-        WindowsAndMessaging::{EnumWindows, FindWindowExW, FindWindowW, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW},
+        WindowsAndMessaging::{EnumWindows, FindWindowExW, GetShellWindow, GetWindow, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow},
     },
 };
 
@@ -161,25 +161,6 @@ fn has_desktop(p: u32) -> bool {
     proc::cmdline(p).is_some_and(|c| c.contains("--desktop"))
 }
 
-/// Hosted, the desktop is a thread of this process and must not be killed to lend Explorer the
-/// shell: hide its window while Settings borrows the shell, then show it again. True when a
-/// desktop window was found (and so is owed a show at the end).
-fn hide_desktop() -> bool {
-    let h = unsafe { FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr()) };
-    if h.is_null() {
-        return false;
-    }
-    unsafe { ShowWindow(h, SW_HIDE) };
-    true
-}
-
-fn show_desktop() {
-    let h = unsafe { FindWindowW(w("Progman").as_ptr(), w("rs-desktop").as_ptr()) };
-    if !h.is_null() {
-        unsafe { ShowWindow(h, SW_SHOW) };
-    }
-}
-
 const LENT: &str = "Local\\MicpeShell-ExplorerLent";
 
 /// True while a Settings page holds Explorer as the shell (rs-shell must not raise our desktop then: a desktop raised under it
@@ -197,18 +178,12 @@ pub fn explorer_lent() -> bool {
 
 fn run(uri: &str) {
     kill_stale();
-    let hosted = crate::host::hosted();
     let mut started = false;
-    let mut hid_desktop = false;
     let mut lent = std::ptr::null_mut();
     if !explorer_shell() {
         lent = unsafe { windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, w(LENT).as_ptr()) };
         // our desktop is a window of class Progman too: with it up Explorer thinks a shell exists and starts as a plain folder host
-        if hosted {
-            hid_desktop = hide_desktop();
-        } else {
-            proc::pids("MICPE-Explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
-        }
+        proc::pids("MICPE-Explorer.exe").into_iter().filter(|&p| has_desktop(p)).for_each(proc::kill);
         // a frame host left from an earlier Explorer stays tied to that dead shell: the Settings frame it hosts is cloaked for
         // good. Without a shell its windows are not on screen anyway; COM starts a fresh one for the new Explorer.
         proc::pids("ApplicationFrameHost.exe").into_iter().for_each(proc::kill);
@@ -255,12 +230,7 @@ fn run(uri: &str) {
         }
         kill_stale();
         proc::kill_shell_explorers();
-        if hosted {
-            // the desktop thread never died, and the host supervises it: just bring its window back
-            if hid_desktop {
-                show_desktop();
-            }
-        } else {
+        {
             let rx = std::path::PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join(r"rust-explorer\MICPE-Explorer.exe");
             if rx.is_file() && !proc::pids("MICPE-Explorer.exe").into_iter().any(has_desktop) {
                 let _ = Command::new(rx).arg("--desktop").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
@@ -289,12 +259,7 @@ fn own_page(uri: &str) -> Option<&'static str> {
 }
 
 /// MICPE-Settings.exe in the component folder (real path, never the System32 link folder).
-/// Hosted, Settings is a thread of this exe, so the current exe stands in for the sibling
-/// (which also keeps the PE fallback below on the host binary).
 fn own_exe() -> Option<std::path::PathBuf> {
-    if crate::host::hosted() {
-        return std::env::current_exe().ok();
-    }
     let exe = crate::sibling("MICPE-Settings.exe");
     exe.is_file().then_some(exe)
 }
@@ -302,9 +267,6 @@ fn own_exe() -> Option<std::path::PathBuf> {
 /// A second call while the first still waits is harmless.
 pub fn open(uri: &str) {
     if let Some(page) = own_page(uri) {
-        if crate::host::open(crate::host::Comp::Settings, &[page]) {
-            return;
-        }
         if let Some(exe) = own_exe() {
             if Command::new(exe).arg(page).stdin(Stdio::null()).creation_flags(0x0800_0000).spawn().is_ok() {
                 return;

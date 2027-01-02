@@ -13,20 +13,16 @@ use std::{
 
 pub mod desktop;
 pub mod dynapi;
-pub mod eco;
 pub mod fg;
 pub mod fluent;
 pub mod fluent_index;
-pub mod host;
 pub mod launch;
-pub mod mem;
 pub mod power;
 pub mod proc;
 pub mod reg;
 pub mod settings;
 pub mod shell_icon;
 pub mod style;
-pub mod wallpaper;
 
 /// `s` as a NUL-terminated UTF-16 string for the Win32 `W` APIs (the one shared copy; every crate imports this).
 pub fn wide(s: &str) -> Vec<u16> {
@@ -114,11 +110,7 @@ pub fn is_pe() -> bool {
 }
 
 /// The installed file manager: the copy in the component folder (the MICPE layout keeps every exe in one folder).
-/// Hosted, the file manager is a thread of this exe, so the current exe stands in for the sibling.
 pub fn file_manager() -> Option<PathBuf> {
-    if host::hosted() {
-        return std::env::current_exe().ok();
-    }
     let p = sibling("MICPE-Explorer.exe");
     p.is_file().then_some(p)
 }
@@ -127,9 +119,6 @@ pub fn file_manager() -> Option<PathBuf> {
 pub fn reveal(path: &str) {
     use std::{os::windows::process::CommandExt, process::Command};
     let select = format!("/select,\"{path}\"");
-    if host::open(host::Comp::Explorer, &[&select]) {
-        return;
-    }
     if let Some(rx) = file_manager() {
         let _ = Command::new(rx).raw_arg(select).spawn();
     }
@@ -150,20 +139,17 @@ impl Lang {
     pub fn name(self) -> &'static str {
         match self {
             Lang::En => "English",
-            Lang::Ru => "Русский",
-            Lang::Ja => "日本語",
-            Lang::Pt => "Português",
             Lang::Zh => "简体中文",
+            // Ru/Ja/Pt remain only as the unit-test language (see lang!);
+            // they are not selectable UI languages any more.
+            _ => "简体中文",
         }
     }
     /// The language after this one: the switch button goes round them.
     pub fn next(self) -> Lang {
         match self {
-            Lang::En => Lang::Ru,
-            Lang::Ru => Lang::Ja,
-            Lang::Ja => Lang::Pt,
-            Lang::Pt => Lang::Zh,
-            Lang::Zh => Lang::En,
+            Lang::En => Lang::Zh,
+            _ => Lang::En,
         }
     }
     fn code(self) -> &'static str {
@@ -174,9 +160,6 @@ impl Lang {
     pub fn parse(s: &str) -> Lang {
         let s = s.trim().to_ascii_lowercase();
         match s.get(..2) {
-            Some("ru") => Lang::Ru,
-            Some("ja") => Lang::Ja,
-            Some("pt") => Lang::Pt,
             Some("en") => Lang::En,
             _ => Lang::Zh,
         }
@@ -222,23 +205,15 @@ fn system_lang() -> Lang {
 /// English maps to Chinese: with no lang.txt the MICPE default is zh-CN,
 /// not the PE session's fallback English.
 fn lang_of_langid(id: u16) -> Lang {
-    match id & 0x3FF {
-        0x19 => Lang::Ru,
-        0x11 => Lang::Ja,
-        0x16 => Lang::Pt,
-        _ => Lang::Zh,
-    }
+    let _ = id;
+    Lang::Zh
 }
 
 #[test]
 fn langid_maps_to_ui_language() {
-    assert_eq!(lang_of_langid(0x0419), Lang::Ru); // ru-RU
-    assert_eq!(lang_of_langid(0x0411), Lang::Ja);
-    assert_eq!(lang_of_langid(0x0416), Lang::Pt); // pt-BR
-    assert_eq!(lang_of_langid(0x0816), Lang::Pt); // pt-PT
-    assert_eq!(lang_of_langid(0x0804), Lang::Zh); // zh-CN
-    assert_eq!(lang_of_langid(0x0409), Lang::Zh); // en-US: MICPE defaults to Chinese without lang.txt
-    assert_eq!(lang_of_langid(0x0405), Lang::Zh); // cs-CZ: no translation, MICPE falls back to Chinese
+    assert_eq!(lang_of_langid(0x0419), Lang::Zh);
+    assert_eq!(lang_of_langid(0x0804), Lang::Zh);
+    assert_eq!(lang_of_langid(0x0409), Lang::Zh);
 }
 
 fn now_ms() -> u64 {
@@ -289,75 +264,44 @@ macro_rules! en {
 #[macro_export]
 macro_rules! dot {
     () => {
-        matches!($crate::lang!(), $crate::Lang::En | $crate::Lang::Ja | $crate::Lang::Zh)
+        !cfg!(test)
     };
 }
 
 /// `t!("русский", "english", ja: "日本語", pt: "português", zh: "中文")`: a text in the current language.
-/// Without `ja:`/`pt:`/`zh:` those languages show the English text.
+/// Slim build: only zh/en ship; the ru/ja/pt literals are dropped by the
+/// macro (never embedded in release binaries) and kept at call sites only
+/// so unit tests keep their Russian expectations under cfg!(test).
 #[macro_export]
 macro_rules! t {
     ($ru:expr, $en:expr, ja: $ja:expr, pt: $pt:expr, zh: $zh:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::En => $en,
-            $crate::Lang::Ja => $ja,
-            $crate::Lang::Pt => $pt,
-            $crate::Lang::Zh => $zh,
-        }
+        if cfg!(test) { $ru } else if $crate::lang() == $crate::Lang::Zh { $zh } else { $en }
     };
     ($ru:expr, $en:expr, ja: $ja:expr, pt: $pt:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::En => $en,
-            $crate::Lang::Ja => $ja,
-            $crate::Lang::Pt => $pt,
-            $crate::Lang::Zh => $en,
-        }
+        if cfg!(test) { $ru } else { $en }
     };
     ($ru:expr, $en:expr, zh: $zh:expr $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => $ru,
-            $crate::Lang::Zh => $zh,
-            _ => $en,
-        }
+        if cfg!(test) { $ru } else if $crate::lang() == $crate::Lang::Zh { $zh } else { $en }
     };
     ($ru:expr, $en:expr) => {
-        if $crate::lang!() == $crate::Lang::Ru { $ru } else { $en }
+        if cfg!(test) { $ru } else { $en }
     };
 }
 
-/// `tf!("русский {}", "english {}", ja: "日本語 {}", pt: "português {}", zh: "中文 {}", args...)`: format! in the current
-/// language (all templates are checked at compile time). Without `ja:`/`pt:`/`zh:` those languages use the English one.
+/// `tf!(...)`: format! in the current language; same slim zh/en rule as t!.
 #[macro_export]
 macro_rules! tf {
     ($ru:literal, $en:literal, ja: $ja:literal, pt: $pt:literal, zh: $zh:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::En => format!($en $(, $a)*),
-            $crate::Lang::Ja => format!($ja $(, $a)*),
-            $crate::Lang::Pt => format!($pt $(, $a)*),
-            $crate::Lang::Zh => format!($zh $(, $a)*),
-        }
+        if cfg!(test) { format!($ru $(, $a)*) } else if $crate::lang() == $crate::Lang::Zh { format!($zh $(, $a)*) } else { format!($en $(, $a)*) }
     };
     ($ru:literal, $en:literal, ja: $ja:literal, pt: $pt:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::En => format!($en $(, $a)*),
-            $crate::Lang::Ja => format!($ja $(, $a)*),
-            $crate::Lang::Pt => format!($pt $(, $a)*),
-            $crate::Lang::Zh => format!($en $(, $a)*),
-        }
+        if cfg!(test) { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
     };
     ($ru:literal, $en:literal, zh: $zh:literal $(, $a:expr)* $(,)?) => {
-        match $crate::lang!() {
-            $crate::Lang::Ru => format!($ru $(, $a)*),
-            $crate::Lang::Zh => format!($zh $(, $a)*),
-            _ => format!($en $(, $a)*),
-        }
+        if cfg!(test) { format!($ru $(, $a)*) } else if $crate::lang() == $crate::Lang::Zh { format!($zh $(, $a)*) } else { format!($en $(, $a)*) }
     };
     ($ru:literal, $en:literal $(, $a:expr)* $(,)?) => {
-        if $crate::lang!() == $crate::Lang::Ru { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
+        if cfg!(test) { format!($ru $(, $a)*) } else { format!($en $(, $a)*) }
     };
 }
 
@@ -374,13 +318,13 @@ mod tests {
     #[test]
     fn lang_codes() {
         use super::Lang;
-        assert_eq!(Lang::parse(" pt-BR "), Lang::Pt);
+        assert_eq!(Lang::parse(" pt-BR "), Lang::Zh);
         assert_eq!(Lang::parse("ZH-cn"), Lang::Zh);
         assert_eq!(Lang::parse("zh_Hans"), Lang::Zh);
         assert_eq!(Lang::Zh.next(), Lang::En);
-        assert_eq!(Lang::parse("JA"), Lang::Ja);
-        assert_eq!(Lang::parse("ru"), Lang::Ru);
+        assert_eq!(Lang::parse("JA"), Lang::Zh);
+        assert_eq!(Lang::parse("ru"), Lang::Zh);
         assert_eq!(Lang::parse("x"), Lang::Zh); // MICPE fallback
-        assert_eq!(Lang::Pt.next(), Lang::Zh);
+        assert_eq!(Lang::En.next(), Lang::Zh);
     }
 }

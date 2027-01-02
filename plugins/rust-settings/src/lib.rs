@@ -2,13 +2,13 @@
 // Pages: Display (resolution, refresh rate, scale, orientation, HDR, night light, arrangement of several displays by dragging), Sound (output/input
 // device, volume, mute, volume per app), Power & storage (battery, power plan, drives, disk cleanup), Network (adapters, Wi-Fi on every adapter:
 // radio, connect with a password or 802.1X user name/password, hidden networks, disconnect/forget on right click; mobile hotspot; VPN; proxy), Bluetooth (radio,
-// airplane mode, paired and nearby devices), Apps (installed programs, uninstall), Windows Update (check, install), Personalization, About.
+// airplane mode, paired and nearby devices), Personalization, About.
 // `page` is a name or an ms-settings: address; anything unknown opens the first page. Esc closes, Up/Down change the page.
 // A new resolution or refresh rate is temporary until confirmed: Enter keeps it, Esc or 15 s without a key goes back.
 // Safety: only documented Win32/WinRT calls (the one undocumented piece is the default-device switch of the sound panel, see audio.rs);
 // written are the HKCU values in `pages()`, the proxy values, the display mode and layout, the audio volume/mute/default device,
 // Wi-Fi profiles through the WLAN API (a password typed here goes only into the profile Windows stores), the night-light setting;
-// started: a program's own uninstaller after a second click, and this exe again for the night-light filter. No shell, no strings run as commands.
+// started: this exe again for the night-light filter. No shell, no strings run as commands.
 // Display: resolution, refresh rate, scale (undocumented DisplayConfig type -4, the one Windows' Settings uses), orientation, HDR.
 // Several displays: pick the display the rows act on, extend/duplicate/one screen only (confirmed like a resolution), make main.
 // shortcut: night light is a colour filter of our own (a gamma ramp kept by a helper process), not Windows' schedule-driven one (an undocumented per-build blob).
@@ -114,7 +114,7 @@ enum Op {
 }
 
 /// The languages the drop-down offers, in the order it shows them.
-const LANGS: [winrust_common::Lang; 5] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh];
+const LANGS: [winrust_common::Lang; 2] = [winrust_common::Lang::Zh, winrust_common::Lang::En];
 
 fn lang_text() -> String {
     lang!().name().to_string()
@@ -125,7 +125,6 @@ enum Cmd {
     Vpn(ext::Vpn),
     CleanTemp,
     EmptyBin,
-    Uninstall(String),
     BtPair(String),
     BtUnpair(String),
     BtScan,
@@ -869,11 +868,6 @@ fn bt_rows() -> Vec<Row> {
     rows
 }
 
-fn apps_rows(list: &[ext::App]) -> Vec<Row> {
-    let mut rows = vec![Row::Header(tf!("Установленные программы: {}", "Installed programs: {}", ja: "インストール済みのプログラム: {}", pt: "Programas instalados: {}", zh: "已安装程序：{}", list.len()))];
-    rows.extend(list.iter().take(400).map(|a| Row::Item(a.name.clone(), a.version.clone(), Cmd::Uninstall(a.uninstall.clone()))));
-    rows
-}
 
 
 /// The rows of the pages that change by themselves; the others are built once.
@@ -2033,11 +2027,6 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
         let say = |m: String| APP.with_borrow_mut(|a| a.msg = Some(m));
         match cmd {
             // destructive ones need a second click on the same row
-            Cmd::Uninstall(c) => {
-                if once_more(label) {
-                    say(if ext::uninstall(&c) { tf!("Запущено удаление «{}»", "Uninstalling \"{}\"", ja: "「{}」をアンインストールしています", pt: "Desinstalando \"{}\"", zh: "正在卸载“{}”", label) } else { tf!("Не удалось запустить удаление «{}»", "Could not start uninstalling \"{}\"", ja: "「{}」のアンインストールを開始できませんでした", pt: "Não foi possível iniciar a desinstalação de \"{}\"", zh: "无法开始卸载“{}”", label) });
-                }
-            }
             Cmd::BtUnpair(id) => {
                 if once_more(label) {
                     bt::unpair(id, ping);
@@ -2092,7 +2081,7 @@ unsafe fn run_cmd(hwnd: HWND, label: &str, cmd: Cmd) {
                         bt::scan(ping);
                         ping();
                     }
-                    Cmd::Uninstall(_) | Cmd::BtUnpair(_) => {}
+                    Cmd::BtUnpair(_) => {}
                 }
             }
         }
@@ -2755,15 +2744,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-pub fn run() { run_with_args(winrust_common::host::args()) }
+pub fn run() { run_with_args(std::env::args().skip(1).collect()) }
 
 pub fn run_with_args(args: Vec<String>) {
-    winrust_common::host::set_args(args);
-    if winrust_common::host::argv().into_iter().nth(1).as_deref() == Some("--nightlight") {
+    let argv: Vec<String> = std::iter::once("MICPE-Settings.exe".to_string()).chain(args.iter().cloned()).collect();
+    if argv.clone().into_iter().nth(1).as_deref() == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
-    if let [_, cmd, k] = &winrust_common::host::argv()[..] && cmd == "--nightset" {
+    if let [_, cmd, k] = &argv[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
     }
     let started = std::time::Instant::now();
@@ -2775,7 +2764,7 @@ pub fn run_with_args(args: Vec<String>) {
         winrust_common::dynapi::gdip::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let argv: Vec<String> = winrust_common::host::argv().into_iter().collect();
+        let argv: Vec<String> = argv.clone();
         let start = page_arg(&argv).map_or(0, |a| page_for(&a));
         // titles only: rows build lazily in goto() for the start
         // page alone (see page_skeleton). Nothing service-backed

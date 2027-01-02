@@ -432,6 +432,7 @@ New-Item -ItemType Directory -Force $install | Out-Null
 Copy-Item 'staging/MICPE-Shell.exe' $install -Force
 Copy-Item 'shell-core/MICPEShellthemes.mic' $install -Force
 Copy-Item 'packaging/wallpaper.jpg' $install -Force
+Copy-Item 'common/src/fluent_data.bin' $install -Force
 foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MICPE-Archive.exe','MICPE-Explorer.exe')) {
   Copy-Item "target/release/$c" $install -Force
 }

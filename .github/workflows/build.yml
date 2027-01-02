@@ -218,6 +218,7 @@ jobs:
             @{ src = "staging/MICPE-Shell.exe";        dst = "MICPE-Shell.exe" },
             @{ src = "shell-core/MICPEShellthemes.mic";     dst = "MICPEShellthemes.mic" },
             @{ src = "packaging/wallpaper.jpg";       dst = "wallpaper.jpg" },
+            @{ src = "common/src/fluent_data.bin";    dst = "fluent_data.bin" },
             @{ src = "target/release/MICPE-TaskMgr.exe";   dst = "MICPE-TaskMgr.exe" },
             @{ src = "target/release/MICPE-Settings.exe";  dst = "MICPE-Settings.exe" },
             @{ src = "target/release/MICPE-Panels.exe";    dst = "MICPE-Panels.exe" },

@@ -3,10 +3,8 @@ members = [
     "common",
     "plugins/rtaskmgr-win32",
     "plugins/rust-settings",
-    # v0.7.8: plugins/photoview removed from the workspace - image
-    # viewing is the legacy Windows Photo Viewer integrated by
-    # the builder. The photoview sources stay in the tree
-    # (unbuilt) for reference/revival.
+    # Image viewing is the legacy Windows Photo Viewer integrated
+    # by the builder; there is no photo-viewer component here.
     "plugins/panels",
     "plugins/archive",
     "plugins/explorer",

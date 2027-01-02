@@ -1,5 +1,5 @@
 //! The parts that used to be links to Windows' Settings: proxy, VPN (Remote Access API), disk cleanup (temp files, recycle bin),
-//! night light and the list of installed programs. Only documented Win32 calls; nothing here runs a shell.
+//! night light. Only documented Win32 calls; nothing here runs a shell.
 use crate::sys::{self, wide};
 use std::{
     path::Path,
@@ -11,7 +11,7 @@ use windows_sys::Win32::{
     Foundation::*,
     NetworkManagement::Rras::*,
     Networking::WinInet::{INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED, InternetSetOptionW},
-    System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+    System::Registry::HKEY_CURRENT_USER,
 };
 
 fn utf16(s: &[u16]) -> String {
@@ -284,8 +284,7 @@ pub fn set_night(k: u32) {
     sys::set_hkcu_dword(NIGHT, "Kelvin", k);
     if k > 0 {
         if let Ok(exe) = std::env::current_exe() {
-            // hosted, the main exe dispatches by component: the helper needs the component switch too
-            let helper: &[&str] = if winrust_common::host::hosted() { &["--component", "settings", "--nightlight"] } else { &["--nightlight"] };
+            let helper: &[&str] = &["--nightlight"];
             sys::set_hkcu_string(RUN, "MicpeNightLight", &format!("\"{}\" {}", exe.display(), helper.join(" ")));
             sys::set_hkcu_string(RUN, "WinRustNightLight", ""); // pre-rename value
             use std::os::windows::process::CommandExt;
@@ -359,54 +358,6 @@ pub fn night_helper() {
     }
 }
 
-// ---- installed programs ----
-
-#[derive(Clone)]
-pub struct App {
-    pub name: String,
-    pub version: String,
-    pub uninstall: String,
-}
-
-/// The programs of the classic list (HKLM 64/32-bit and HKCU), by name; components and updates are left out.
-pub fn programs() -> Vec<App> {
-    let base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-    let wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
-    let mut out: Vec<App> = vec![];
-    for (root, path) in [(HKEY_LOCAL_MACHINE, base), (HKEY_LOCAL_MACHINE, wow), (HKEY_CURRENT_USER, base)] {
-        for sub in sys::subkeys(root, path) {
-            let key = format!(r"{path}\{sub}");
-            let Some(name) = sys::string_long(root, &key, "DisplayName").filter(|n| !n.trim().is_empty()) else { continue };
-            let Some(cmd) = sys::string_long(root, &key, "UninstallString").filter(|c| !c.trim().is_empty()) else { continue };
-            if sys::dword(root, &key, "SystemComponent") == Some(1) || sys::string_long(root, &key, "ParentKeyName").is_some() {
-                continue;
-            }
-            if !out.iter().any(|a| a.name == name) {
-                out.push(App { version: sys::string_long(root, &key, "DisplayVersion").unwrap_or_default(), name, uninstall: cmd });
-            }
-        }
-    }
-    out.sort_by_key(|a| a.name.to_lowercase());
-    out
-}
-
-/// Starts a program's own uninstaller (the command line it registered, as Windows' own list does).
-pub fn uninstall(cmd: &str) -> bool {
-    use windows_sys::Win32::System::Threading::*;
-    unsafe {
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = size_of::<STARTUPINFOW>() as u32;
-        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        let mut line = wide(cmd);
-        if CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, 0, null(), null(), &si, &mut pi) == 0 {
-            return false;
-        }
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,11 +401,10 @@ mod live {
     use super::*;
 
     #[test]
-    #[ignore] // prints this machine's VPNs, programs and proxy: cargo test -p rust-settings live -- --ignored --nocapture
+    #[ignore] // prints this machine's VPNs and proxy: cargo test -p rust-settings live -- --ignored --nocapture
     fn print_system() {
         println!("vpns: {:?}", vpns());
         println!("proxy: {} | pac: {}", proxy_text(), pac_text());
-        println!("programs: {}", programs().len());
         println!("bin: {} bytes, night: {}", bin_bytes(), night_text());
     }
 }
