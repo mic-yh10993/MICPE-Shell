@@ -14,7 +14,7 @@
 //! "draw nothing": a slim PE without the icon font or usable system icon
 //! resources must still show a recognisable glyph.
 
-use crate::fluent_index::{ENCODING_RAW, ENCODING_RLE, FLUENT_DATA, FLUENT_MASKS, FluentMask};
+use crate::fluent_index::{ENCODING_RAW, ENCODING_RLE, FLUENT_MASKS, FluentMask, fluent_data};
 
 /// Parsed `MICPFLT1` header (32 bytes, little-endian; see the README).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,7 +117,7 @@ fn decode_packbits(src: &[u8], raw_len: usize) -> Option<Vec<u8>> {
 /// is truncated.
 pub fn decode_mask(entry: &FluentMask) -> Option<Vec<u8>> {
     let start = entry.offset as usize;
-    let stored = FLUENT_DATA.get(start..start + entry.len as usize)?;
+    let stored = fluent_data().get(start..start + entry.len as usize)?;
     let raw_len = entry.raw_len as usize;
     if raw_len != entry.size as usize * entry.size as usize {
         return None;
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn header_parses() {
-        let h = parse_header(FLUENT_DATA).expect("header");
+        let h = parse_header(fluent_data()).expect("header");
         assert_eq!(h.version, 1);
         assert_eq!(h.icon_count, 64);
         assert_eq!(h.entry_count, 512);
@@ -405,10 +405,10 @@ mod tests {
 
     #[test]
     fn index_matches_generated_table() {
-        let h = parse_header(FLUENT_DATA).expect("header");
+        let h = parse_header(fluent_data()).expect("header");
         assert_eq!(FLUENT_MASKS.len(), h.entry_count as usize);
         for (i, m) in FLUENT_MASKS.iter().enumerate() {
-            let e = parse_index_entry(FLUENT_DATA, &h, i).expect("entry");
+            let e = parse_index_entry(fluent_data(), &h, i).expect("entry");
             assert_eq!(e.icon, m.icon, "entry {i}");
             assert_eq!(e.width, m.size, "entry {i}");
             assert_eq!(e.height, m.size, "entry {i}");

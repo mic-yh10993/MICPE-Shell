@@ -140,3 +140,13 @@ MICPEShellthemes.mic + PECMD.ini/startnet.cmd + 说明文档 + LICENSE×3 + Flue
   其余位图 11,564 + 旧对话框资源/代码若干（源字节合计约 150 KB 级，zip 压缩后
   以 CI 实测为准）；仓库减约 260 KB（photoview/pycache/assets/死模块/死资源源文件）。
 - CI run：待推送后回填（run 号、success/failure、zip 字节、截图门结论）。
+
+## 第二批（用户 2027-01-02 同意全部）
+
+1. i18n 只留中英：Lang 可选面只剩 Zh/En（设置语言列表 2 项，parse/system 只落 Zh/En）；
+   t!/tf! 宏在 release 丢弃 ru/ja/pt 字面量（不进二进制），cfg!(test) 保留俄语期望。
+2. 图标抽共享：fluent_data.bin 不再 include_bytes 进每个 Rust exe，改为包内同目录
+   共享文件一份（Package/截图安装/说明文档同步），运行时 OnceLock 加载，
+   缺失回退自绘字形。builder 集成须把 fluent_data.bin 列入白名单同目录。
+3. 清残留链：common::host 单进程托管整删（hosted 恒 false），各调用点简化为
+   spawn/同目录 exe 路径，--component 面消失，hide/show desktop 死代码一并删。

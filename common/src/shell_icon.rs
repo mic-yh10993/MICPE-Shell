@@ -2216,7 +2216,7 @@ pub fn request_file_icon(path: &str, px: i32, hwnd: isize, msg: u32) -> isize {
 fn taskmgr_native() -> Option<String> {
     let native = sys32("Taskmgr.exe");
     let native_len = std::fs::metadata(&native).ok()?.len();
-    let ours = if crate::host::hosted() { std::env::current_exe().unwrap_or_default() } else { crate::sibling("MICPE-TaskMgr.exe") };
+    let ours = crate::sibling("MICPE-TaskMgr.exe");
     let ours_len = std::fs::metadata(ours).map(|m| m.len()).unwrap_or(0);
     (native_len != ours_len).then_some(native)
 }
@@ -2234,12 +2234,6 @@ fn native_app_exe(path: String) -> Option<String> {
     for ours_name in ["MICPE-Shell.exe", "MICPE-Explorer.exe", "MICPE-Settings.exe"] {
         let ours_len = std::fs::metadata(crate::sibling(ours_name)).map(|m| m.len()).unwrap_or(0);
         if ours_len != 0 && ours_len == len {
-            return None;
-        }
-    }
-    if crate::host::hosted() {
-        let cur_len = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()).unwrap_or(0);
-        if cur_len != 0 && cur_len == len {
             return None;
         }
     }

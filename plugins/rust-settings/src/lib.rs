@@ -114,7 +114,7 @@ enum Op {
 }
 
 /// The languages the drop-down offers, in the order it shows them.
-const LANGS: [winrust_common::Lang; 5] = [winrust_common::Lang::En, winrust_common::Lang::Ru, winrust_common::Lang::Ja, winrust_common::Lang::Pt, winrust_common::Lang::Zh];
+const LANGS: [winrust_common::Lang; 2] = [winrust_common::Lang::Zh, winrust_common::Lang::En];
 
 fn lang_text() -> String {
     lang!().name().to_string()
@@ -2744,15 +2744,15 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     }
 }
 
-pub fn run() { run_with_args(winrust_common::host::args()) }
+pub fn run() { run_with_args(std::env::args().skip(1).collect()) }
 
 pub fn run_with_args(args: Vec<String>) {
-    winrust_common::host::set_args(args);
-    if winrust_common::host::argv().into_iter().nth(1).as_deref() == Some("--nightlight") {
+    let argv: Vec<String> = std::iter::once("MICPE-Settings.exe".to_string()).chain(args.iter().cloned()).collect();
+    if argv.clone().into_iter().nth(1).as_deref() == Some("--nightlight") {
         return ext::night_helper(); // the colour filter's background process, see ext.rs
     }
     // the bar's quick settings tile switches the same filter as the Display page
-    if let [_, cmd, k] = &winrust_common::host::argv()[..] && cmd == "--nightset" {
+    if let [_, cmd, k] = &argv[..] && cmd == "--nightset" {
         return ext::set_night(k.parse().unwrap_or(0));
     }
     let started = std::time::Instant::now();
@@ -2764,7 +2764,7 @@ pub fn run_with_args(args: Vec<String>) {
         winrust_common::dynapi::gdip::GdiplusStartup(&mut token, &input, null_mut()); // for the smooth rounded shapes
         SetProcessDPIAware();
         let dpi = GetDpiForSystem() as i32;
-        let argv: Vec<String> = winrust_common::host::argv().into_iter().collect();
+        let argv: Vec<String> = argv.clone();
         let start = page_arg(&argv).map_or(0, |a| page_for(&a));
         // titles only: rows build lazily in goto() for the start
         // page alone (see page_skeleton). Nothing service-backed
