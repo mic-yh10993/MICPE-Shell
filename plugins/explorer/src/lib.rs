@@ -4,9 +4,10 @@
 //! (namespace, context-menu chain, ShellExecuteEx open chain, desktop,
 //! tray, seeding); this Rust component is the shell surface — a Win11
 //! file window that implements IShellBrowser and hosts the system
-//! IShellView. The base launches this window through the open chain and
-//! falls back to its own IShellView host window when this one cannot
-//! start. GPL-3.0-or-later; layout numbers follow the Win11 23H2
+//! IShellView. The base launches this window through the open chain;
+//! it is the only file window (2027-01-02: no native/classic host
+//! fallback -- a launch failure only logs and opens nothing).
+//! GPL-3.0-or-later; layout numbers follow the Win11 23H2
 //! metrics table in the round notes (Microsoft Learn / measured).
 
 #![allow(non_snake_case)]
@@ -446,10 +447,9 @@ impl State {
     }
     pub fn signal_ready(&mut self) {
         if !self.ready_signaled && !self.ready_event.is_null() {
-            // CI gate (503 classic-fallback): artificially delay the
-            // ready signal past the old flat 5 s core budget to prove
-            // a slow-but-healthy first navigation no longer falls
-            // back to the classic host window.
+            // CI gate: artificially delay the ready signal past
+            // the old flat 5 s core budget to prove a
+            // slow-but-healthy first navigation keeps this window.
             if let Ok(v) = std::env::var("MICPE_EXPLORER_READY_DELAY_MS") {
                 if let Ok(ms) = v.trim().parse::<u64>() {
                     if ms > 0 {
@@ -557,7 +557,7 @@ pub fn run() {
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     if std::env::var("MICPE_EXPLORER_FORCE_FAIL").map(|v| v.trim() == "1").unwrap_or(false) {
-        log("MICPE_EXPLORER_FORCE_FAIL=1: exiting 3 (fallback gate)");
+        log("MICPE_EXPLORER_FORCE_FAIL=1: exiting 3 (no-fallback gate)");
         std::process::exit(3);
     }
     let mut pidl_hex: Option<String> = None;

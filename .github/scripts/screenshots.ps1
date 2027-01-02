@@ -2765,27 +2765,25 @@ public static class U32C {
   [U32]::PostMessage($sw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
 
-  # fallback: Rust window forced to fail -> PExplorer host window opens
+  # no classic fallback (2027-01-02): Rust window forced to fail ->
+  # nothing opens, failure lands in the open log with a reason code.
   $env:MICPE_EXPLORER_FORCE_FAIL = '1'
+  $logLinesBeforeFail = (Get-Content $openLog).Count
   Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
-  $fb = WaitWindow 'fallback host window' 20 { [U32]::FindTitleContains('micpe-test', 0) }
-  Start-Sleep -Seconds 1
-  $fbProc = (Get-Process -Id ([U32]::PidOf($fb))).ProcessName
-  Assert ($fbProc -eq 'MICPE-Shell') 'fallback window is the PExplorer host'
-  Assert (([U32]::FindChildByClass($fb, 'SysListView32')) -ne [IntPtr]::Zero) 'fallback hosts shell view'
-  $logText = Get-Content $openLog -Raw
-  Assert ($logText -match 'FALLBACK') 'open log records fallback'
-  Assert ($logText -match 'explorer-fallback reason=exited .*exit=3') 'fallback log carries reason code (exited, exit=3)'
-  CaptureWindow $fb 'explorer-fallback.png'
-  [U32]::PostMessage($fb, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Start-Sleep -Seconds 5
+  Assert (([U32]::FindTitleContains('micpe-test', 0)) -eq [IntPtr]::Zero) 'forced Rust failure opens no window (no classic fallback)'
+  Assert (([U32]::FindByClass('FileExplorerClass')) -eq [IntPtr]::Zero) 'no classic host window class exists'
+  $logTailFail = (Get-Content $openLog | Select-Object -Skip $logLinesBeforeFail) -join "`n"
+  Log "forced-fail log tail:`n$logTailFail"
+  Assert ($logTailFail -match 'explorer-failed reason=exited .*exit=3') 'failure log carries reason code (exited, exit=3)'
+  Assert ($logTailFail -notmatch 'FALLBACK to host') 'failure log records no host fallback'
   Remove-Item Env:MICPE_EXPLORER_FORCE_FAIL
   Start-Sleep -Seconds 1
 
   # slow-ready: ready signal delayed 7 s (past the old flat 5 s core
-  # budget that killed the Rust window and fell back to the classic
-  # host in VMware PE, 503). The Rust window must survive: process
-  # is MICPE-Explorer, READY elapsed >= 7000 ms, and no fallback
-  # line is logged for this launch.
+  # budget that killed the Rust window in VMware PE, 503). The Rust
+  # window must survive: process is MICPE-Explorer, READY elapsed
+  # >= 7000 ms, and no failure line is logged for this launch.
   $env:MICPE_EXPLORER_READY_DELAY_MS = '7000'
   $logLinesBefore = (Get-Content $openLog).Count
   Start-Process $core -ArgumentList "`"$testDir`"" | Out-Null
@@ -2793,11 +2791,11 @@ public static class U32C {
   Assert ($slow -ne [IntPtr]::Zero) 'slow-ready file window opens'
   Start-Sleep -Seconds 1
   $slowProc = (Get-Process -Id ([U32]::PidOf($slow))).ProcessName
-  Assert ($slowProc -eq 'MICPE-Explorer') 'slow-ready window stays the Rust window (no classic fallback)'
+  Assert ($slowProc -eq 'MICPE-Explorer') 'slow-ready window stays the Rust window'
   $logTail = (Get-Content $openLog | Select-Object -Skip $logLinesBefore) -join "`n"
   Log "slow-ready log tail:`n$logTail"
   Assert ($logTail -match 'rust-explorer READY pid=\d+ elapsed_ms=(7\d{3}|[89]\d{3}|\d{5,})') 'slow-ready READY elapsed beyond old 5 s budget'
-  Assert ($logTail -notmatch 'explorer-fallback') 'slow-ready launch logs no fallback'
+  Assert ($logTail -notmatch 'explorer-failed') 'slow-ready launch logs no failure'
   CaptureWindow $slow 'explorer-slow-ready.png'
   [U32]::PostMessage($slow, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Remove-Item Env:MICPE_EXPLORER_READY_DELAY_MS
