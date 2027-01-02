@@ -35,8 +35,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
   资源 ID 头，无版权内容。
 - **资源文件**（`res/*.ico`、`res/*.bmp`）：上游未在仓内声明图标许可
   （历史记录提及部分图标源自 Everaldo 图标集）。本轮保留上游图标文件以保证构建完整；
-  仓库 `assets/` 现有资产为 `logo.svg` 与 `th.jpg`，无可直接替换的 `.ico`，
-  图标替换留待后续轮次（见回执未验项）。许可待确认状态在此明示。
+  图标替换留待后续轮次。许可待确认状态在此明示。
 - **本项目新写代码**：文件头标注 `SPDX-License-Identifier: GPL-3.0-or-later`。
 
 ## 裁剪清单（最小子集）
@@ -61,12 +60,11 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 | `shell/fileexplorer.cpp/.h` | 文件窗口（IFileOpenDialog 路线） |
 | `shell/entries.cpp/.h`、`shell/shellfs.cpp/.h`、`shell/winfs.cpp/.h` | 条目/PIDL 模型 |
 | `utility/window.cpp/.h`、`utility/utility.cpp/.h`、`utility/shellclasses.cpp/.h`、`utility/shellbrowserimpl.cpp/.h` | 窗口框架、基础工具、COM/shell 包装、桌面宿主 |
-| `dialogs/settings.cpp/.h` | 设置属性表（保留原样作降级入口，主设置入口已接线至 MICPE-Settings.exe） |
 | `services/shellservices.cpp/.h` | SSO 线程 |
 | `services/startup.c` | 启动项处理（保留文件，默认不处理，见启动适配） |
 | `jconfig/jcfg.cpp/.h` | jcfg 配置系统 |
 | `vendor/json.cpp/.h` + `vendor/LICENSE` | SuperEasyJSON（MIT） |
-| `res/` 下 rc 引用的全部 `.ico/.bmp`（62 个） | 图标/位图资源 |
+| `res/` 下 rc 引用的全部 `.ico/.bmp`（65 个） | 图标/位图资源 |
 | `micpe/micpe_components.cpp/.h` | 本项目新增：组件拉起、首运行种子、配置重载、SAS 尽力捕获（GPL-3.0-or-later） |
 | `micpe/draw.cpp/.h` | 本项目新增：共享 GDI 绘制辅助——抗锯齿圆角矩形/描边/线段/头像（缓存的 AlphaBlend 角块，不依赖 GDI+）与 `MicpeBlendColor`（GPL-3.0-or-later） |
 
@@ -85,6 +83,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 | `PExlorer_VS2012.sln/.vcxproj*` | 旧工程，迁移后只留一套 |
 | `doc/` | ReactOS 时代历史文档，不进构建 |
 | `res/logov.psd` | logo 源图，构建不需要 |
+| `dialogs/settings.cpp/.h` | 旧设置属性页：入口已改拉 MICPE-Settings.exe、零调用，瘦身第一批移除（见 SLIM-AUDIT.md） |
 
 ## 构建
 
@@ -109,7 +108,7 @@ MICPE-Shell 整体以 **GPL-3.0-or-later** 分发（仓库根目录 `LICENSE` �
 | 设置 | `MICPE-Settings.exe` | 无参数 = 打开设置首页。页面参数：`--page personalization`（个性化，桌面背景右键入口）、`--page taskbar`（任务栏，任务栏右键入口预留）、`--page startmenu`（开始菜单预留）、`--page display`、`--page sound`、`--page network`、`--page accessibility`。未知页面参数由设置侧回退首页 |
 | 快速设置 / 搜索 | `MICPE-Panels.exe` | `--quick` = 快速设置面板（托盘时钟点击）；`--search` = 搜索面板（开始菜单「搜索」项） |
 | 压缩/ISO 助手 | `MICPE-Archive.exe` | 动词参数：`extract-here "<path>"`、`extract-to "<path>"`、`compress "<path>"`、`mount-iso "<path>"`、`open-iso "<path>"`（右键菜单动词，见首运行种子） |
-| 照片查看器 | 沿用 Rust 侧现有名字 | 由文件关联拉起，核心不直接调用 |
+| 照片查看器 | 旧版 Windows 照片查看器（映像集成） | 由文件关联拉起，核心不直接调用；无自带照片组件 |
 
 ### 配置重载
 

@@ -13,20 +13,17 @@ use std::{
 
 pub mod desktop;
 pub mod dynapi;
-pub mod eco;
 pub mod fg;
 pub mod fluent;
 pub mod fluent_index;
 pub mod host;
 pub mod launch;
-pub mod mem;
 pub mod power;
 pub mod proc;
 pub mod reg;
 pub mod settings;
 pub mod shell_icon;
 pub mod style;
-pub mod wallpaper;
 
 /// `s` as a NUL-terminated UTF-16 string for the Win32 `W` APIs (the one shared copy; every crate imports this).
 pub fn wide(s: &str) -> Vec<u16> {

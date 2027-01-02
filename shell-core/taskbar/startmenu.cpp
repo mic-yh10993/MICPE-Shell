@@ -39,7 +39,6 @@
 #include "startmenu.h"
 
 // MICPE-Shell: dialogs/searchprogram.h removed with the searchprogram component (not in the VS2015 build, no symbol used).
-#include "../dialogs/settings.h"
 
 #include "../jconfig/jcfg.h"
 #include "../micpe/micpe_components.h"

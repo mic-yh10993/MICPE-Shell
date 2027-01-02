@@ -24,24 +24,9 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 // Bitmap
 //
 
-IDB_DRIVEBAR            BITMAP                  "res/drivebar.bmp"
 IDB_LOGOV               BITMAP                  "res/logov.bmp"
 IDB_LOGOV256            BITMAP                  "res/logov256.bmp"
 IDB_LOGOV16             BITMAP                  "res/logov16.bmp"
-IDB_ICON_ALIGN_0        BITMAP                  "res/icoalig0.bmp"
-IDB_ICON_ALIGN_1        BITMAP                  "res/icoalig1.bmp"
-IDB_ICON_ALIGN_2        BITMAP                  "res/icoalig2.bmp"
-IDB_ICON_ALIGN_3        BITMAP                  "res/icoalig3.bmp"
-IDB_ICON_ALIGN_4        BITMAP                  "res/icoalig4.bmp"
-IDB_ICON_ALIGN_5        BITMAP                  "res/icoalig5.bmp"
-IDB_ICON_ALIGN_6        BITMAP                  "res/icoalig6.bmp"
-IDB_ICON_ALIGN_7        BITMAP                  "res/icoalig7.bmp"
-IDB_ICON_ALIGN_8        BITMAP                  "res/icoalig8.bmp"
-IDB_ICON_ALIGN_9        BITMAP                  "res/icoalig9.bmp"
-IDB_ICON_ALIGN_10       BITMAP                  "res/icoali10.bmp"
-IDB_MDI                 BITMAP                  "res/mdi.bmp"
-IDB_SDI                 BITMAP                  "res/sdi.bmp"
-IDB_TB_SH_DEF_16        BITMAP                  "res/tbshdef.bmp"
 
 /////////////////////////////////////////////////////////////////////////////
 //
@@ -90,10 +75,6 @@ END
 
 3 TEXTINCLUDE 
 BEGIN
-    "#ifndef ROSSHELL\r\n"
-    "IDB_IMAGES BITMAP DISCARDABLE ""res/images.bmp""\r\n"
-    "IDB_TOOLBAR BITMAP DISCARDABLE ""res/toolbar.bmp""\r\n"
-    "#endif\r\n"
     "#ifndef __REACTOS__\r\n"
     "LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL\r\n"
     "STRINGTABLE DISCARDABLE \r\n"
@@ -160,9 +141,7 @@ IDI_MICPE_TRANSPARENT   ICON                    "res/micpe-icons/transparent.ico
 IDI_MICPE_SETTINGS      ICON                    "res/micpe-icons/settings.ico"
 IDI_MICPE_FOLDER_GALLERY ICON                   "res/micpe-icons/folder-gallery.ico"
 IDI_ARROW_SELECTED      ICON                    "res/arrowsel.ico"
-IDI_APPICON             ICON                    "res/appicon.ico"
 IDI_FLOATING            ICON                    "res/floating.ico"
-IDI_WINXSHELL_BIG       ICON                    "res/micpe-big.ico"
 IDI_CONFIG              ICON                    "res/config.ico"
 IDI_DOCUMENTS           ICON                    "res/documents.ico"
 IDI_FAVORITES           ICON                    "res/favorites.ico"
@@ -252,8 +231,6 @@ END
 // Generated from the TEXTINCLUDE 3 resource.
 //
 #ifndef ROSSHELL
-IDB_IMAGES BITMAP DISCARDABLE "res/images.bmp"
-IDB_TOOLBAR BITMAP DISCARDABLE "res/toolbar.bmp"
 #endif
 #ifndef __REACTOS__
 LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL

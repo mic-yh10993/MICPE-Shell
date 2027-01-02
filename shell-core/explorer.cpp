@@ -48,7 +48,6 @@
 #include <fcntl.h>    // for _O_RDONLY
 #endif
 
-//#include "dialogs/settings.h"    // for MdiSdiDlg
 
 #include "services/shellservices.h"
 #include "micpe/micpe_components.h"
@@ -404,7 +403,6 @@ void IconCache::init()
     _icons[ICID_FOLDER]        = Icon(ICID_FOLDER,        IDI_FOLDER);
     //_icons[ICID_DOCUMENT]    = Icon(ICID_DOCUMENT,    IDI_DOCUMENT);
     _icons[ICID_EXPLORER]    = Icon(ICID_EXPLORER,    IDI_EXPLORER);
-    //_icons[ICID_APP]        = Icon(ICID_APP,        IDI_APPICON);
 
     _icons[ICID_CONFIG]        = Icon(ICID_CONFIG,        IDI_CONFIG,        icon_size);
     _icons[ICID_DOCUMENTS]    = Icon(ICID_DOCUMENTS,    IDI_DOCUMENTS,    icon_size);
@@ -933,7 +931,7 @@ struct ExplorerAboutDlg : public
     {
         PaintCanvas canvas(_hwnd);
 
-        HICON hicon = (HICON) LoadImage(g_Globals._hInstance, MAKEINTRESOURCE(IDI_WINXSHELL_BIG), IMAGE_ICON, 0, 0, LR_SHARED);
+        HICON hicon = (HICON) LoadImage(g_Globals._hInstance, MAKEINTRESOURCE(IDI_WINXSHELL), IMAGE_ICON, 0, 0, LR_SHARED);
 
         DrawIconEx(canvas, 20, 10, hicon, 0, 0, 0, 0, DI_NORMAL);
     }

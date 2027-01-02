@@ -13,7 +13,7 @@
 #undef APSTUDIO_READONLY_SYMBOLS
 
 /////////////////////////////////////////////////////////////////////////////
-// 英语(美国) resources
+// 英() resources
 
 #if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)
 LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
@@ -156,43 +156,6 @@ BEGIN
     PUSHBUTTON      "&Check Entries",IDC_CHECK_ENTRIES,143,7,50,14
 END
 
-IDD_DESKBAR_DESKTOP DIALOGEX 0, 0, 212, 194
-STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
-CAPTION "Desktop Properties"
-FONT 8, "MS Shell Dlg", 0, 0, 0x1
-BEGIN
-    LTEXT           "Please select your preferred icon alignment algorithm:",IDC_STATIC,7,7,166,8
-    CONTROL         "left/top dwn",IDC_ICON_ALIGN_0,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,7,25,46,44
-    CONTROL         "left/top right",IDC_ICON_ALIGN_1,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,57,25,46,44
-    CONTROL         "right/top left",IDC_ICON_ALIGN_2,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,110,25,46,44
-    CONTROL         "rig./top dwn",IDC_ICON_ALIGN_3,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,159,25,46,44
-    CONTROL         "left/bot. up",IDC_ICON_ALIGN_4,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,7,73,46,44
-    CONTROL         "left/bot. right",IDC_ICON_ALIGN_5,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,57,73,46,44
-    CONTROL         "right/bot. left",IDC_ICON_ALIGN_6,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,110,73,46,44
-    CONTROL         "rig./bot. up",IDC_ICON_ALIGN_7,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,159,73,46,44
-    CONTROL         "border down",IDC_ICON_ALIGN_8,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,7,121,46,44
-    CONTROL         "border H/V",IDC_ICON_ALIGN_9,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,57,121,46,44
-    CONTROL         "round about",IDC_ICON_ALIGN_10,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,110,121,46,44
-    CONTROL         "",IDC_ICON_ALIGN_11,"Button",BS_OWNERDRAW | BS_BOTTOM | WS_TABSTOP,159,121,46,44
-END
-
-IDD_DESKBAR_TASKBAR DIALOGEX 0, 0, 210, 194
-STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
-CAPTION "Taskbar Properties"
-FONT 8, "MS Shell Dlg", 0, 0, 0x1
-BEGIN
-    CONTROL         "Show &clock",ID_SHOW_CLOCK,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,152,52,10
-    CONTROL         "&Hide inactive notification icons",ID_HIDE_INACTIVE_ICONS,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,174,111,10
-    PUSHBUTTON      "&Notifications...",ID_CONFIG_NOTIFYAREA,145,173,58,14
-END
-
-IDD_DESKBAR_STARTMENU DIALOGEX 0, 0, 210, 194
-STYLE DS_SETFONT | DS_FIXEDSYS | WS_CHILD | WS_DISABLED | WS_CAPTION
-CAPTION "Start Menu Properties"
-FONT 8, "MS Shell Dlg", 0, 0, 0x1
-BEGIN
-END
 
 IDD_NOTIFYAREA DIALOGEX 0, 0, 208, 174
 STYLE DS_SETFONT | DS_FIXEDSYS | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
@@ -219,23 +182,6 @@ BEGIN
     PUSHBUTTON      "&Cancel",IDCANCEL,151,153,50,14
 END
 
-IDD_MDI_SDI DIALOGEX 0, 0, 194, 157
-STYLE DS_SETFONT | DS_FIXEDSYS | WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU
-EXSTYLE WS_EX_APPWINDOW
-CAPTION "Choose Explorer window mode"
-FONT 8, "MS Shell Dlg", 0, 0, 0x1
-BEGIN
-    LTEXT           "Please select your preferred Explorer user interface:",IDC_STATIC,7,7,160,8
-    CONTROL         "&MDI (Multiple Document Interface)",IDC_MDI,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,7,31,124,10
-    CONTROL         "&SDI (Single Document Interface)",IDC_SDI,"Button",BS_AUTORADIOBUTTON,7,62,118,10
-    CONTROL         IDB_MDI,IDC_STATIC,"Static",SS_BITMAP,145,23,15,13
-    CONTROL         IDB_SDI,IDC_STATIC,"Static",SS_BITMAP,145,57,15,13
-    CONTROL         "Open Subfolders in s&eparate windows",IDC_SEPARATE_SUBFOLDERS,
-                    "Button",BS_AUTOCHECKBOX | WS_TABSTOP,7,90,135,10
-    LTEXT           "This setting will be used as default for all Explorer windows in the future.",IDC_STATIC,7,111,174,22
-    DEFPUSHBUTTON   "&OK",IDOK,29,136,50,14,WS_GROUP
-    PUSHBUTTON      "&Cancel",IDCANCEL,106,136,50,14
-END
 
 IDD_ABOUT_EXPLORER DIALOGEX 0, 0, 255, 110
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
@@ -292,27 +238,9 @@ BEGIN
     IDD_SEARCH_PROGRAM, DIALOG
     BEGIN
     END
-
-    IDD_DESKBAR_DESKTOP, DIALOG
-    BEGIN
-    END
-
-    IDD_DESKBAR_TASKBAR, DIALOG
-    BEGIN
-    END
-
-    IDD_DESKBAR_STARTMENU, DIALOG
-    BEGIN
-    END
-
     IDD_NOTIFYAREA, DIALOG
     BEGIN
     END
-
-    IDD_MDI_SDI, DIALOG
-    BEGIN
-    END
-
     IDD_ABOUT_EXPLORER, DIALOG
     BEGIN
     END
@@ -324,11 +252,6 @@ END
 //
 // AFX_DIALOG_LAYOUT
 //
-
-IDD_DESKBAR_TASKBAR AFX_DIALOG_LAYOUT
-BEGIN
-    0
-END
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -402,9 +325,8 @@ BEGIN
     IDS_MENUCOLUMN          "Menu path"
 END
 
-#endif    // 英语(美国) resources
+#endif    // 英() resources
 /////////////////////////////////////////////////////////////////////////////
-
 
 
 #ifndef APSTUDIO_INVOKED

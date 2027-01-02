@@ -52,7 +52,7 @@ pub fn announce_theme() {
     });
 }
 
-/// A REG_SZ of any length (the 256-character `string` is too short for uninstall commands).
+/// A REG_SZ of any length (the 256-character `string` is too short for long paths).
 pub fn string_long(root: HKEY, key: &str, name: &str) -> Option<String> {
     let mut n = 0u32;
     let (k, v) = (wide(key), wide(name));
@@ -75,27 +75,6 @@ pub fn set_hkcu_string(key: &str, name: &str, v: &str) -> bool {
         let w = wide(v);
         RegSetKeyValueW(HKEY_CURRENT_USER, wide(key).as_ptr(), wide(name).as_ptr(), REG_SZ, w.as_ptr() as _, (w.len() * 2) as u32) == ERROR_SUCCESS
     }
-}
-
-/// The names of the subkeys of `root\key`.
-pub fn subkeys(root: HKEY, key: &str) -> Vec<String> {
-    let mut out = vec![];
-    unsafe {
-        let mut h: HKEY = null_mut();
-        if RegOpenKeyExW(root, wide(key).as_ptr(), 0, KEY_READ, &mut h) != ERROR_SUCCESS {
-            return out;
-        }
-        for i in 0.. {
-            let mut buf = [0u16; 256];
-            let mut n = buf.len() as u32;
-            if RegEnumKeyExW(h, i, buf.as_mut_ptr(), &mut n, null_mut(), null_mut(), null_mut(), null_mut()) != ERROR_SUCCESS {
-                break;
-            }
-            out.push(String::from_utf16_lossy(&buf[..n as usize]));
-        }
-        RegCloseKey(h);
-    }
-    out
 }
 
 /// The current wallpaper's file name ("" when none or a solid colour).

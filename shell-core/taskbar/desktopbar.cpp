@@ -42,7 +42,6 @@
 #include "traynotify.h"
 #include "quicklaunch.h"
 
-#include "../dialogs/settings.h"
 
 
 // ---------------------------------------------------------------------------
@@ -397,7 +396,6 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
             _hbmQuickLaunchBack = CreateSolidBitmap(hdc, 768, 16, TASKBAR_BKCOLOR());
             ReleaseDC(_hwnd, hdc);
             rbBand.hbmBack = _hbmQuickLaunchBack;
-            //rbBand.hbmBack = LoadBitmap(g_Globals._hInstance, MAKEINTRESOURCE(IDB_TB_SH_DEF_16));
         }
         rbBand.cyChild = REBARBAND_HEIGHT - 5;
         rbBand.cyMaxChild = (ULONG)-1;
@@ -415,7 +413,6 @@ LRESULT DesktopBar::Init(LPCREATESTRUCT pcs)
         rbBand.hwndChild = _hwndQuickLaunch;
         rbBand.cx = 100;
         rbBand.cxMinChild = 100;
-        //rbBand.hbmBack = LoadBitmap(g_Globals._hInstance, MAKEINTRESOURCE(IDB_TB_SH_DEF_16));
         rbBand.wID = IDW_QUICKLAUNCHBAR;
         SendMessage(_hwndrebar, RB_INSERTBAND, (WPARAM)-1, (LPARAM)&rbBand);
 
