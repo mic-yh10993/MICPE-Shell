@@ -4382,6 +4382,11 @@ public static class U32D {
     Assert (Test-Path $link) "link created: $link"
   }
   MakeLink (Join-Path $linkDir 'explorer.exe') $core
+  # Components live next to the core exe (layout contract); the Rust
+  # file window is the only file window, so link it alongside --
+  # without it the launch now logs explorer-failed exe-missing
+  # instead of opening the retired classic host.
+  MakeLink (Join-Path $linkDir 'MICPE-Explorer.exe') (Join-Path $install 'MICPE-Explorer.exe')
   MakeLink (Join-Path $linkDir 'Taskmgr.exe') (Join-Path $install 'MICPE-TaskMgr.exe')
   $lt = Start-Process (Join-Path $linkDir 'Taskmgr.exe') -PassThru
   $ltWin = WaitWindow 'taskmgr via Taskmgr.exe link' 20 { [U32]::FindMainWindow([uint32]$lt.Id) }
@@ -4391,6 +4396,7 @@ public static class U32D {
   Start-Process (Join-Path $linkDir 'explorer.exe') -ArgumentList "`"$testDir`"" | Out-Null
   $le = WaitWindow 'file window via explorer.exe link' 20 { [U32]::FindTitleContains('micpe-test', 0) }
   Assert ($le -ne [IntPtr]::Zero) 'explorer.exe hardlink opens file window'
+  Assert ((Get-Process -Id ([U32]::PidOf($le))).ProcessName -eq 'MICPE-Explorer') 'explorer.exe link window is the Rust window'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
 
   # ---- v0.7.8 gates (run 350 field fixes) ----
