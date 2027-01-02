@@ -1242,8 +1242,7 @@ fn create_menu_window(state: Box<MenuState>, x: i32, y: i32) -> HWND {
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
         let radius = winrust_common::style::mic_theme().radius.max(4);
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(scale, radius * 2), sc(scale, radius * 2));
-        SetWindowRgn(hwnd, rgn, 1);
+        chrome::rounded_region(hwnd, w, h, sc(scale, radius * 2));
         hwnd
     }
 }
@@ -1263,7 +1262,7 @@ fn select_item(hwnd: HWND, s: &mut MenuState, idx: i32) {
     close_chain(s, it.id);
 }
 
-fn next_hover(n: i32, hover: i32, delta: i32, selectable: impl Fn(i32) -> bool) -> i32 {
+pub(crate) fn next_hover(n: i32, hover: i32, delta: i32, selectable: impl Fn(i32) -> bool) -> i32 {
     // No selection yet: Up starts at the very last row, not the penultimate.
     let mut i = if hover < 0 && delta < 0 { n } else { hover };
     for _ in 0..n {

@@ -20,8 +20,13 @@ foreach ($name in 'Shell','Explorer','TaskMgr','Settings','Panels','Archive') {
     $rows += "| $exe | $($dlls -join ', ') |"
     Write-Host $rows[-1]
     if ($dlls -contains 'dwmapi.dll') { $blocked += $exe }
+    $imports = & $dump.FullName /nologo /imports:shell32.dll "$dir/$exe"
+    if ($LASTEXITCODE) { throw "dumpbin imports failed: $exe" }
+    if ($imports -match '\sSHGetImageList\s*$') { throw "Static SHGetImageList import in $exe" }
     $xaml = @($dlls -match '^(?:windows\.ui\.xaml|microsoft\.ui\.|microsoft\.windowsappruntime|windowsappruntime|coremessagingxp|wincorlib)')
     if ($xaml) { throw "PE1 requires native Win32: $exe imports $xaml" }
+    $runtime = @($dlls -match '^(?:mscoree|coreclr|clr|hostfxr|hostpolicy|vcruntime\d+\w*|msvc[pr]\d+\w*|vcomp\d+\w*|concrt\d+\w*)\.dll$')
+    if ($runtime) { throw "PE1 cannot depend on CLR or VC redistributable: $exe imports $runtime" }
     # Sharing the blob only saves space if it is not ALSO embedded.
     $bytes = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path "$dir/$exe").Path))
     $blob = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Resolve-Path 'common/src/fluent_data.bin').Path))

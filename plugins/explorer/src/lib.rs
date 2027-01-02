@@ -33,6 +33,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
+use windows_sys::Win32::UI::Controls::{LVM_GETVIEW, LVM_GETCOUNTPERPAGE};
 use windows_sys::Win32::UI::Controls::{EM_GETMARGINS, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -1507,7 +1508,9 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         // folder on the UI thread.
                         let mut lvrc: RECT = std::mem::zeroed();
                         GetClientRect(lv, &mut lvrc);
-                        for item in 0..count {
+                        let rows = 0..count;
+                        let mut fetched = 0;
+                        for item in rows.clone() {
                             let mut lrc: RECT = std::mem::zeroed();
                             lrc.left = 2; // LVIR_LABEL
                             if SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut lrc as *mut _ as LPARAM) == 0 {
@@ -1519,6 +1522,7 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             let mut irc: RECT = std::mem::zeroed();
                             irc.left = 1; // LVIR_ICON
                             SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM);
+                            fetched += 1;
                             let st = SendMessageW(lv, LVM_GETITEMSTATE, item as WPARAM, LVIS_SELECTED as LPARAM);
                             let face = if st & LVIS_SELECTED as isize != 0 { s.theme.sel_bg } else { s.theme.view_bg };
                             let mut text = [0u16; 260];
@@ -1559,6 +1563,17 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                                 let mut tr = lrc;
                                 tr.left += 2;
                                 DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+                            }
+                        }
+                        if count >= 1000 && fetched > 0 {
+                            static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                            if *PROBE.get_or_init(|| std::env::var_os("MICPE_TEST_PAINT").is_some()) {
+                                thread_local! { static LAST: std::cell::Cell<isize> = const { std::cell::Cell::new(-1) }; }
+                                let view = SendMessageW(lv, LVM_GETVIEW, 0, 0);
+                                if LAST.with(|last| last.replace(view) != view) {
+                                    let page = SendMessageW(lv, LVM_GETCOUNTPERPAGE, 0, 0);
+                                    log(&format!("paint-sample pid={} view={view} count={count} page={page} scanned={} fetched={fetched}", std::process::id(), rows.len()));
+                                }
                             }
                         }
                         if !of.is_null() {

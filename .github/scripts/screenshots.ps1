@@ -6,6 +6,9 @@
 # explorer.exe/Taskmgr.exe hardlink launches work. PE-only behavior (real namespace completeness)
 # is proven by MICPE-builder QEMU gates, not here.
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+  throw 'Desktop replacement checks require a disposable GitHub-hosted runner'
+}
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 Add-Type @'
 using System;
@@ -21,6 +24,12 @@ public static class U32 {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] private static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+  public static bool Responsive(IntPtr h, uint ms) {
+    IntPtr unused;
+    return SendMessageTimeoutW(h, 0, IntPtr.Zero, IntPtr.Zero, 2, ms, out unused) != IntPtr.Zero;
+  }
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
@@ -264,6 +273,8 @@ function CaptureNarrow($hwnd, $name) {
     Start-Sleep -Milliseconds 400
     CaptureWindow $hwnd $name
     Assert (([U32]::WindowSize($hwnd))[0] -eq 560) "${name}: 560px actual window width"
+    $box = New-Object U32+RECT
+    Assert ([U32]::GetWindowRgnBox($hwnd, [ref]$box) -eq 3) "${name}: GDI rounded region without DWM"
     $px = NonBgPixels (Join-Path $shots $name) 15 94 544 120
     Assert ($px -gt 100) "${name}: narrow command bar renders ($px pixels)"
   } finally {
@@ -452,6 +463,13 @@ foreach ($c in @('MICPE-TaskMgr.exe','MICPE-Settings.exe','MICPE-Panels.exe','MI
   Copy-Item "target/release/$c" $install -Force
 }
 $core = Join-Path $install 'MICPE-Shell.exe'
+$testSession = (Get-Process -Id $PID).SessionId
+function StopFixture([string]$name) {
+  $exe = Join-Path $install "$name.exe"
+  Get-Process -Name $name -ErrorAction SilentlyContinue |
+    Where-Object { $_.SessionId -eq $testSession -and $_.Path -eq $exe } |
+    Stop-Process -Force -ErrorAction SilentlyContinue
+}
 # v0.7.9: MICPE-TaskMgr.exe must carry its own icon resource
 # (app.rc id 1, embedded by build.rs). Extract it the way the
 # shell does (PrivateExtractIcons) and require real pixels
@@ -1330,11 +1348,13 @@ try {
   # when no other shell runs; disable auto-restart, kill explorer, and pass -desktop (force
   # desktop mode) to mirror the PE startup path where no competing shell exists.
   Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 0 -ErrorAction SilentlyContinue
-  if (Get-Process explorer -ErrorAction SilentlyContinue) {
+  $nativeDesktop = @(Get-Process explorer -ErrorAction SilentlyContinue |
+    Where-Object { $_.SessionId -eq $testSession -and $_.Path -eq (Join-Path $env:SystemRoot 'explorer.exe') })
+  if ($nativeDesktop.Count -gt 0) {
     $explorerWasRunning = $true
-    Stop-Process -Name explorer -Force
+    $nativeDesktop | Stop-Process -Force
     $deadline = (Get-Date).AddSeconds(10)
-    while ((Get-Date) -lt $deadline -and (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 400 }
+    while ((Get-Date) -lt $deadline -and ($nativeDesktop | Where-Object { !$_.HasExited })) { Start-Sleep -Milliseconds 400 }
   }
   # v0.6.1: drop the runner's pre-existing shell icon cache (written
   # by the runner's own explorer session before we kill it) so icon
@@ -1742,7 +1762,7 @@ public static class IconLoc {
   $stFromMenu = WaitWindow 'settings from desktop menu' 15 { [U32]::FindByClass('MicpeSettings') }
   Assert ($stFromMenu -ne [IntPtr]::Zero) 'desktop menu Personalize opens Settings'
   CaptureScreen 'desktop-menu-personalize.png'
-  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  StopFixture 'MICPE-Settings'
   Start-Sleep -Seconds 1
   # v0.7.6: own Display settings entry (second to last) opens Settings
   [U32]::PostMessage($defview, 0x007B, $defview, $lp) | Out-Null
@@ -1754,7 +1774,7 @@ public static class IconLoc {
   $stDisplay = WaitWindow 'settings from desktop display entry' 15 { [U32]::FindByClass('MicpeSettings') }
   Assert ($stDisplay -ne [IntPtr]::Zero) 'desktop menu Display settings opens Settings'
   CaptureScreen 'desktop-menu-display.png'
-  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  StopFixture 'MICPE-Settings'
   Start-Sleep -Seconds 1
   # v0.7.6 stress: rapid open/Esc rounds leave no menu and no crash
   foreach ($round in 1..3) {
@@ -2730,6 +2750,7 @@ public static class U32C {
   Assert ((Nav503WinCount) -eq ($nav503Base - 1)) 'nav503: close spawns no replacement window'
 
   # sort / view / search / status in the sort folder
+  $env:MICPE_TEST_PAINT = '1'
   Start-Process $core -ArgumentList "`"$sortDir`"" | Out-Null
   $sw = WaitWindow 'Rust file window (sort)' 20 { [U32]::FindTitleContains('micpe-sort', 0) }
   [U32]::SetForegroundWindow($sw) | Out-Null
@@ -2757,6 +2778,14 @@ public static class U32C {
   Start-Sleep -Seconds 1
   Assert (([U32B]::LvView($swLv)) -eq 1) 'view switch to Details (LVM_GETVIEW)'
   CaptureWindow $sw 'explorer-sort.png'
+  $row = [U32B]::LvItemCenter($swLv, 0)
+  [U32]::ClickAt($row[0], $row[1])
+  Start-Sleep -Milliseconds 350
+  $oneSelected = [U32]::TitleOf($status)
+  Keys '^a'
+  $allSelected = [U32]::TitleOf($status)
+  Log "selection status: single=[$oneSelected] all=[$allSelected]"
+  $sortPid = [U32]::PidOf($sw)
   # v0.7.8: the window opens at a centred regular size, so the
   # search box sits near the window's right edge, not at a fixed x.
   $swR = New-Object U32+RECT
@@ -2777,8 +2806,36 @@ public static class U32C {
   Assert (([U32B]::LvCount($swLv)) -eq 3) 'wildcard search matches all txt files'
   Keys '{ESC}'
   Start-Sleep -Seconds 1
+  $searchRuns = [regex]::Matches((Get-Content $openLog -Raw), "search-refresh pid=$sortPid empty=(true|false)")
+  Log "search refreshes=$($searchRuns.Count) for two queries and two clears"
   [U32]::PostMessage($sw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Seconds 1
+
+  $bigDir = Join-Path $env:RUNNER_TEMP 'pe1-many'
+  New-Item -ItemType Directory -Path $bigDir | Out-Null
+  foreach ($num in 1..1000) { [IO.File]::WriteAllText((Join-Path $bigDir ('row-{0:D4}.txt' -f $num)), 'x') }
+  $bigProc = Start-Process (Join-Path $install 'MICPE-Explorer.exe') -ArgumentList '--path', $bigDir -PassThru
+  Remove-Item Env:MICPE_TEST_PAINT
+  $bigWin = WaitWindow 'large list' 20 { [U32]::FindByClassPidVisible('MicpeExplorerWindowClass', [uint32]$bigProc.Id) }
+  $bigLv = WaitWindow 'large list control' 15 { [U32]::FindVisibleChildByClass($bigWin, 'SysListView32') }
+  $deadline = (Get-Date).AddSeconds(15)
+  while ((Get-Date) -lt $deadline -and [U32B]::LvCount($bigLv) -ne 1000) { Start-Sleep -Milliseconds 200 }
+  Assert ([U32B]::LvCount($bigLv) -eq 1000) 'large directory loads all 1000 items'
+  [U32]::SetForegroundWindow($bigWin) | Out-Null
+  ClickClient $bigWin 501 108
+  ClickClient $bigWin 500 308
+  Assert ([U32B]::LvView($bigLv) -eq 1) 'large directory in Details'
+  [U32]::SendMessage($bigLv, 0x1013, [IntPtr]999, [IntPtr]::Zero) | Out-Null # LVM_ENSUREVISIBLE
+  Start-Sleep -Milliseconds 600
+  Assert ([U32]::Responsive($bigWin, 600)) 'large directory reacts after scrolling'
+  Assert ([U32B]::LvText($bigLv, 999) -match '^row-\d{4}') 'last list row contains a fixture filename'
+  CaptureWindow $bigWin 'explorer-1000.png'
+  $sample = [regex]::Match((Get-Content $openLog -Raw), "paint-sample pid=$($bigProc.Id) view=1 count=1000 page=(\d+) scanned=(\d+) fetched=(\d+)")
+  Log "large directory: $($sample.Value)"
+  [U32]::PostMessage($bigWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  Assert ($sample.Success -and [int]$sample.Groups[2].Value -le ([int]$sample.Groups[1].Value + 2)) 'Details paint examines at most one viewport plus two rows'
+  Assert ($oneSelected.Contains('已选择 1 个项目') -and $allSelected.Contains('已选择 3 个项目')) 'status tracks row click and Ctrl+A'
+  Assert ($searchRuns.Count -eq 4) 'one filter refresh per query or clear, no duplicate Esc refresh'
 
   # no classic fallback (2027-01-02): Rust window forced to fail ->
   # nothing opens, failure lands in the open log with a reason code.
@@ -3784,7 +3841,7 @@ public static class U32D {
   Assert (WaitLogMatch 'all-click launch row=' 6) 'all-apps left-click launches (log)'
   Start-Sleep -Milliseconds 1500
   Assert ([U32]::FindByClassPidVisible('MicpeStartMenu', $corePid) -eq [IntPtr]::Zero) 'start menu hides after all-apps launch'
-  Get-Process MICPE-Settings -ErrorAction SilentlyContinue | Stop-Process -Force
+  StopFixture 'MICPE-Settings'
   # restore the pre-gate taskbar population: close the launched
   # app window and unpin it again. A fifth task group makes the
   # titled-button layout legitimately not fit the 1024px runner
@@ -4338,7 +4395,7 @@ public static class U32D {
   Assert ($logNow -match 'style=win11') 'win11 style restored after fallback (log)'
 
   # ---- v0.7.6: C++ surfaces with forced icon fallback ----
-  Get-Process MICPE-Shell -ErrorAction SilentlyContinue | Stop-Process -Force
+  StopFixture 'MICPE-Shell'
   Start-Sleep -Seconds 1
   $env:MICPE_ICON_FORCE_FALLBACK = '1'
   $coreF = Start-Process $core -PassThru
@@ -4374,8 +4431,12 @@ public static class U32D {
   Esc
   Start-Sleep -Milliseconds 500
   Remove-Item Env:MICPE_ICON_FORCE_FALLBACK
-  Get-Process MICPE-Shell -ErrorAction SilentlyContinue | Stop-Process -Force
+  StopFixture 'MICPE-Shell'
   Start-Sleep -Seconds 1
+  # Create these before restarting the desktop so DefView includes every
+  # row on its initial enumeration, independently of change notifications.
+  $batchNames = @(1..3 | ForEach-Object { "pe1-multi-$PID-$_" })
+  foreach ($name in $batchNames) { New-Item -ItemType Directory -Path (Join-Path $deskDir $name) | Out-Null }
   $coreR = Start-Process $core -PassThru
   $tray = WaitWindow 'taskbar (core restored)' 20 { [U32]::FindByClassPidVisible('Shell_TrayWnd', [uint32]$coreR.Id) }
   Assert ($tray -ne [IntPtr]::Zero) 'core restored after forced fallback gate'
@@ -4389,14 +4450,13 @@ public static class U32D {
 
   # ---- hardlink launches (explorer.exe / Taskmgr.exe) ----
   # links must live on the same volume as the install dir (C:); RUNNER_TEMP is on D: and
-  # hardlinks cannot cross volumes (run 80 failed here). Fall back to symlinks.
+  # hardlinks cannot cross volumes (run 80 failed here). A symlink
+  # would exercise a different component-directory resolution path.
   $linkDir = Join-Path $env:SystemRoot "Temp\micpe-links-$PID"
   New-Item -ItemType Directory -Force $linkDir | Out-Null
   function MakeLink($link, $target) {
-    if (Test-Path $link) { Remove-Item $link -Force }
-    cmd /c "mklink /H `"$link`" `"$target`"" | Out-Host
-    if (-not (Test-Path $link)) { cmd /c "mklink `"$link`" `"$target`"" | Out-Host }
-    Assert (Test-Path $link) "link created: $link"
+    New-Item -ItemType HardLink -Path $link -Target $target | Out-Null
+    Assert ((Get-Item -LiteralPath $link).LinkType -eq 'HardLink') "hardlink created: $link"
   }
   MakeLink (Join-Path $linkDir 'explorer.exe') $core
   MakeLink (Join-Path $linkDir 'Taskmgr.exe') (Join-Path $install 'MICPE-TaskMgr.exe')
@@ -4415,6 +4475,25 @@ public static class U32D {
   Assert ([U32]::TitleOf($le).Contains((Split-Path $aliasTarget -Leaf))) 'quoted alias path preserved including commas and ampersands'
   CaptureNarrow $le 'explorer-narrow-path.png'
   [U32]::PostMessage($le, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+
+  # Exercise the actual release loader in separate directories/processes.
+  # Never touch the live desktop's mask file or copy a source-tree fallback.
+  foreach ($variant in 'missing','wrong-version') {
+    $isolated = Join-Path $env:RUNNER_TEMP "mask-$variant-$PID"
+    New-Item -ItemType Directory -Path $isolated | Out-Null
+    Copy-Item (Join-Path $install 'MICPE-Explorer.exe') $isolated
+    if ($variant -eq 'wrong-version') {
+      $bad = [IO.File]::ReadAllBytes((Join-Path $install 'fluent_data.bin'))
+      $bad[8] = $bad[8] -bxor 1
+      [IO.File]::WriteAllBytes((Join-Path $isolated 'fluent_data.bin'), $bad)
+    }
+    $mc = Start-Process (Join-Path $isolated 'MICPE-Explorer.exe') -ArgumentList '--path', $sortDir -WorkingDirectory $isolated -PassThru
+    $mw = WaitWindow "Explorer masks $variant" 15 { [U32]::FindByClassPidVisible('MicpeExplorerWindowClass', [uint32]$mc.Id) }
+    $ml = WaitWindow "file list masks $variant" 10 { [U32]::FindVisibleChildByClass($mw, 'SysListView32') }
+    CaptureNarrow $mw "explorer-mask-$variant.png"
+    Assert ([U32B]::LvCount($ml) -eq 3) "file list usable with $variant mask data"
+    [U32]::PostMessage($mw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+  }
 
   # ---- v0.7.8 gates (run 350 field fixes) ----
   # icon cache: size-suffixed resolution keys (known:/file:/app:/
@@ -4779,6 +4858,39 @@ public static class U32D {
   [U32]::PostMessage($stWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Start-Sleep -Milliseconds 500
 
+  # A queued Enter must not sleep twice for open_interval on the desktop
+  # STA. Test the actual selection, response and three distinct processes.
+  [U32]::MinimizeByClass('MicpeExplorerWindowClass')
+  $multiLv = [U32]::FindVisibleChildByClass($progman, 'SysListView32')
+  Assert ($multiLv -ne [IntPtr]::Zero) 'multi-open desktop list available'
+  $centers = @()
+  foreach ($name in $batchNames) {
+    $idx = [U32B]::LvFind($multiLv, $name)
+    Assert ($idx -ge 0) "desktop contains $name"
+    $centers += ,([U32B]::LvItemCenter($multiLv, $idx))
+  }
+  [U32]::ClickAt($centers[0][0], $centers[0][1])
+  Start-Sleep -Milliseconds 250
+  [U32]::keybd_event(0x11, 0, 0, [IntPtr]::Zero)
+  try {
+    foreach ($i in 1..2) {
+      [U32]::ClickAt($centers[$i][0], $centers[$i][1])
+      Start-Sleep -Milliseconds 180
+    }
+  } finally { [U32]::keybd_event(0x11, 0, 2, [IntPtr]::Zero) }
+  Assert ([U32]::SendMessage($multiLv, 0x1032, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 3) 'Ctrl+click selects exactly three desktop directories'
+  [U32]::keybd_event(0x0D, 0, 0, [IntPtr]::Zero)
+  [U32]::keybd_event(0x0D, 0, 2, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 120
+  Assert ([U32]::Responsive($multiLv, 550)) 'desktop stays responsive during staggered opens'
+  $opened = foreach ($name in $batchNames) {
+    $batchWin = WaitWindow "open $name" 16 { [U32]::FindTitleContains($name, 0) }
+    $batchPid = [U32]::PidOf($batchWin)
+    Assert ((Get-Process -Id $batchPid).Path -eq (Join-Path $install 'MICPE-Explorer.exe')) "Rust window for $name"
+    [U32]::PostMessage($batchWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    $batchPid
+  }
+  Assert (@($opened | Sort-Object -Unique).Count -eq 3) 'three independent Rust windows'
   # v0.7.6: no crash was logged anywhere in the run
   Assert (-not (Test-Path (Join-Path $env:TEMP 'micpe-crash.log'))) 'no crash log produced'
   $logNow = Get-Content $openLog -Raw
@@ -4792,8 +4904,8 @@ public static class U32D {
   Log 'ALL ACCEPTANCE GATES PASSED'
 }
 finally {
-  foreach ($n in @('MICPE-Shell','MICPE-TaskMgr','MICPE-Settings','MICPE-Panels','MICPE-Archive')) {
-    Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  foreach ($n in @('MICPE-Shell','MICPE-TaskMgr','MICPE-Settings','MICPE-Panels','MICPE-Archive','MICPE-Explorer')) {
+    StopFixture $n
   }
   if ($explorerWasRunning) {
     Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoRestartShell -Value 1 -ErrorAction SilentlyContinue

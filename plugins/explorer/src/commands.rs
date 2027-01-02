@@ -610,6 +610,9 @@ pub fn apply_search_filter(s: &mut State) {
     // (browser.rs) against s.search_text; a refresh re-enumerates.
     if let Some(v) = &s.view {
         unsafe { let _ = v.Refresh(); }
+        if std::env::var_os("MICPE_TEST_PAINT").is_some() {
+            crate::log(&format!("search-refresh pid={} empty={}", std::process::id(), s.search_text.is_empty()));
+        }
     }
     update_status(s);
 }

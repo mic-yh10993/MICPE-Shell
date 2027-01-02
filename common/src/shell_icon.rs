@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Runtime Windows shell icons (nothing is bundled).
+//! Runtime Windows shell icons with PE-safe bundled fallbacks.
 //! icon-identity-503 (user directive, superseding the v0.7.13
 //! self-implemented-only rule): the official system chain
-//! (SHGetFileInfo + SHGetImageList, the chain the common open dialog
-//! renders correctly in PE) is preferred, but ONLY on worker threads
+//! (SHGetFileInfo with the system image list or a direct HICON) is
+//! preferred, but ONLY on worker threads
 //! with a hard timeout and a circuit breaker, cached process-wide;
 //! the UI thread always gets the direct-read/built-in placeholder
 //! first and is never blocked (run 350: synchronous system-chain
@@ -598,35 +598,30 @@ fn ico_pick(entries: &[IcoEntry], px: i32) -> Option<usize> {
 /// location names for a .ico is meaningless (one directory per
 /// file) and ignored. 0 when the file is not a usable .ico.
 fn ico_icon_uncached(path: &str, px: i32) -> isize {
-    // A .ico is small; refuse absurd sizes rather than reading a
-    // mislabelled payload whole.
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > 16 * 1024 * 1024 {
-        return 0;
+    use std::io::Read;
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let Ok(file) = std::fs::File::open(path) else { return 0 };
+    let mut data = Vec::new();
+    if file.take(LIMIT + 1).read_to_end(&mut data).is_err() || data.len() as u64 > LIMIT { return 0; }
+    decode_ico(&data, px)
+}
+
+fn decode_ico(data: &[u8], px: i32) -> isize {
+    let Some(mut entries) = ico_entries(data) else { return 0 };
+    // Some PE decoders cannot read the preferred PNG frame. Try other
+    // sizes in rank order, bounding work even for a malformed directory.
+    for _ in 0..8 {
+        let Some(pick) = ico_pick(&entries, px) else { break };
+        let entry = entries.remove(pick);
+        if entry.bytes < 12 { continue; }
+        let bits = &data[entry.offset as usize..][..entry.bytes as usize];
+        for size in [px, 0] {
+            let icon = unsafe { CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, size, size, LR_DEFAULTCOLOR) };
+            let accepted = unsafe { accept(icon as isize, px) };
+            if accepted != 0 { return accepted; }
+        }
     }
-    let Ok(data) = std::fs::read(path) else { return 0 };
-    let Some(entries) = ico_entries(&data) else { return 0 };
-    let Some(pick) = ico_pick(&entries, px) else { return 0 };
-    let entry = entries[pick];
-    let bits = &data[entry.offset as usize..(entry.offset + entry.bytes) as usize];
-    unsafe {
-        let mut icon =
-            CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, px, px, LR_DEFAULTCOLOR);
-        if icon.is_null() {
-            icon = CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR);
-        }
-        if icon.is_null() {
-            return 0;
-        }
-        let accepted = accept(icon as isize, px);
-        if accepted != 0 {
-            return accepted;
-        }
-        let icon = CreateIconFromResourceEx(bits.as_ptr(), entry.bytes, 1, 0x0003_0000, 0, 0, LR_DEFAULTCOLOR);
-        if icon.is_null() {
-            return 0;
-        }
-        accept(icon as isize, px)
-    }
+    0
 }
 
 /// True when the file starts with an ICONDIR header, whatever its
@@ -1933,14 +1928,29 @@ fn placeholder_icon(path: &str, px: i32) -> isize {
 // landing on fallbacks. That chain is now preferred, but it is the
 // same chain that blocked the shell for minutes in run 350 when run
 // synchronously, so it only ever runs on a worker thread, under a
-// 1.5s timeout, with a 60s circuit breaker after a timeout (a hung
-// chain costs at most one leaked worker per minute, never a frozen
-// UI). Success is cached process-wide under the caller's key;
+// 1.5s timeout, with a 60s circuit breaker after a timeout. A hung
+// call holds the single Shell slot until it returns, even after the
+// breaker expires. Success is cached process-wide under the caller's key;
 // failure/timeout leaves the direct-read/built-in result standing.
 
 fn system_chain_breaker() -> &'static Mutex<Option<std::time::Instant>> {
     static B: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
     B.get_or_init(|| Mutex::new(None))
+}
+
+type GetImageList = unsafe extern "system" fn(i32, *const windows_sys::core::GUID, *mut *mut c_void) -> i32;
+
+fn image_list_api() -> Option<GetImageList> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    static API: OnceLock<Option<GetImageList>> = OnceLock::new();
+    *API.get_or_init(|| unsafe {
+        // shell32 is already a required import. A slim build may not export
+        // the image-list API even though SHGetFileInfo can return an HICON.
+        let module = GetModuleHandleW(wide("shell32.dll").as_ptr());
+        if module.is_null() { return None; }
+        let function = GetProcAddress(module, c"SHGetImageList".as_ptr().cast())?;
+        Some(std::mem::transmute::<_, GetImageList>(function))
+    })
 }
 
 /// One SHGetFileInfo + SHGetImageList resolution. Worker threads
@@ -1949,40 +1959,47 @@ fn system_chain_breaker() -> &'static Mutex<Option<std::time::Instant>> {
 /// `target` is a filesystem path or a shell parsing name
 /// (`shell:...` / `::{CLSID}`, resolved through SHParseDisplayName
 /// + SHGFI_PIDL, the namespace form the open dialog uses).
-fn system_chain_icon(target: &str, px: i32) -> isize {
+fn system_chain_icon(target: &str, px: i32, get_list: Option<GetImageList>) -> isize {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, CoTaskMemFree, COINIT_APARTMENTTHREADED};
     unsafe {
-        let _ = windows_sys::Win32::System::Com::CoInitializeEx(
-            std::ptr::null(),
-            windows_sys::Win32::System::Com::COINIT_APARTMENTTHREADED as u32,
-        );
+        if CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) < 0 { return 0; }
         let low = target.to_lowercase();
+        let w = wide(target);
         let mut sfi: SHFILEINFOW = std::mem::zeroed();
         let cb = std::mem::size_of::<SHFILEINFOW>() as u32;
         let mut pidl: *mut windows_sys::Win32::UI::Shell::Common::ITEMIDLIST = std::ptr::null_mut();
-        let ok = if low.starts_with("shell:") || low.starts_with("::{") {
-            let w = wide(target);
+        let (item, flags) = if low.starts_with("shell:") || low.starts_with("::{") {
             if SHParseDisplayName(w.as_ptr(), std::ptr::null_mut(), &mut pidl, 0, std::ptr::null_mut()) != 0
                 || pidl.is_null()
             {
+                CoUninitialize();
                 return 0;
             }
-            SHGetFileInfoW(
-                pidl as *const u16,
-                0,
-                &mut sfi,
-                cb,
-                SHGFI_PIDL | SHGFI_SYSICONINDEX,
-            ) != 0
+            (pidl as *const u16, SHGFI_PIDL)
         } else {
-            let w = wide(target);
-            SHGetFileInfoW(w.as_ptr(), 0, &mut sfi, cb, SHGFI_SYSICONINDEX) != 0
+            (w.as_ptr(), 0)
         };
-        if !pidl.is_null() {
-            windows_sys::Win32::System::Com::CoTaskMemFree(pidl as *const c_void);
+        let mut icon = 0;
+        if let Some(api) = get_list
+            && SHGetFileInfoW(item, 0, &mut sfi, cb, flags | SHGFI_SYSICONINDEX) != 0 && sfi.iIcon >= 0 {
+            icon = list_icon(api, sfi.iIcon, px);
         }
-        if !ok || sfi.iIcon < 0 {
-            return 0;
+        if icon == 0 {
+            // Same timeout budget, no Shell calls on the paint thread.
+            let size = if px <= 16 { SHGFI_SMALLICON } else { SHGFI_LARGEICON };
+            sfi = std::mem::zeroed();
+            if SHGetFileInfoW(item, 0, &mut sfi, cb, flags | SHGFI_ICON | size) != 0 {
+                icon = sized_identity(sfi.hIcon as isize, px);
+            }
         }
+        if !pidl.is_null() { CoTaskMemFree(pidl as *const c_void); }
+        CoUninitialize();
+        icon
+    }
+}
+
+fn list_icon(api: GetImageList, index: i32, px: i32) -> isize {
+    unsafe {
         // SHIL_SMALL=16, SHIL_LARGE=32, SHIL_EXTRALARGE=48, SHIL_JUMBO=256.
         let shil: i32 = if px <= 16 {
             SHIL_SMALL as i32
@@ -2003,7 +2020,7 @@ fn system_chain_icon(target: &str, px: i32) -> isize {
             data4: [0x9F, 0xDF, 0xE8, 0x99, 0x8D, 0xAA, 0x09, 0x50],
         };
         let mut list: *mut c_void = std::ptr::null_mut();
-        if SHGetImageList(shil, &iid, &mut list) != 0 || list.is_null() {
+        if api(shil, &iid, &mut list) != 0 || list.is_null() {
             return 0;
         }
         let vtbl = *(list as *const *const usize);
@@ -2013,20 +2030,40 @@ fn system_chain_icon(target: &str, px: i32) -> isize {
             std::mem::transmute(*vtbl.add(2));
         let mut hicon: isize = 0;
         // ILD_TRANSPARENT = 1 (no overlay: shortcut arrows stay off).
-        let hr = get_icon(list, sfi.iIcon, 1, &mut hicon);
+        let hr = get_icon(list, index, 1, &mut hicon);
         release(list);
-        if hr != 0 || hicon == 0 {
+        if hr != 0 {
+            if hicon != 0 { DestroyIcon(hicon as _); }
             return 0;
         }
+        sized_identity(hicon, px)
+    }
+}
+
+// Both Shell routes transfer ownership. A PNG-backed icon can paint
+// correctly even when CopyImage produces a blank bitmap (see the CI gear
+// fixture). DrawIconEx can scale the native handle in that case.
+unsafe fn sized_identity(hicon: isize, px: i32) -> isize {
+    if hicon == 0 { return 0; }
+    unsafe {
         let sized = copy(hicon, px);
-        DestroyIcon(hicon as _);
-        // A generic document/app placeholder is "no identity": the
-        // direct/built-in fallback stands instead.
-        if sized != 0 && is_generic_icon(sized) {
-            DestroyIcon(sized as _);
+        let candidate = if sized != 0 {
+            DestroyIcon(hicon as _);
+            sized
+        } else {
+            accept(hicon, px)
+        };
+        if candidate != 0 && is_generic_icon(candidate) {
+            DestroyIcon(candidate as _);
             return 0;
         }
-        sized
+        candidate
+    }
+}
+
+fn deliver_chain_icon(tx: std::sync::mpsc::SyncSender<isize>, icon: isize) {
+    if tx.send(icon).is_err() && icon != 0 {
+        unsafe { DestroyIcon(icon as _); }
     }
 }
 
@@ -2046,12 +2083,21 @@ fn system_chain_timed(target: &str, px: i32) -> Option<isize> {
             }
         }
     }
-    let (tx, rx) = std::sync::mpsc::channel::<isize>();
+    // Rendezvous: a result arriving after timeout remains owned by the
+    // worker. A permanently stuck Shell must not accumulate more workers.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    if ACTIVE.swap(true, Ordering::AcqRel) { return None; }
+    let (tx, rx) = std::sync::mpsc::sync_channel::<isize>(0);
     let owned = target.to_string();
-    std::thread::spawn(move || {
-        let ic = system_chain_icon(&owned, px);
-        let _ = tx.send(ic);
-    });
+    if std::thread::Builder::new().spawn(move || {
+        let ic = system_chain_icon(&owned, px, image_list_api());
+        ACTIVE.store(false, Ordering::Release);
+        deliver_chain_icon(tx, ic);
+    }).is_err() {
+        ACTIVE.store(false, Ordering::Release);
+        return None;
+    }
     let t0 = std::time::Instant::now();
     match rx.recv_timeout(std::time::Duration::from_millis(1500)) {
         Ok(ic) if ic != 0 => {
@@ -2172,7 +2218,7 @@ fn warm_known_system_chain(name: &str, px: i32) {
             cache_system_chain(
                 &key,
                 ic,
-                format!("shgetfileinfo+imagelist {parsing} (async upgrade)"),
+                format!("shgetfileinfo {parsing} (async upgrade)"),
             );
         }
     }) {
@@ -2206,7 +2252,7 @@ pub fn request_file_icon(path: &str, px: i32, hwnd: isize, msg: u32) -> isize {
         let icon = cache_get(&canonical).unwrap_or_else(|| {
             if !low.ends_with(".lnk") && !low.ends_with(".url") {
                 if let Some(ic) = system_chain_timed(&owned_path, px) {
-                    cache_system_chain(&canonical, ic, format!("shgetfileinfo+imagelist path={owned_path}"));
+                    cache_system_chain(&canonical, ic, format!("shgetfileinfo path={owned_path}"));
                     return ic;
                 }
             }
@@ -3344,6 +3390,37 @@ mod tests {
         let frames = ico_entries(&data).unwrap();
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].width, 48);
+    }
+
+    #[test]
+    fn ico_uses_another_size_when_the_preferred_frame_is_truncated() {
+        let mut data = include_bytes!("../../shell-core/res/micpe-icons/settings.ico").to_vec();
+        let entries = ico_entries(&data).unwrap();
+        let pick = ico_pick(&entries, 32).unwrap();
+        let size = 6 + pick * 16 + 8;
+        data[size..size + 4].copy_from_slice(&4u32.to_le_bytes());
+        let icon = decode_ico(&data, 32);
+        assert_ne!(icon, 0);
+        unsafe { DestroyIcon(icon as _); }
+    }
+
+    #[test]
+    fn shell_returns_a_real_icon_without_the_image_list_export() {
+        let exe = format!(r"{}\explorer.exe", std::env::var("SystemRoot").unwrap());
+        let icon = system_chain_icon(&exe, 32, None);
+        assert_ne!(icon, 0, "SHGFI_ICON must work on the Windows runner without SHGetImageList");
+        unsafe { DestroyIcon(icon as _); }
+    }
+
+    #[test]
+    fn late_shell_result_is_released_after_the_receiver_timed_out() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        assert_eq!(rx.recv_timeout(std::time::Duration::ZERO), Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        drop(rx);
+        let icon = decode_ico(include_bytes!("../../shell-core/res/micpe-icons/settings.ico"), 32);
+        assert_ne!(icon, 0);
+        deliver_chain_icon(tx, icon);
+        assert!(!unsafe { usable(icon, 32) }, "worker leaked the late HICON");
     }
 
     #[test]

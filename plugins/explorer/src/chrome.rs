@@ -366,20 +366,26 @@ pub fn layout(s: &mut State) {
     }
 }
 
+pub(crate) unsafe fn rounded_region(hwnd: HWND, w: i32, h: i32, diameter: i32) {
+    unsafe {
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+        if !rgn.is_null() && SetWindowRgn(hwnd, rgn, 1) == 0 {
+            DeleteObject(rgn); // ownership transfers only on success
+        }
+    }
+}
+
 pub fn apply_corner(s: &State) {
     unsafe {
         let pref: u32 = 2; // DWMWCP_ROUND
-        if IsZoomed(s.hwnd) != 0 || (dwm::composition_enabled()
+        if IsZoomed(s.hwnd) != 0 || (!winrust_common::style::caption::custom()
             && dwm::set_window_attribute(s.hwnd as isize, 33, &pref as *const u32 as *const _, 4) == 0) {
             SetWindowRgn(s.hwnd, null_mut(), 1);
             return;
         }
         let mut rc: RECT = std::mem::zeroed();
         if GetWindowRect(s.hwnd, &mut rc) == 0 { return; }
-        let rgn = CreateRoundRectRgn(0, 0, rc.right - rc.left + 1, rc.bottom - rc.top + 1, s.sc(CORNER) * 2, s.sc(CORNER) * 2);
-        if !rgn.is_null() && SetWindowRgn(s.hwnd, rgn, 1) == 0 {
-            DeleteObject(rgn); // ownership transfers only on success
-        }
+        rounded_region(s.hwnd, rc.right - rc.left, rc.bottom - rc.top, s.sc(CORNER) * 2);
     }
 }
 
@@ -1190,7 +1196,7 @@ impl MenuState {
     fn visible(&self) -> i32 { (self.items.len() as i32).min(14) }
     fn item_at(&self, pt: POINT) -> i32 {
         let y = pt.y - (6.0 * self.scale).round() as i32;
-        if y < 0 { return -1; }
+        if y < 0 || y >= self.visible() * self.row() { return -1; }
         let idx = self.scroll + y / self.row();
         if idx < 0 || idx as usize >= self.items.len() { -1 } else { idx }
     }
@@ -1258,7 +1264,9 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             WM_ERASEBKGND => 1,
             WM_MOUSEMOVE => {
                 let pt = POINT { x: (lp & 0xFFFF) as i16 as i32, y: ((lp >> 16) & 0xFFFF) as i16 as i32 };
-                let idx = m.item_at(pt);
+                let mut rc: RECT = std::mem::zeroed();
+                GetClientRect(hwnd, &mut rc);
+                let idx = if pt_in(&rc, pt) { m.item_at(pt) } else { -1 };
                 if idx != m.hover {
                     m.hover = idx;
                     InvalidateRect(hwnd, null_mut(), 0);
@@ -1292,6 +1300,12 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 let delta = ((wp >> 16) & 0xFFFF) as i16 as i32;
                 let max_scroll = (m.items.len() as i32 - m.visible()).max(0);
                 m.scroll = (m.scroll - delta / 120).clamp(0, max_scroll);
+                let mut cursor = POINT { x: 0, y: 0 };
+                if GetCursorPos(&mut cursor) != 0 && ScreenToClient(hwnd, &mut cursor) != 0 {
+                    let mut rc: RECT = std::mem::zeroed();
+                    GetClientRect(hwnd, &mut rc);
+                    m.hover = if pt_in(&rc, cursor) { m.item_at(cursor) } else { -1 };
+                }
                 InvalidateRect(hwnd, null_mut(), 0);
                 0
             }
@@ -1309,17 +1323,12 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     }
                     x if x == VK_DOWN || x == VK_UP => {
                         let dir = if x == VK_DOWN { 1 } else { -1 };
-                        let n = m.items.len() as i32;
-                        let mut idx = m.hover;
-                        for _ in 0..n {
-                            idx += dir;
-                            if idx < 0 { idx = n - 1; }
-                            if idx >= n { idx = 0; }
-                            let it = &m.items[idx as usize];
-                            if !it.separator && it.enabled { break; }
-                        }
+                        let idx = crate::menu::next_hover(m.items.len() as i32, m.hover, dir, |i| {
+                            let it = &m.items[i as usize];
+                            !it.separator && it.enabled
+                        });
                         m.hover = idx;
-                        if idx < m.scroll { m.scroll = idx; }
+                        if idx >= 0 && idx < m.scroll { m.scroll = idx; }
                         if idx >= m.scroll + m.visible() { m.scroll = idx - m.visible() + 1; }
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
@@ -1395,8 +1404,7 @@ pub fn show_menu(s: &State, items: Vec<MenuItem>, anchor: RECT) -> (i32, Vec<Men
             return (-1, m.items);
         }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *m as *mut MenuState as isize);
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, s.sc(16), s.sc(16));
-        SetWindowRgn(hwnd, rgn, 1);
+        rounded_region(hwnd, w, h, s.sc(16));
         crate::log(&format!("show_menu at {x},{y} {w}x{h} items={}", m.items.len()));
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
