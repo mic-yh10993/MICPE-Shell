@@ -94,10 +94,16 @@ for alias in ('explorer.exe', 'Taskmgr.exe'):
         raise SystemExit(f'Alias does not match the current build: {alias}')
 print('Verified embedded shell package:', os.environ['GITHUB_SHA'], flush=True)
 
-# Re-master BIOS El Torito only. This image is never uploaded or released.
-boot = next((p for p in media.rglob('*') if p.name.lower() == 'etfsboot.com'), None)
-if boot is None:
-    boot = next(p for p in media.rglob('*.img') if p.stat().st_size == 4096)
-run('xorriso', '-as', 'mkisofs', '-quiet', '-iso-level', '3', '-J', '-joliet-long', '-l', '-D',
-    '-V', 'MICPE_CI', '-b', str(boot.relative_to(media)), '-no-emul-boot', '-boot-load-size', '8',
-    '-o', work / 'test.iso', media)
+# MICPE 536 uses oscdimg -u2 -udfver102. Plain ISO9660/Joliet leaves
+# etfsboot at "CDBOOT: Couldn't find BOOTMGR". Keep a UDF bridge and the
+# original BIOS loader; never guess an arbitrary 4 KiB image. CI only.
+files = {p.relative_to(media).as_posix().lower(): p for p in media.rglob('*') if p.is_file()}
+for key in ('bootmgr', 'boot/etfsboot.com', 'boot/bcd', 'boot/boot.sdi', 'sources/boot.wim'):
+    print('boot file:', files[key].relative_to(media), files[key].stat().st_size)
+iso = work / 'test.iso'
+boot = files['boot/etfsboot.com'].relative_to(media)
+run('genisoimage', '-quiet', '-udf', '-iso-level', '3', '-J', '-joliet-long', '-l', '-D', '-N', '-d',
+    '-V', 'MICPE', '-b', str(boot), '-no-emul-boot', '-boot-load-size', '8', '-o', iso, media)
+bootmgr = subprocess.check_output(['7z', 'x', '-tUdf', '-so', iso, files['bootmgr'].name])
+if not bootmgr or bootmgr != files['bootmgr'].read_bytes():
+    raise SystemExit('UDF bootmgr does not match the original')

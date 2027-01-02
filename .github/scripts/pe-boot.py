@@ -80,6 +80,12 @@ try:
                 command('send-key', keys=[{'type': 'qcode', 'data': 'spc'}])
             if checkpoint % 80 == 0:
                 capture('last-frame')
+                if checkpoint and not seen:
+                    # Tell a loader error apart from a guest timeout early.
+                    text = subprocess.run(['tesseract', out / 'last-frame.png', 'stdout', '--psm', '11'],
+                                          capture_output=True, text=True, timeout=10).stdout
+                    if re.search(r'CDBOOT:|No bootable device|BOOTMGR is missing', text, re.I):
+                        raise RuntimeError('BIOS boot failed; see last-frame.png')
             checkpoint += 1
             for line in read_probe():
                 if line in seen:
