@@ -605,7 +605,19 @@ pub fn do_shellnew(s: &mut State, index: usize) {
 // ---------------------------------------------------------------------------
 // search filter
 // ---------------------------------------------------------------------------
+pub const TIMER_SEARCH: usize = 79;
+
 pub fn apply_search_filter(s: &mut State) {
+    // Keep the committed filter stable while the user types. Empty changes
+    // (including Esc) cancel any pending input and take effect immediately.
+    let mut buf = [0u16; 256];
+    let len = unsafe {
+        KillTimer(s.hwnd, TIMER_SEARCH);
+        GetWindowTextW(s.h_search_edit, buf.as_mut_ptr(), buf.len() as i32)
+    };
+    let query = String::from_utf16_lossy(&buf[..len as usize]);
+    if query == s.search_text { return; }
+    s.search_text = query;
     // Filtering itself happens in ICommDlgBrowser::IncludeObject
     // (browser.rs) against s.search_text; a refresh re-enumerates.
     if let Some(v) = &s.view {
@@ -618,13 +630,12 @@ pub fn apply_search_filter(s: &mut State) {
 }
 
 pub fn clear_search(s: &mut State) {
-    s.search_text.clear();
+    // A single-line edit sends EN_CHANGE synchronously for WM_SETTEXT.
     unsafe {
         if !s.h_search_edit.is_null() {
             SetWindowTextW(s.h_search_edit, wide("").as_ptr());
         }
     }
-    apply_search_filter(s);
 }
 
 // ---------------------------------------------------------------------------
@@ -732,7 +743,10 @@ pub fn update_status(s: &mut State) {
         (fv.ItemCount(SVGIO_ALLVIEW).unwrap_or(0), fv.ItemCount(SVGIO_SELECTION).unwrap_or(0))
     };
     let mut text = format!("{total} 个项目");
-    if sel > 0 {
+    if sel > 32 {
+        // Ctrl+A must not synchronously open a property store for every file.
+        text = format!("{total} 个项目    已选择 {sel} 个项目");
+    } else if sel > 0 {
         let mut size: u64 = 0;
         for p in selection_pidls(s) {
             unsafe {

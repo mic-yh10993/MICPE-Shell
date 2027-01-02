@@ -744,8 +744,7 @@ impl ICommDlgBrowser_Impl for Browser_Impl {
         if handled { Ok(()) } else { Err(notimpl()) }
     }
     fn OnStateChange(&self, _ppshv: Ref<IShellView>, uchange: u32) -> Result<()> {
-        // CDBOSC_SELCHANGE = 1, CDBOSC_RENAME = 3
-        if uchange == 1 || uchange == 3 {
+        if uchange == CDBOSC_SELCHANGE || uchange == CDBOSC_RENAME {
             // A bulk selection can signal once per row. The consumer reads
             // the current selection, so only one notification is needed.
             let s = self.st();
@@ -953,9 +952,13 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         let vr = chrome::view_rect(s);
         let wrect = windows::Win32::Foundation::RECT { left: vr.left, top: vr.top, right: vr.right, bottom: vr.bottom };
         let prev = s.view.clone();
+        // CreateViewWindow can enumerate synchronously. Don't filter the
+        // destination with the previous folder's query, even on the first pass.
+        let previous_query = std::mem::take(&mut s.search_text);
         let view_hwnd = match view.CreateViewWindow(prev.as_ref(), &fs, &browser, &wrect) {
             Ok(h) => h,
             Err(e) => {
+                s.search_text = previous_query;
                 log(&format!("CreateViewWindow hr=0x{:08X}", e.code().0 as u32));
                 return e.code().0;
             }
@@ -983,10 +986,9 @@ fn navigate_inner(s: &mut State, target: Pidl, _push_history: bool) -> i32 {
         s.view_hwnd = view_hwnd.0 as HWND;
         s.folder = Some(folder);
         s.pidl = Some(target);
-        s.search_text.clear();
-        if !s.h_search_edit.is_null() {
-            SetWindowTextW(s.h_search_edit, wide("").as_ptr());
-        }
+        KillTimer(s.hwnd, commands::TIMER_SEARCH);
+        s.label_edit_active = false;
+        commands::clear_search(s);
         ShowWindow(s.view_hwnd, SW_SHOW);
         log(&format!("view visible={} lv visible={}", IsWindowVisible(s.view_hwnd), IsWindowVisible(s.h_listview)));
         chrome::attach_listview(s);
@@ -1087,8 +1089,7 @@ pub fn on_refresh_timer(s: &mut State) {
     }
     let coalesced = std::mem::take(&mut s.refresh_coalesced);
     unsafe {
-        let editing = !s.h_listview.is_null() && SendMessageW(s.h_listview, 0x1018, 0, 0) != 0; // LVM_GETEDITCONTROL
-        if editing {
+        if crate::label_editing(s) {
             // Never cancel a label edit; retry after the quiet period.
             s.refresh_pending_since = Some(std::time::Instant::now());
             s.refresh_coalesced = coalesced;
@@ -1278,9 +1279,11 @@ pub fn start_watcher(s: &mut State) {
 pub fn on_shell_notify(s: &mut State, wp: windows_sys::Win32::Foundation::WPARAM, lp: windows_sys::Win32::Foundation::LPARAM) {
     unsafe {
         let mut event: i32 = 0;
-        let ppidl = SHChangeNotification_Lock(wp as HANDLE, lp as u32, null_mut(), &mut event);
-        if !ppidl.is_null() {
-            SHChangeNotification_Unlock(wp as HANDLE);
+        let lock = if wp == 0 { null_mut() } else {
+            SHChangeNotification_Lock(wp as HANDLE, lp as u32, null_mut(), &mut event)
+        };
+        if !lock.is_null() {
+            SHChangeNotification_Unlock(lock);
         } else {
             // Old-style delivery: lParam carries the event code.
             event = lp as i32;

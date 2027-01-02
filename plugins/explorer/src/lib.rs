@@ -33,7 +33,7 @@ use windows_sys::Win32::System::SystemServices::{SS_CENTERIMAGE, SS_LEFT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F5, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::Shell::Common::*;
-use windows_sys::Win32::UI::Controls::{LVM_GETVIEW, LVM_GETCOUNTPERPAGE};
+use windows_sys::Win32::UI::Controls::{LVM_GETVIEW, LVM_GETCOUNTPERPAGE, LVM_GETTOPINDEX, LVM_ISGROUPVIEWENABLED, LV_VIEW_DETAILS, LV_VIEW_LIST};
 use windows_sys::Win32::UI::Controls::{EM_GETMARGINS, EM_SETSEL, INITCOMMONCONTROLSEX, InitCommonControlsEx, ICC_LISTVIEW_CLASSES, ICC_STANDARD_CLASSES, LVHITTESTINFO, LVITEMW, LVIF_TEXT, LVIR_BOUNDS, LVIR_LABEL, LVIS_SELECTED, LVNI_SELECTED, LVM_GETEDITCONTROL, LVM_GETHEADER, LVM_GETITEMRECT, LVM_GETITEMSTATE, LVM_GETITEMTEXTW, LVM_GETNEXTITEM, LVM_HITTEST, TTM_POP, TTM_SETDELAYTIME, TTM_SETMAXTIPWIDTH, TTDT_INITIAL, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -1502,13 +1502,25 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                         let of = if font != 0 { SelectObject(hdc, font as _) } else { std::ptr::null_mut() };
                         SetBkMode(hdc, TRANSPARENT as i32);
                         SetTextColor(hdc, s.theme.text);
-                        // v0.7.15: repaint visible items only. The
-                        // all-items loop made large-icon view (and
-                        // every icon-ready repaint) walk the whole
-                        // folder on the UI thread.
+                        // Only flat Details/List views have a contiguous page.
+                        // Keep partially visible edge rows/columns. With icons
+                        // or groups the display order can differ from indices.
                         let mut lvrc: RECT = std::mem::zeroed();
                         GetClientRect(lv, &mut lvrc);
-                        let rows = 0..count;
+                        let view = SendMessageW(lv, LVM_GETVIEW, 0, 0) as u32;
+                        let rows = if matches!(view, LV_VIEW_DETAILS | LV_VIEW_LIST)
+                            && SendMessageW(lv, LVM_ISGROUPVIEWENABLED, 0, 0) == 0 {
+                            let first = SendMessageW(lv, LVM_GETTOPINDEX, 0, 0) as i32;
+                            let page = SendMessageW(lv, LVM_GETCOUNTPERPAGE, 0, 0) as i32;
+                            if first >= 0 && first < count && page > 0 {
+                                let margin = if view == LV_VIEW_LIST {
+                                    let mut bounds: RECT = std::mem::zeroed();
+                                    SendMessageW(lv, LVM_GETITEMRECT, first as WPARAM, &mut bounds as *mut _ as LPARAM);
+                                    (lvrc.bottom / (bounds.bottom - bounds.top).max(1)) + 1
+                                } else { 1 };
+                                (first - margin).max(0)..count.min(first.saturating_add(page).saturating_add(margin))
+                            } else { 0..count }
+                        } else { 0..count };
                         let mut fetched = 0;
                         for item in rows.clone() {
                             let mut lrc: RECT = std::mem::zeroed();
@@ -1516,12 +1528,13 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             if SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut lrc as *mut _ as LPARAM) == 0 {
                                 continue;
                             }
-                            if lrc.bottom < lvrc.top || lrc.top > lvrc.bottom {
+                            if lrc.bottom <= lvrc.top || lrc.top >= lvrc.bottom || lrc.right <= lvrc.left {
                                 continue;
                             }
                             let mut irc: RECT = std::mem::zeroed();
                             irc.left = 1; // LVIR_ICON
                             SendMessageW(lv, LVM_GETITEMRECT, item as WPARAM, &mut irc as *mut _ as LPARAM);
+                            if irc.left.min(lrc.left) >= lvrc.right { continue; }
                             fetched += 1;
                             let st = SendMessageW(lv, LVM_GETITEMSTATE, item as WPARAM, LVIS_SELECTED as LPARAM);
                             let face = if st & LVIS_SELECTED as isize != 0 { s.theme.sel_bg } else { s.theme.view_bg };
@@ -1533,44 +1546,21 @@ pub unsafe extern "system" fn view_subclass_proc(hwnd: HWND, msg: u32, wp: WPARA
                             lvi.cchTextMax = 260;
                             SendMessageW(lv, 0x104B, 0, &mut lvi as *mut _ as LPARAM);
                             let name = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
-                            if s.theme.dark {
-                                let brush = CreateSolidBrush(face);
-                                FillRect(hdc, &lrc, brush);
-                                // v0.7.13: fill the icon rect too,
-                                // like the light branch — DefView
-                                // already painted its own icon
-                                // there, and drawing ours over it
-                                // without clearing left a double
-                                // image (ghost) in dark mode.
-                                FillRect(hdc, &irc, brush);
-                                DeleteObject(brush as _);
-                                draw_item_icon(hdc, s, item, &name, &irc);
-                                let mut tr = lrc;
-                                tr.left += 2;
-                                DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                            } else {
-                                // light theme: cover DefView's icon
-                                // and label face (v0.7.15: the label
-                                // rect was left unfilled, so a view
-                                // -mode switch left ghost labels/icons
-                                // from the previous layout) with the
-                                // async icon on the item face.
-                                let brush = CreateSolidBrush(face);
-                                FillRect(hdc, &lrc, brush);
-                                FillRect(hdc, &irc, brush);
-                                DeleteObject(brush as _);
-                                draw_item_icon(hdc, s, item, &name, &irc);
-                                let mut tr = lrc;
-                                tr.left += 2;
-                                DrawTextW(hdc, text.as_ptr(), -1, &mut tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
-                            }
+                            // Cover both DefView faces so a view change leaves
+                            // neither a ghost icon nor a stale label in either theme.
+                            let brush = CreateSolidBrush(face);
+                            FillRect(hdc, &lrc, brush);
+                            FillRect(hdc, &irc, brush);
+                            DeleteObject(brush as _);
+                            draw_item_icon(hdc, s, item, &name, &irc);
+                            lrc.left += 2;
+                            DrawTextW(hdc, text.as_ptr(), -1, &mut lrc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                         }
                         if count >= 1000 && fetched > 0 {
                             static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
                             if *PROBE.get_or_init(|| std::env::var_os("MICPE_TEST_PAINT").is_some()) {
                                 thread_local! { static LAST: std::cell::Cell<isize> = const { std::cell::Cell::new(-1) }; }
-                                let view = SendMessageW(lv, LVM_GETVIEW, 0, 0);
-                                if LAST.with(|last| last.replace(view) != view) {
+                                if LAST.with(|last| last.replace(view as isize) != view as isize) {
                                     let page = SendMessageW(lv, LVM_GETCOUNTPERPAGE, 0, 0);
                                     log(&format!("paint-sample pid={} view={view} count={count} page={page} scanned={} fetched={fetched}", std::process::id(), rows.len()));
                                 }
@@ -2177,6 +2167,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 on_timer77(s, hwnd);
             } else if wp == 78 {
                 browser::on_refresh_timer(s);
+            } else if wp == commands::TIMER_SEARCH {
+                commands::apply_search_filter(s);
             }
             return 0;
         }
@@ -2216,12 +2208,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let id = (wp & 0xFFFF) as usize;
             let code = ((wp >> 16) & 0xFFFF) as u32;
             if id == IDC_SEARCH && code == EN_CHANGE {
-                let mut buf = [0u16; 256];
-                GetWindowTextW(s.h_search_edit, buf.as_mut_ptr(), 256);
-                let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-                s.search_text = String::from_utf16_lossy(&buf[..len]);
-                log(&format!("search EN_CHANGE text='{}'", s.search_text));
-                commands::apply_search_filter(s);
+                if GetWindowTextLengthW(s.h_search_edit) == 0 || SetTimer(hwnd, commands::TIMER_SEARCH, 180, None) == 0 {
+                    commands::apply_search_filter(s);
+                }
             }
             return 0;
         }
@@ -2419,53 +2408,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
-            WM_COMMAND => {
-                let id = (wp & 0xFFFF) as usize;
-                let code = ((wp >> 16) & 0xFFFF) as u32;
-                if id == IDC_SEARCH && code == EN_CHANGE {
-                    let mut buf = [0u16; 256];
-                    GetWindowTextW(s.h_search_edit, buf.as_mut_ptr(), 256);
-                    let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
-                    s.search_text = String::from_utf16_lossy(&buf[..len]);
-                    commands::apply_search_filter(s);
-                }
-                0
-            }
-            WM_CTLCOLORSTATIC => {
-                let hdc = wp as HDC;
-                SetBkColor(hdc, s.theme.bg);
-                SetTextColor(hdc, s.theme.text2);
-                brush_for(s.theme.bg) as LRESULT
-            }
-            WM_CTLCOLOREDIT => {
-                let hdc = wp as HDC;
-                SetBkColor(hdc, s.theme.field_bg);
-                SetTextColor(hdc, s.theme.text);
-                brush_for(s.theme.field_bg) as LRESULT
-            }
             WM_SETFOCUS => {
                 if !s.view_hwnd.is_null() { SetFocus(s.view_hwnd); }
                 0
             }
             WM_SYSCOMMAND => DefWindowProcW(hwnd, msg, wp, lp),
-            WM_CLOSE => {
-                log("WM_CLOSE received");
-                let r = DestroyWindow(hwnd);
-                log(&format!("DestroyWindow ret={r}"));
-                0
-            }
-            WM_DESTROY => {
-                log("WM_DESTROY received");
-                browser::destroy_view(s);
-                PostQuitMessage(0);
-                0
-            }
-            _ => {
-                if msg == 0x0201 || msg == 0x0202 || msg == 0x0113 {
-                    log(&format!("default arm hit msg=0x{msg:04X} WM_LBUTTONDOWN const=0x{:04X}", WM_LBUTTONDOWN));
-                }
-                DefWindowProcW(hwnd, msg, wp, lp)
-            }
+            _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
     }
 }
