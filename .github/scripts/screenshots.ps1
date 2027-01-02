@@ -2832,10 +2832,69 @@ public static class U32C {
   CaptureWindow $bigWin 'explorer-1000.png'
   $sample = [regex]::Match((Get-Content $openLog -Raw), "paint-sample pid=$($bigProc.Id) view=1 count=1000 page=(\d+) scanned=(\d+) fetched=(\d+)")
   Log "large directory: $($sample.Value)"
+  $last = [U32B]::LvItemCenter($bigLv, 999)
+  [U32]::ClickAt($last[0], $last[1])
+  Start-Sleep -Milliseconds 250
+  Assert ([U32]::SendMessage($bigLv, 0x100C, [IntPtr](-1), [IntPtr]2).ToInt32() -eq 999) 'last visible row selects the correct item'
+  $bulk = [Diagnostics.Stopwatch]::StartNew()
+  Keys '^a'
+  $bigStatus = [U32]::FindChildByClass($bigWin, 'Static')
+  while ($bulk.ElapsedMilliseconds -lt 2500 -and ![U32]::TitleOf($bigStatus).Contains('已选择 1000 个项目')) { Start-Sleep -Milliseconds 40 }
+  Assert ($bulk.ElapsedMilliseconds -lt 2500 -and [U32]::TitleOf($bigStatus).Contains('已选择 1000 个项目') -and [U32]::Responsive($bigWin, 600)) 'Ctrl+A selects 1000 rows and updates status without blocking'
+  Log "bulk selection (including 500 ms input settle): $($bulk.ElapsedMilliseconds) ms"
+  [U32]::ClickAt($last[0], $last[1])
+  Start-Sleep -Milliseconds 300
+
+  # Sample the real client, not PrintWindow or a cached bitmap. An empty
+  # client during rapid paging is a visible blank frame even if the final
+  # screenshot is correct. Exclude header, scrollbar and status text.
+  $listRect = New-Object U32+RECT
+  [U32]::GetWindowRect($bigLv, [ref]$listRect) | Out-Null
+  $strip = [Drawing.Bitmap]::new(180, 240)
+  $gfx = [Drawing.Graphics]::FromImage($strip)
+  $blank = 0; $pages = @{}
+  try {
+    foreach ($i in 0..47) {
+      if ($i % 4 -eq 0) {
+        $next = ($i * 53) % 1000
+        [U32]::PostMessage($bigLv, 0x1013, [IntPtr]$next, [IntPtr]::Zero) | Out-Null
+      }
+      Start-Sleep -Milliseconds 16
+      $gfx.CopyFromScreen($listRect.Left + 5, $listRect.Top + 45, 0, 0, $strip.Size)
+      if ($i % 4 -eq 3) {
+        $top = [U32]::SendMessage($bigLv, 0x1027, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+        $pages[$top] = $true
+      }
+      $low = 255; $high = 0
+      for ($y = 0; $y -lt 240 -and ($high - $low) -lt 40; $y += 5) {
+        for ($x = 0; $x -lt 180; $x += 5) {
+          $v = [int]$strip.GetPixel($x,$y).G
+          $low = [Math]::Min($low,$v); $high = [Math]::Max($high,$v)
+        }
+      }
+      if ($high - $low -lt 40) { $blank++; $strip.Save((Join-Path $shots 'blank-frame.png')) }
+    }
+  } finally { $gfx.Dispose(); $strip.Dispose() }
+  Log "large directory: sampled blank frames=$blank/48 across $($pages.Count) page positions"
+  foreach ($mode in @(@(180,0,'icons'),@(276,3,'list'),@(308,1,'details'))) {
+    ClickClient $bigWin 501 108
+    ClickClient $bigWin 500 $mode[0]
+    Assert ([U32B]::LvView($bigLv) -eq $mode[1] -and [U32B]::LvCount($bigLv) -eq 1000) "1000 rows retained in $($mode[2])"
+    [U32]::SendMessage($bigLv, 0x1013, [IntPtr]999, [IntPtr]::Zero) | Out-Null
+    Start-Sleep -Milliseconds 350
+    CaptureWindow $bigWin "explorer-1000-$($mode[2]).png"
+  }
+  $samples = [regex]::Matches((Get-Content $openLog -Raw), "paint-sample pid=$($bigProc.Id) view=(\d+) count=1000 page=(\d+) scanned=(\d+) fetched=(\d+)")
+  foreach ($row in $samples) { Log "large directory: $($row.Value)" }
   [U32]::PostMessage($bigWin, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
   Assert ($sample.Success -and [int]$sample.Groups[2].Value -le ([int]$sample.Groups[1].Value + 2)) 'Details paint examines at most one viewport plus two rows'
   Assert ($oneSelected.Contains('已选择 1 个项目') -and $allSelected.Contains('已选择 3 个项目')) 'status tracks row click and Ctrl+A'
   Assert ($searchRuns.Count -eq 4) 'one filter refresh per query or clear, no duplicate Esc refresh'
+  Assert ($pages.Count -ge 10 -and $blank -eq 0) 'no empty sampled frames during rapid paging'
+  foreach ($id in 0,3) {
+    $observed = @($samples | Where-Object { [int]$_.Groups[1].Value -eq $id })
+    Assert ($observed.Count -gt 0 -and !($observed | Where-Object { [int]$_.Groups[3].Value -ge 500 -or [int]$_.Groups[4].Value -eq 0 })) "view $id: paint visible items without walking the folder"
+  }
 
   # no classic fallback (2027-01-02): Rust window forced to fail ->
   # nothing opens, failure lands in the open log with a reason code.
