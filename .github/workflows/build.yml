@@ -18,6 +18,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check Windows test syntax before building
+        shell: pwsh
+        run: |
+          Get-ChildItem .github/scripts/*.ps1 | ForEach-Object {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors -join "`n") }
+          }
+
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 

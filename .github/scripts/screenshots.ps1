@@ -2893,7 +2893,7 @@ public static class U32C {
   Assert ($pages.Count -ge 10 -and $blank -eq 0) 'no empty sampled frames during rapid paging'
   foreach ($id in 0,3) {
     $observed = @($samples | Where-Object { [int]$_.Groups[1].Value -eq $id })
-    Assert ($observed.Count -gt 0 -and !($observed | Where-Object { [int]$_.Groups[3].Value -ge 500 -or [int]$_.Groups[4].Value -eq 0 })) "view $id: paint visible items without walking the folder"
+    Assert ($observed.Count -gt 0 -and !($observed | Where-Object { [int]$_.Groups[3].Value -ge 500 -or [int]$_.Groups[4].Value -eq 0 })) "view ${id}: paint visible items without walking the folder"
   }
 
   # no classic fallback (2027-01-02): Rust window forced to fail ->
